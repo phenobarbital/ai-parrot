@@ -190,10 +190,11 @@ async def _fetch_rows(dsn: str, sql: str) -> List[Dict[str, Any]]:
 async def _execute(dsn: str, sql: str) -> None:
     """Run one SQL script; raise when the driver reports an error."""
     from asyncdb import AsyncDB  # lazy: offline subcommands must not need a DB driver
+    from parrot.interfaces.database import postgres_execute
 
     db = AsyncDB("pg", dsn=dsn)
     async with await db.connection() as conn:
-        outcome = await conn.execute(sql)
+        outcome = await postgres_execute(conn, sql)
     error = outcome[1] if isinstance(outcome, (list, tuple)) and len(outcome) == 2 else None
     if error:
         raise RuntimeError(str(error))

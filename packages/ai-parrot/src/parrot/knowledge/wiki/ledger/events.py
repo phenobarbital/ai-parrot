@@ -39,6 +39,7 @@ class IssueOpenedPayload(BaseModel):
     severity: IssueSeverity = "minor"
     discovered_from: str = Field(description="Source task/spec/review, e.g. task:TASK-3200, review:TASK-3200")
     about: list[str] = Field(default_factory=list, description="Target code symbols/files, e.g. sym:pkg/mod.py#Func")
+    jira_auto_eligible: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class IssueClaimedPayload(BaseModel):

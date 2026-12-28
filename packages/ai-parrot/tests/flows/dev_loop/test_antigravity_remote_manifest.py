@@ -164,3 +164,74 @@ def test_validate_diff_accepts_declared_changes(tmp_path: Path) -> None:
     remote = _remote(baseline, _entry(TARGET), _entry(NEW))
     assert _validate(baseline, remote) == [NEW, TARGET]
     assert _validate(baseline, _remote(baseline)) == []
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1085 / TASK-6806 -- <NNN> migration placeholders in remote baseline
+# and diff validation (spec G4 / AC 11).
+# ---------------------------------------------------------------------------
+
+PLACEHOLDER = "pkg/migrations/<NNN>_backfill.sql"
+CONCRETE = "pkg/migrations/201_backfill.sql"
+
+
+def test_build_baseline_omits_valid_writable_placeholder(tmp_path: Path) -> None:
+    baseline = build_baseline(str(tmp_path), writable=[PLACEHOLDER], read_only=[])
+    assert baseline.entries == {}
+    # Even if the literal path somehow exists, it is never hashed.
+    literal = tmp_path / PLACEHOLDER
+    literal.parent.mkdir(parents=True)
+    literal.write_text("literal\n")
+    assert build_baseline(str(tmp_path), writable=[PLACEHOLDER], read_only=[]).entries == {}
+
+
+@pytest.mark.parametrize(
+    "placeholder",
+    [
+        "pkg/migrations/<NNN>/up.sql",
+        "pkg/migrations/<NNN>_a_<NNN>.sql",
+    ],
+)
+def test_build_baseline_rejects_invalid_placeholder_placement(tmp_path: Path, placeholder: str) -> None:
+    for writable, read_only in (([placeholder], []), ([], [placeholder])):
+        with pytest.raises(RemoteFidelityError) as excinfo:
+            build_baseline(str(tmp_path), writable=writable, read_only=read_only)
+        assert excinfo.value.code == "unsafe_path"
+
+
+def test_build_baseline_rejects_placeholder_in_read_only(tmp_path: Path) -> None:
+    with pytest.raises(RemoteFidelityError) as excinfo:
+        build_baseline(str(tmp_path), writable=[], read_only=[PLACEHOLDER])
+    assert excinfo.value.code == "unsafe_path"
+
+
+def test_build_baseline_still_rejects_scratch_placeholder(tmp_path: Path) -> None:
+    with pytest.raises(RemoteFidelityError) as excinfo:
+        build_baseline(str(tmp_path), writable=["scratch/<NNN>.sql"], read_only=[])
+    assert excinfo.value.code == "unsafe_path"
+
+
+def test_validate_diff_matches_one_concrete_migration_for_placeholder(tmp_path: Path) -> None:
+    baseline = _baseline(tmp_path)
+    remote = _remote(baseline, _entry(TARGET), _entry(CONCRETE))
+    assert _validate(baseline, remote, writable=[TARGET, PLACEHOLDER]) == sorted([TARGET, CONCRETE])
+
+
+def test_validate_diff_rejects_two_concrete_migrations_for_one_placeholder(tmp_path: Path) -> None:
+    baseline = _baseline(tmp_path)
+    other = "pkg/migrations/202_other.sql"
+    remote = _remote(baseline, _entry(TARGET), _entry(CONCRETE), _entry(other))
+    with pytest.raises(RemoteFidelityError) as excinfo:
+        _validate(baseline, remote, writable=[TARGET, PLACEHOLDER])
+    assert excinfo.value.code == "undeclared_change"
+
+
+def test_validate_diff_exact_declaration_wins_over_placeholder(tmp_path: Path) -> None:
+    """An exact concrete declaration is consumed by exact matching, not the placeholder."""
+    baseline = _baseline(tmp_path)
+    concrete_placeholder = "pkg/migrations/<NNN>_backfill.sql"
+    remote = _remote(baseline, _entry(TARGET), _entry(CONCRETE), _entry("pkg/migrations/202_backfill.sql"))
+    # Exact declaration consumes CONCRETE; placeholder matches the other one.
+    assert _validate(baseline, remote, writable=[TARGET, CONCRETE, concrete_placeholder]) == sorted(
+        [TARGET, CONCRETE, "pkg/migrations/202_backfill.sql"]
+    )

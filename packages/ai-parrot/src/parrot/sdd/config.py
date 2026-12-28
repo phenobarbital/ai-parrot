@@ -55,6 +55,11 @@ class JiraSyncSettings(BaseModel):
     project: str
     epic_issue_type: str = "Epic"
     task_issue_type: str = "Task"
+    #: Automatic-ticket issue types per SDD work kind (FEAT-1081); repository mappings may vary.
+    feature_issue_type: str = "Feature"
+    enhancement_issue_type: str = "Enhancement"
+    hotfix_issue_type: str = "Hotfix"
+    bug_issue_type: str = "Bug"
     #: ``"parent"``, or an Epic Link custom field id such as ``"customfield_10014"``.
     parent_field: str = "parent"
     #: Statuses tried in order to finish a Task.

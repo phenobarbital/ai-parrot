@@ -164,7 +164,7 @@ class TestLRUEviction:
 
         # model-0 should have been evicted
         loaded = registry.loaded_models()
-        assert ("model-0", "huggingface", None, None, None) not in loaded
+        assert ("model-0", "huggingface", None, None, None, None) not in loaded
         assert len(loaded) == max_m
 
     @pytest.mark.asyncio
@@ -226,8 +226,8 @@ class TestLRUEviction:
             await registry.get_or_create("model-2", "huggingface")
 
         loaded = registry.loaded_models()
-        assert ("model-1", "huggingface", None, None, None) not in loaded
-        assert ("model-0", "huggingface", None, None, None) in loaded
+        assert ("model-1", "huggingface", None, None, None, None) not in loaded
+        assert ("model-0", "huggingface", None, None, None, None) in loaded
 
 
 # ---------------------------------------------------------------------------
@@ -251,8 +251,8 @@ class TestPreloadUnload:
             ])
 
         loaded = registry.loaded_models()
-        assert ("model-a", "huggingface", None, None, None) in loaded
-        assert ("model-b", "huggingface", None, None, None) in loaded
+        assert ("model-a", "huggingface", None, None, None, None) in loaded
+        assert ("model-b", "huggingface", None, None, None, None) in loaded
 
     @pytest.mark.asyncio
     async def test_unload_removes_and_calls_free(self):
@@ -659,7 +659,7 @@ async def test_retry_and_retire() -> None:
         os.close(wfd)
         assert os.read(rfd, 1) == b"1"
         os.close(rfd)
-        os.waitpid(pid, 0)
+        os.waitpid(pid, 0)  # noqa: ASYNC222 - child exits at once
     # The parent is unaffected by the child reset.
     assert len(parent._skill_entries) == 1
     await parent_lease.release()
@@ -725,3 +725,172 @@ async def test_inference_survives_cleanup() -> None:
     assert fresh.reused is False
     await fresh.release()
     assert len(registry._skill_entries) == 0
+
+
+# ---------------------------------------------------------------------------
+# Module 1: SkillEncoderPin, fork hook, dispose outside the lock, output_dim
+# (FEAT-1053 / TASK-6653)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pin_claim_release_state_machine() -> None:
+    """claim/release_if_unclaimed/release move the pin through its states and unpin exactly once."""
+    from parrot.embeddings.registry import EmbeddingRegistry
+
+    registry = EmbeddingRegistry.instance(max_models=10)
+    lease = await registry.acquire_skill_encoder("pin-model", loader=lambda name: _FakeEncoder(name))
+    entry = lease._entry
+
+    # claim() then release_if_unclaimed() -> False; release() unpins once.
+    pin = lease.use()
+    baseline = entry.pins
+    assert pin.claim() is True
+    assert pin.claim() is False
+    assert pin.release_if_unclaimed() is False
+    pin.release()
+    assert entry.pins == baseline - 1
+    pin.release()  # idempotent: no second unpin
+    assert entry.pins == baseline - 1
+
+    # release_if_unclaimed() then claim() -> False.
+    pin2 = lease.use()
+    baseline2 = entry.pins
+    assert pin2.release_if_unclaimed() is True
+    assert entry.pins == baseline2 - 1
+    assert pin2.claim() is False
+    pin2.release()  # already released: no second unpin
+    assert entry.pins == baseline2 - 1
+
+    # release() twice unpins once (entry.pins back to the baseline).
+    pin3 = lease.use()
+    baseline3 = entry.pins
+    pin3.release()
+    pin3.release()
+    assert entry.pins == baseline3 - 1
+
+    await lease.release()
+    assert len(registry._skill_entries) == 0
+
+
+@pytest.mark.asyncio
+async def test_pin_context_manager_compat() -> None:
+    """with lease.use() as model: yields the model and unpins on exit; use() after release() raises."""
+    from parrot.embeddings.registry import EmbeddingRegistry
+
+    registry = EmbeddingRegistry.instance(max_models=10)
+    lease = await registry.acquire_skill_encoder("ctx-model", loader=lambda name: _FakeEncoder(name))
+    entry = lease._entry
+
+    baseline = entry.pins
+    with lease.use() as model:
+        assert model is lease.model
+        assert entry.pins == baseline + 1
+    assert entry.pins == baseline
+
+    await lease.release()
+    with pytest.raises(RuntimeError, match="SkillEncoderLease.use\\(\\) called after release\\(\\)"):
+        lease.use()
+
+
+def test_fork_hook_registered_once_and_weak(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Building registries registers no fork callback; the module hook resets live registries; dropped ones die."""
+    import gc
+    import os
+    import weakref
+
+    from parrot.embeddings import registry as registry_module
+    from parrot.embeddings.registry import EmbeddingRegistry
+
+    recorded = []
+    monkeypatch.setattr(os, "register_at_fork", lambda **kwargs: recorded.append(kwargs))
+
+    registries = [EmbeddingRegistry(max_models=4) for _ in range(3)]
+    assert recorded == [], "constructing a registry must not register a fork callback"
+
+    # A dropped registry is collected: the WeakSet holds no strong reference.
+    dropped = registries.pop()
+    dropped_ref = weakref.ref(dropped)
+    del dropped
+    gc.collect()
+    assert dropped_ref() is None
+
+    # The module hook gives every live registry a fresh lock and empty entries.
+    live = registries[0]
+    old_lock = live._skill_lock
+    live._skill_entries["stale"] = object()
+    registry_module._reset_skill_state_in_children()
+    assert live._skill_lock is not old_lock
+    assert live._skill_entries == {}
+
+
+@pytest.mark.asyncio
+async def test_dispose_runs_outside_skill_lock() -> None:
+    """free() never runs while _skill_lock is held — on the last release and on clear()."""
+    from parrot.embeddings.registry import EmbeddingRegistry
+
+    registry = EmbeddingRegistry.instance(max_models=10)
+    lock_free_during_free: list = []
+
+    class _LockProbingEncoder(_FakeEncoder):
+        def free(self) -> None:
+            acquired = registry._skill_lock.acquire(blocking=False)
+            lock_free_during_free.append(acquired)
+            if acquired:
+                registry._skill_lock.release()
+            super().free()
+
+    # Last owner release disposes the model outside the lock.
+    lease = await registry.acquire_skill_encoder("probe-model", loader=lambda name: _LockProbingEncoder(name))
+    await lease.release()
+    assert lock_free_during_free == [True]
+    assert len(registry._skill_entries) == 0
+
+    # clear() with no remaining owners also disposes outside the lock.
+    lease2 = await registry.acquire_skill_encoder("probe-model-2", loader=lambda name: _LockProbingEncoder(name))
+    await lease2.release()
+    assert lock_free_during_free == [True, True]
+
+    # clear() with a live owner retires; the final release disposes outside the lock.
+    lease3 = await registry.acquire_skill_encoder("probe-model-3", loader=lambda name: _LockProbingEncoder(name))
+    registry.clear()
+    assert len(lock_free_during_free) == 2  # pinned by the live owner: not freed yet
+    await lease3.release()
+    assert lock_free_during_free == [True, True, True]
+
+
+@pytest.mark.asyncio
+async def test_cache_key_separates_provider_dimensions() -> None:
+    """Different output_dimensionality/dimensions values get different instances; key index 5 holds the value."""
+    from parrot.embeddings.registry import EmbeddingRegistry
+
+    registry = EmbeddingRegistry.instance(max_models=10)
+
+    def _build(model_name, model_type, **kwargs):
+        return _make_mock_model(model_name)
+
+    with patch.object(registry, "_build_model", side_effect=_build) as builder:
+        a = await registry.get_or_create("dim-model", "google", output_dimensionality=768)
+        b = await registry.get_or_create("dim-model", "google", output_dimensionality=1536)
+        assert a is not b
+        assert builder.call_count == 2
+        # The same value is a cache hit.
+        a2 = await registry.get_or_create("dim-model", "google", output_dimensionality=768)
+        assert a2 is a
+        assert builder.call_count == 2
+        # The OpenAI-style kwarg separates instances likewise.
+        c = await registry.get_or_create("dim-model", "openai", dimensions=768)
+        d = await registry.get_or_create("dim-model", "openai", dimensions=1536)
+        assert c is not d
+        assert builder.call_count == 4
+        c2 = await registry.get_or_create("dim-model", "openai", dimensions=768)
+        assert c2 is c
+        assert builder.call_count == 4
+
+    keys = registry.loaded_models()
+    assert ("dim-model", "google", None, None, None, 768) in keys
+    assert ("dim-model", "google", None, None, None, 1536) in keys
+    assert ("dim-model", "openai", None, None, None, 768) in keys
+    assert ("dim-model", "openai", None, None, None, 1536) in keys
+    for key in keys:
+        assert key[5] in (768, 1536)

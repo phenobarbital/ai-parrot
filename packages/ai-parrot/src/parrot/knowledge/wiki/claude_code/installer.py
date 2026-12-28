@@ -861,7 +861,7 @@ def reconcile_toolkit_entries(root: Path, *, portable: Optional[bool] = None) ->
     if not isinstance(servers, dict):
         servers = data["mcpServers"] = {}
 
-    decision = resolve_portable_mode(portable, current=_current_portable_mode(root))
+    decision = resolve_portable_mode(portable, current=_current_portable_mode(root), root=root)
     portable = decision.portable
 
     from parrot.mcp.toolkit_config import load_toolkits_config
@@ -1408,7 +1408,7 @@ def install_claude_integration(
     else:
         actions = [".parrot/wiki.json — config already present"]
     save_project_config(state_root, config)
-    decision = resolve_portable_mode(portable, current=_current_portable_mode(root))
+    decision = resolve_portable_mode(portable, current=_current_portable_mode(root), root=root)
     portable = decision.portable
     if decision.note:
         actions.append(decision.note)

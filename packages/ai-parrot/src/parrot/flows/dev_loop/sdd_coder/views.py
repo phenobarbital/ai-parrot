@@ -99,6 +99,7 @@ def _compact_planned_task(task: Dict[str, Any]) -> Dict[str, Any]:
         "backend": task.get("backend"),
         "model": task.get("model"),
         "assessment_id": task.get("assessment_id"),
+        "routing_band": task.get("routing_band"),
     }
 
 
@@ -128,6 +129,12 @@ def _compact_attempt(attempt: Dict[str, Any]) -> Dict[str, Any]:
         "terminal": attempt.get("terminal"),
         "turns": attempt.get("turns"),
         "escalated_from": attempt.get("escalated_from", ""),
+        "routing_band": attempt.get("routing_band"),
+        "classification": attempt.get("classification"),
+        "total_points": attempt.get("total_points"),
+        "component_points": attempt.get("component_points"),
+        "seat_tier": attempt.get("seat_tier"),
+        "dispatch_ordinal": attempt.get("dispatch_ordinal"),
     }
 
 
@@ -157,6 +164,9 @@ def _compact_task_result(task: Dict[str, Any]) -> Dict[str, Any]:
         "attempts": [_compact_attempt(a) for a in task.get("attempts", [])],
         "lint": _compact_lint(task.get("lint")),
     }
+    if task.get("job_id"):
+        # `retry_dispatched` cannot be waited on without it.
+        compact["job_id"] = task["job_id"]
     native_retry = task.get("native_retry")
     if native_retry:
         # The attempt-2 reservation: without it `retry_native` cannot be acted on. Copied because

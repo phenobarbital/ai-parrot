@@ -23,12 +23,12 @@ instead receive a tenant for each request with `ask(..., tenant=...)` or
 
 ## Enabling and directory layout
 
-The global tree remains `AGENTS_DIR/{agent_id}/skills/`. Tenant trees are
+The global tree follows `AGENTS_DIR/{agent_id}/skills/`. Tenant trees are
 additive and live below `tenants/{tenant}/skills/`:
 
 ```text
-agents/troc_finance/
-├── skills/                              # global fallback
+agents/my_agent/
+├── skills/                              # global skills
 │   ├── revenue_by_division/SKILL.md
 │   ├── ebitda_breakdown/SKILL.md
 │   └── learned/                         # all learned skills, every tenant
@@ -40,6 +40,26 @@ agents/troc_finance/
         └── skills/
             └── revenue_by_division.md
 ```
+
+### Legacy name-based fallback
+
+When `name != agent_id` and only `agents_dir/<name>/skills` exists (with no
+`agents_dir/<agent_id>/skills` or `tenants/` directory), the system loads from
+the legacy path with one deprecation WARNING:
+
+```
+WARNING: loading skills from the legacy name-based directory agents/Pokemon Finance/skills/; 
+move them to agents/pokemon_finance/skills/
+```
+
+To migrate:
+1. Create `agents_dir/<agent_id>/skills/`
+2. Move all skills from `agents_dir/<name>/skills/` to the new location
+3. Update any composite skill asset references
+4. Restart the agent
+
+The legacy tree is used only when the id-based tree is empty. Both trees
+cannot be active simultaneously.
 
 Tenant directories are discovered eagerly during `configure()`. The tenant id
 must be a safe path segment and must not be one of the reserved names:

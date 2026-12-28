@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 import ast
+import logging
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
 
+import parrot.handlers.agent as agent_module
 from parrot.handlers import chat_interaction, threads
+from parrot.handlers.agent import AgentTalk
+from parrot.memory.hydration import HydrationUnavailableError, SessionDeletedError
 from parrot.storage.errors import ConversationDeletedError, StorageUnavailableError, StorageWriteError
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "parrot" / "handlers"
@@ -50,11 +57,70 @@ def test_thread_delete_requires_an_agent_id_and_maps_storage_errors():
     assert any(isinstance(h.type, ast.Name) and h.type.id == "StorageError" for h in handlers)
 
 
-def test_agenttalk_maps_session_deleted_and_hydration_failures():
-    tree = ast.parse((SRC / "agent.py").read_text(encoding="utf-8"))
-    caught = {h.type.id for n in ast.walk(tree) if isinstance(n, ast.Try) for h in n.handlers
-              if isinstance(h.type, ast.Name)}
-    assert {"SessionDeletedError", "HydrationUnavailableError"} <= caught
+def _agenttalk_talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
+    """Build the narrow AgentTalk POST surface used by the history-failure tests."""
+    handler = AgentTalk.__new__(AgentTalk)
+    handler.logger = logging.getLogger("test.agenttalk.error_mapping")
+    handler._request = SimpleNamespace(headers={}, app={})
+    handler._get_output_format = lambda *_: "json"
+    handler._filter_datasets_for_user = AsyncMock()
+    handler._speak_text_to_avatar = AsyncMock()
+    handler._turn_auth_requirement = MagicMock(return_value=None)
+    handler._format_response = MagicMock(return_value=web.json_response({"status": "success"}))
+    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+    return handler
+
+
+def _history_failing_agent(error: Exception) -> MagicMock:
+    """Agent double whose turn raises the typed history failure from inside ask()."""
+    agent = MagicMock()
+    agent.name = "history-agent"
+    agent.tool_manager = None
+    agent.enable_tools = False
+
+    class _Session:
+        async def __aenter__(self):
+            return agent
+
+        async def __aexit__(self, *exc):
+            return False
+
+    agent.session = MagicMock(return_value=_Session())
+    agent.ask = AsyncMock(side_effect=error)
+    return agent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error, expected_status, expected_message",
+    [
+        (SessionDeletedError("tombstoned"), 410, "This conversation was deleted"),
+        (HydrationUnavailableError("backend down"), 503, "Conversation history is temporarily unavailable"),
+    ],
+)
+async def test_agenttalk_maps_session_deleted_and_hydration_failures(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, expected_status: int, expected_message: str
+) -> None:
+    """A deleted session answers 410 and an unreadable history 503 — never the 400 BaseHandler.error falls back to."""
+    talk = _agenttalk_talk(monkeypatch)
+    agent = _history_failing_agent(error)
+
+    response = await talk._post_with_agent(
+        agent,
+        data={"query": "hello"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=None,
+        is_user_bot=True,
+    )
+
+    assert response.status == expected_status
+    import json
+
+    assert json.loads(response.body) == {"message": expected_message}
 
 
 def _fn(filename, name, cls=None):

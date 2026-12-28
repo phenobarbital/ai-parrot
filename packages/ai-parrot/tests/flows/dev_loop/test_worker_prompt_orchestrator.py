@@ -231,17 +231,30 @@ def test_worker_prompt_fallback_requires_verified_unreachable():
 def test_worker_frontmatter_wires_the_coder_fallback_gate():
     """The Claude worker registers the gate (PreToolUse) and the engine mark (PostToolUse) next to the guard.
 
-    The legacy shell-prefix policy allowlists every ``command:`` in the agent's ``hooks:`` block, so all three
-    lines must be found there; the PostToolUse matcher must cover exactly the tools the mark parses.
+    The legacy shell-prefix policy allowlists every ``command:`` in the agent's ``hooks:`` block, so every hook
+    line must be found there (the gate twice); the PostToolUse matcher must cover exactly the tools the mark parses.
     """
     path = _repo_agents_dir() / "sdd-worker.md"
     assert native_claude_sandbox._agent_hook_commands(path) == [
         installer.GUARD_HOOK_LINE,
         installer.CODER_GATE_HOOK_LINE,
+        installer.CODER_GATE_HOOK_LINE,
         installer.CODER_MARK_HOOK_LINE,
     ]
     frontmatter = path.read_text(encoding="utf-8").split("\n---\n", 1)[0]
-    post = frontmatter.split("\n  PostToolUse:\n", 1)[1]
+    pre, post = frontmatter.split("\n  PreToolUse:\n", 1)[1].split("\n  PostToolUse:\n", 1)
+    # Monitor runs a shell command, so it shares the guarded entry with Bash (the guard wraps it like Bash, as the
+    # launcher's session settings do). Agent reaches the gate alone: the guard would deny it as a file tool without a
+    # path (issue:0ec48d1391e6).
+    entries = pre.split('    - matcher: "')[1:]
+    assert len(entries) == 2
+    guarded, agent = entries
+    assert set(coder_fallback_gate.SHELL_TOOLS) <= set(guarded.split('"', 1)[0].split("|"))
+    assert installer.GUARD_HOOK_LINE in guarded
+    assert installer.CODER_GATE_HOOK_LINE in guarded
+    assert agent.split('"', 1)[0] == "|".join(coder_fallback_gate.SUBAGENT_TOOLS)
+    assert agent.count("command:") == 1
+    assert installer.CODER_GATE_HOOK_LINE in agent
     assert f'matcher: "{"|".join(coder_fallback_gate.ENGINE_TOOLS)}"' in post
     assert installer.CODER_MARK_HOOK_LINE in post
 
@@ -405,7 +418,9 @@ def test_sdd_worker_prompt_twins_are_identical():
     """A prompt edit applied to one twin only drifts silently."""
     root = Path(__file__).resolve().parents[5]
     live = root / ".claude" / "agents" / "sdd-worker.md"
-    asset = root / "packages" / "ai-parrot" / "src" / "parrot" / "sdd" / "_assets" / "claude" / "agents" / "sdd-worker.md"
+    asset = (
+        root / "packages" / "ai-parrot" / "src" / "parrot" / "sdd" / "_assets" / "claude" / "agents" / "sdd-worker.md"
+    )
     assert live.read_text(encoding="utf-8") == asset.read_text(encoding="utf-8")
 
 

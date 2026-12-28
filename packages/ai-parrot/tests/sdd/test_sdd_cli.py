@@ -326,6 +326,21 @@ def test_worktree_sync_base_refusal_exit_and_json(tmp_path: Path) -> None:
     assert "target must resolve to one worktree" in report["message"]
 
 
+def test_jira_verbs_forward_command_and_keep_stdout_clean(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`parrot sdd jira <verb>` injects the command name; the callers capture its stdout as a path."""
+    calls: list[list[str]] = []
+
+    def fake_main(argv: list[str]) -> int:
+        calls.append(list(argv))
+        return 1
+
+    monkeypatch.setattr("parrot.sdd.jira_auto.main", fake_main)
+    result = CliRunner().invoke(cli, ["sdd", "jira", "prepare", "a.spec.md", "--work-kind", "feature"])
+    assert (result.exit_code, result.output) == (1, "")
+    CliRunner().invoke(cli, ["sdd", "jira", "dispatch", "--ref", "dev"])
+    assert calls == [["prepare", "a.spec.md", "--work-kind", "feature"], ["dispatch", "--ref", "dev"]]
+
+
 def test_verb_propagates_helper_exit_code() -> None:
     """A helper that argparse-rejects exits 2 - the code must pass through, not be flattened to 1."""
     result = CliRunner().invoke(cli, ["sdd", "ids", "reserve", "--kind", "bogus"])

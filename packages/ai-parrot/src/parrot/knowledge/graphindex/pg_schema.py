@@ -218,6 +218,11 @@ def resolve_regconfig(namespace: str) -> str:
 #: deep inside a later ``CREATE TABLE``.
 _REQUIRED_EXTENSIONS = ("vector", "btree_gist", "pg_trgm")
 
+#: Key of the session-level advisory lock that serialises CREATE EXTENSION across every GraphIndex schema of one
+#: database. It contains ":", which validate_schema_name() rejects, so it never equals a schema name, the input of
+#: the per-schema lock key in ensure_schema().
+_EXTENSIONS_LOCK_KEY = "parrot-graphindex:extensions"
+
 
 def _ddl(schema: str) -> str:
     """Build the full idempotent DDL for the ``graphindex`` schema.
@@ -382,26 +387,47 @@ _MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
 
 
 async def _ensure_extensions(conn: asyncpg.Connection) -> None:
-    """Create the Postgres extensions this schema requires.
+    """Create the Postgres extensions this schema requires, serialised database-wide.
+
+    ``CREATE EXTENSION IF NOT EXISTS`` is not atomic: two sessions that both find an extension missing both
+    insert it, and the second fails with a unique violation on ``pg_extension_name_index``. This function holds
+    the session-level advisory lock ``pg_advisory_lock(hashtext(_EXTENSIONS_LOCK_KEY))`` around every
+    ``CREATE EXTENSION`` and releases it in a ``finally`` block before returning, so it never nests inside the
+    per-schema lock of ``ensure_schema()``. A session that does not take this lock (another parrot store creating
+    ``vector``) can still race, so a ``UniqueViolationError`` is retried once, when ``IF NOT EXISTS`` sees the
+    committed extension. ``asyncpg`` is imported here, not at module level, so importing this module stays free
+    of it.
 
     Args:
-        conn: An open asyncpg connection with sufficient privilege.
+        conn: An open asyncpg connection with sufficient privilege, outside any transaction.
 
     Raises:
-        RuntimeError: When an extension cannot be created (missing
-            privilege or the extension is not available on the server),
-            with a clear, actionable message.
+        RuntimeError: When an extension cannot be created (missing privilege, extension not available on the
+            server, or a second unique violation), with the existing actionable message and the asyncpg error as
+            ``__cause__``. Errors of the lock and unlock statements propagate unchanged.
     """
-    for ext in _REQUIRED_EXTENSIONS:
-        try:
-            await conn.execute(f"CREATE EXTENSION IF NOT EXISTS {ext}")
-        except asyncpg.PostgresError as exc:
-            raise RuntimeError(
-                f"GraphIndex Postgres backend requires the '{ext}' extension, "
-                f"but it could not be created ({exc}). Install/enable "
-                f"'{ext}' on the target Postgres server (superuser or "
-                f"CREATE privilege on extensions may be required)."
-            ) from exc
+    import asyncpg
+
+    await conn.execute("SELECT pg_advisory_lock(hashtext($1))", _EXTENSIONS_LOCK_KEY)
+    try:
+        for ext in _REQUIRED_EXTENSIONS:
+            statement = f"CREATE EXTENSION IF NOT EXISTS {ext}"
+            try:
+                try:
+                    await conn.execute(statement)
+                except asyncpg.exceptions.UniqueViolationError:
+                    # A session that does not take this lock committed the same extension meanwhile; on the second
+                    # run IF NOT EXISTS sees it. A second unique violation falls through to the handler below.
+                    await conn.execute(statement)
+            except asyncpg.PostgresError as exc:
+                raise RuntimeError(
+                    f"GraphIndex Postgres backend requires the '{ext}' extension, "
+                    f"but it could not be created ({exc}). Install/enable "
+                    f"'{ext}' on the target Postgres server (superuser or "
+                    f"CREATE privilege on extensions may be required)."
+                ) from exc
+    finally:
+        await conn.execute("SELECT pg_advisory_unlock(hashtext($1))", _EXTENSIONS_LOCK_KEY)
 
 
 async def _migrate(conn: asyncpg.Connection, schema: str) -> None:

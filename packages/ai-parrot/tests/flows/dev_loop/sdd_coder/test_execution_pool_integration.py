@@ -1487,3 +1487,68 @@ def test_plain_seat_suppresses_standard_warning(tmp_path: Path) -> None:
     view = _pool_for_roster_warning(tmp_path, roster).view()
 
     assert "Roster has only strong seats; every standard task will block at admission." not in view.roster_warnings
+
+
+def _weighted_engine(roster, noop_probe, base_path, builder) -> SddCoderEngine:
+    return SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        redis_url="redis://127.0.0.1:1/0",
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+
+
+def _with_weights(roster: RosterConfig, *weights: int) -> RosterConfig:
+    seats = [seat.model_copy(update={"weight": w}) for seat, w in zip(roster.seats, weights, strict=True)]
+    return roster.model_copy(update={"seats": seats})
+
+
+@pytest.mark.parametrize("weights", [(1, 1, 1), (3, 1, 0)])
+async def test_weights_are_visible_planned_and_restored(
+    git_sandbox_feature, three_seat_roster, noop_probe, weights
+) -> None:
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = _with_weights(three_seat_roster, *weights)
+    builder, _fakes = _timeout_dispatcher_builder()
+    engine = _weighted_engine(roster, noop_probe, base_path, builder)
+    execution_id = str(uuid4())
+
+    view = await engine.begin_execution("FEAT-549", str(worktree), execution_id)
+    assert [seat.weight for seat in view.seats] == list(weights)
+
+    plan = await engine.plan("FEAT-549", str(worktree), execution_id=execution_id)
+    assert [row.weight for row in plan.roster] == list(weights)
+    planned = [task.seat_label for chunk in plan.chunks for task in chunk.tasks]
+    assert ("c" in planned) == bool(weights[2])
+
+    pool = engine._executions[execution_id]
+    await pool.release(await pool.admit("TASK-0001", ModelKey(backend="nova", model="model-a")))
+    before = pool.snapshot()
+    assert await engine._write_execution_snapshot(str(worktree), execution_id, before)
+
+    reopened = _weighted_engine(roster, noop_probe, base_path, builder)
+    await reopened.begin_execution("FEAT-549", str(worktree), execution_id)
+    after = reopened._executions[execution_id].snapshot()
+    assert (after.rotation_anchors, after.rotation_phase) == (before.rotation_anchors, before.rotation_phase)
+
+
+async def test_failed_attempt_retries_on_zero_weight_only_without_a_positive_seat(
+    git_sandbox_feature, three_seat_roster, noop_probe
+) -> None:
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    builder, _fakes = _timeout_dispatcher_builder()
+    engine = _weighted_engine(_with_weights(three_seat_roster, 1, 0, 0), noop_probe, base_path, builder)
+    execution_id = str(uuid4())
+    await engine.begin_execution("FEAT-549", str(worktree), execution_id)
+    plan = await engine.plan("FEAT-549", str(worktree), execution_id=execution_id)
+    assert {task.seat_label for chunk in plan.chunks for task in chunk.tasks} == {"a"}
+
+    job = await engine.run_chunk(
+        "FEAT-549", str(worktree), [plan.chunks[0].tasks[0].task_id], execution_id=execution_id
+    )
+    done = await engine.wait(job.job_id, 30)
+
+    assert [attempt.seat_label for attempt in done.tasks[0].attempts][0] == "a"
+    assert done.tasks[0].attempts[1].seat_label in {"b", "c"}
+    assert done.tasks[0].outcome == "merged"

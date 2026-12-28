@@ -1,0 +1,30 @@
+The first repo-only install of parrot SDD in a foreign repository (navigator-dataintegrator-tasks, PR #4657)
+was blocked by four major ledger issues. Each one is worked around by hand today. Their state on 2026-12-21:
+
+| Issue | Topic | State | In this brainstorm |
+|---|---|---|---|
+| `issue:d905ddd4cc1c` | `ai-parrot[flowtask]` does not resolve from PyPI (the workspace overrides do not ship) | open | **No**: the maintainer is handling flowtask himself (PR #2455 moved the flowtask toolkit to flowtask). The `asyncdb` pin conflict that a repo installing flowtask next to ai-parrot still hits is his too. |
+| `issue:e6118efc7c50` | merge gate needs ruff, which nothing installs | closed by FEAT-1052 (on `dev`, not in 3.0.2) | **Docs only**: the decision is that ruff stays an operator install, reported by `parrot self doctor`. No new dependency. |
+| `issue:1102528122ba` | SDD worktrees have no navconfig `env/` | open | **Yes**: part 1 |
+| `issue:debd8a961b52` | workers cannot commit for users who GPG-sign | closed by FEAT-1059 (signing deferred, re-signed on the host at push time; on `dev`, not in 3.0.2) | **Yes**: part 2, comparing the shipped approach with in-sandbox signing |
+
+**Part 1: worktree env/ (1102528122ba).** In a navconfig/flowtask repository each developer keeps a
+git-ignored `env/` (`env/.env`, `env/<ENV>/.env`) holding credentials. A worktree created by
+`parrot sdd worktree ensure` has no `env/`, so code that reads configuration at import time (`flowtask.conf`,
+querysource host resolution) fails there. The user's policy settles who may use those credentials:
+- **Workers never use them.** A worker and its coders write code and run tests that need no credentials. Their
+  sandbox must not be able to read `env/` at all.
+- **Only `/sdd-done`, on the host, runs the tests that need them.** `/sdd-done` never runs inside a sandboxed
+  worker session (it needs `github.com`).
+
+Today neither half holds. Workers do run tests in the sandbox (task Validation Commands, the merge-tier
+validation and, in the fallback lane, `test_command`), and nothing keeps a credential-dependent test out of
+them. The main checkout's `env/` is readable from the sandbox: the bwrap backend `--ro-bind`s `/`, and the
+native backend denies `**/.env` only when the repository's own `.claude/settings.local.json` says so. And
+`/sdd-done` cannot run those tests in the worktree, because the worktree has no `env/`.
+
+**Part 2: commit signing inside the sandbox (debd8a961b52).** FEAT-1059 gives a working answer: the launcher
+defers signing in the worker's worktree, and `push-protection disable` re-signs the unpushed commits on the host
+before `/sdd-done` pushes. The question is whether signing should also be possible *inside* the sandbox, without
+ever exposing `~/.gnupg` or private key material. In navigator-dataintegrator-tasks 5 of 10 committers sign
+their commits; the other 5 do not, so signing must stay optional.

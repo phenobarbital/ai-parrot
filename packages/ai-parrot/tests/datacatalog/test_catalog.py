@@ -311,6 +311,41 @@ async def test_metadata_partition() -> None:
     assert timed_store.reads > warm_reads  # expired entries reload after the TTL
 
 
+def test_policy_exclude_entries_validation() -> None:
+    """Normalize exclusions, reject invalid names and include them in policy equality."""
+    assert DatasetCachePolicy().exclude_entries == frozenset()
+    policy = DatasetCachePolicy(exclude_entries=["visits"])
+    assert isinstance(policy.exclude_entries, frozenset)
+    assert policy.exclude_entries == frozenset({"visits"})
+    assert policy != DatasetCachePolicy()
+    for name in ("", "Visits", "tenant.visits"):
+        with pytest.raises(ValidationError):
+            DatasetCachePolicy(exclude_entries=[name])
+
+
+@pytest.mark.asyncio
+async def test_excluded_entries_are_never_published(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Excluded entries are never loaded during preload or subsequent refreshes."""
+    frames = {"sales": pd.DataFrame({"amount": [10]}), "visits": pd.DataFrame({"count": [3]})}
+    fetches = _patch_snapshot_staging(monkeypatch, frames)
+    store = await _saved_store(_public_slug_entry("sales", "sales"), _public_slug_entry("visits", "visits"))
+    manager = _snapshot_manager(DataCatalog(store))
+    cache = CatalogSnapshotCache(DatasetCachePolicy(enabled=True, refresh_interval=10, exclude_entries={"visits"}))
+    clock = _FakeClock()
+    cache._clock = clock
+    try:
+        await cache.refresh(manager)
+        await cache.run_due()
+        assert fetches == {"sales": 1, "visits": 0}
+        assert len(cache.snapshot_keys()) == 1
+        clock.advance(11)
+        await cache.run_due()
+        assert fetches == {"sales": 2, "visits": 0}
+        assert len(cache.snapshot_keys()) == 1
+    finally:
+        await cache.close()
+
+
 @pytest.mark.asyncio
 async def test_policy_and_stale_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reject invalid policy, expire stale data, remove changed filters on fetch error and retry after partial success."""
@@ -375,6 +410,7 @@ async def test_policy_and_stale_limits(monkeypatch: pytest.MonkeyPatch) -> None:
                 generation=record.version.generation,
                 loaded_at=record.version.loaded_at,
                 due_at=clock.now,  # every entry is due
+                frame_safe=record.version.frame_safe,
             )
     await cache.run_due()
     assert fetches == {"sales": 2, "visits": 2}

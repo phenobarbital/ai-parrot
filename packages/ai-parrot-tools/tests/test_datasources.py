@@ -112,6 +112,7 @@ class TestQuerySlugSource:
     @pytest.mark.asyncio
     async def test_fetch_passes_params_as_conditions(self, source: QuerySlugSource, sample_df: pd.DataFrame) -> None:
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(return_value=(sample_df, None))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_qs_instance) as mock_qs_cls:
@@ -123,6 +124,7 @@ class TestQuerySlugSource:
     @pytest.mark.asyncio
     async def test_fetch_raises_on_qs_error(self, source: QuerySlugSource) -> None:
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(return_value=(None, "connection refused"))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_qs_instance):
@@ -132,6 +134,7 @@ class TestQuerySlugSource:
     @pytest.mark.asyncio
     async def test_fetch_raises_when_no_dataframe_returned(self, source: QuerySlugSource) -> None:
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(return_value=("not-a-df", None))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_qs_instance):
@@ -143,6 +146,7 @@ class TestQuerySlugSource:
     @pytest.mark.asyncio
     async def test_prefetch_schema_returns_col_dtype_map(self, source: QuerySlugSource, sample_df: pd.DataFrame) -> None:
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(return_value=(sample_df, None))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_qs_instance) as mock_qs_cls:
@@ -154,6 +158,7 @@ class TestQuerySlugSource:
     @pytest.mark.asyncio
     async def test_prefetch_schema_returns_empty_on_qs_error(self, source: QuerySlugSource) -> None:
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(return_value=(None, "error"))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_qs_instance):
@@ -164,6 +169,7 @@ class TestQuerySlugSource:
     @pytest.mark.asyncio
     async def test_prefetch_schema_returns_empty_on_exception(self, source: QuerySlugSource) -> None:
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(side_effect=RuntimeError("network failure"))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_qs_instance):
@@ -204,6 +210,7 @@ class TestQuerySlugSourcePermanentFilter:
     async def test_qs_permanent_filter_merge(self, source: QuerySlugSource, sample_df: pd.DataFrame) -> None:
         """Permanent filter keys are merged into fetch conditions."""
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(return_value=(sample_df, None))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_qs_instance) as mock_qs_cls:
@@ -219,6 +226,7 @@ class TestQuerySlugSourcePermanentFilter:
     async def test_qs_permanent_filter_precedence(self, source: QuerySlugSource, sample_df: pd.DataFrame) -> None:
         """Permanent filter keys override runtime params with the same key."""
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(return_value=(sample_df, None))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_qs_instance) as mock_qs_cls:
@@ -258,6 +266,7 @@ class TestQuerySlugSourcePermanentFilter:
     async def test_qs_permanent_filter_prefetch_schema(self, source: QuerySlugSource, sample_df: pd.DataFrame) -> None:
         """prefetch_schema() includes permanent filter in QS conditions."""
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(return_value=(sample_df, None))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_qs_instance) as mock_qs_cls:
@@ -315,8 +324,10 @@ class TestMultiQuerySlugSource:
             nonlocal call_count
             mock = MagicMock()
             if slug == "report_a":
+                mock.get_connection = None
                 mock.query = AsyncMock(return_value=(df_a, None))
             else:
+                mock.get_connection = None
                 mock.query = AsyncMock(return_value=(df_b, None))
             call_count += 1
             return mock
@@ -336,6 +347,7 @@ class TestMultiQuerySlugSource:
         def make_mock_qs(slug, conditions):
             calls.append((slug, conditions))
             mock = MagicMock()
+            mock.get_connection = None
             mock.query = AsyncMock(return_value=(df_a, None))
             return mock
 
@@ -347,6 +359,7 @@ class TestMultiQuerySlugSource:
     @pytest.mark.asyncio
     async def test_fetch_raises_when_all_slugs_fail(self, source: MultiQuerySlugSource) -> None:
         mock_instance = MagicMock()
+        mock_instance.get_connection = None
         mock_instance.query = AsyncMock(return_value=(None, "error"))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_instance):
@@ -360,8 +373,10 @@ class TestMultiQuerySlugSource:
         def make_mock_qs(slug, conditions):
             mock = MagicMock()
             if slug == "report_a":
+                mock.get_connection = None
                 mock.query = AsyncMock(return_value=(df_a, None))
             else:
+                mock.get_connection = None
                 mock.query = AsyncMock(return_value=(None, "error"))
             return mock
 
@@ -378,6 +393,7 @@ class TestMultiQuerySlugSource:
     ) -> None:
         def make_mock_qs(slug, conditions):
             mock = MagicMock()
+            mock.get_connection = None
             mock.query = AsyncMock(return_value=(df_a, None))
             return mock
 
@@ -390,6 +406,7 @@ class TestMultiQuerySlugSource:
     @pytest.mark.asyncio
     async def test_prefetch_schema_silent_on_failure(self, source: MultiQuerySlugSource) -> None:
         mock_instance = MagicMock()
+        mock_instance.get_connection = None
         mock_instance.query = AsyncMock(side_effect=RuntimeError("fail"))
 
         with patch("parrot.tools.dataset_manager.sources.query_slug.QS", return_value=mock_instance):
@@ -512,6 +529,7 @@ class TestSQLQuerySource:
         src = SQLQuerySource(sql=self.SQL_NO_PARAMS, driver="pg", dsn="dsn://x")
         mock_conn = MagicMock()
         mock_conn.output_format = MagicMock()
+        mock_conn.get_connection = None
         mock_conn.query = AsyncMock(return_value=(sample_df, None))
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
@@ -530,6 +548,7 @@ class TestSQLQuerySource:
     async def test_fetch_interpolates_and_executes(self, source: SQLQuerySource, sample_df: pd.DataFrame) -> None:
         mock_conn = MagicMock()
         mock_conn.output_format = MagicMock()
+        mock_conn.get_connection = None
         mock_conn.query = AsyncMock(return_value=(sample_df, None))
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
@@ -556,6 +575,7 @@ class TestSQLQuerySource:
         )
         mock_conn = MagicMock()
         mock_conn.output_format = MagicMock()
+        mock_conn.get_connection = None
         mock_conn.query = AsyncMock(return_value=(sample_df, None))
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
@@ -573,6 +593,7 @@ class TestSQLQuerySource:
     async def test_fetch_raises_on_asyncdb_error(self, source: SQLQuerySource) -> None:
         mock_conn = MagicMock()
         mock_conn.output_format = MagicMock()
+        mock_conn.get_connection = None
         mock_conn.query = AsyncMock(return_value=(None, "connection refused"))
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
@@ -588,6 +609,7 @@ class TestSQLQuerySource:
     async def test_fetch_raises_when_not_dataframe(self, source: SQLQuerySource) -> None:
         mock_conn = MagicMock()
         mock_conn.output_format = MagicMock()
+        mock_conn.get_connection = None
         mock_conn.query = AsyncMock(return_value=({"rows": []}, None))
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
@@ -654,6 +676,7 @@ class TestTableSource:
         """Return a mocked AsyncDB that yields result_df from conn.query()."""
         mock_conn = MagicMock()
         mock_conn.output_format = MagicMock()
+        mock_conn.get_connection = None
         mock_conn.query = AsyncMock(return_value=(result_df, None))
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
@@ -729,6 +752,7 @@ class TestTableSource:
         source = TableSource(table="public.orders", driver="pg", dsn="pg://localhost/db", strict_schema=True)
         mock_conn = MagicMock()
         mock_conn.output_format = MagicMock()
+        mock_conn.get_connection = None
         mock_conn.query = AsyncMock(return_value=(None, "connection refused"))
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
@@ -746,6 +770,7 @@ class TestTableSource:
         source = TableSource(table="public.orders", driver="pg", dsn="pg://localhost/db", strict_schema=False)
         mock_conn = MagicMock()
         mock_conn.output_format = MagicMock()
+        mock_conn.get_connection = None
         mock_conn.query = AsyncMock(side_effect=RuntimeError("timeout"))
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)
@@ -816,6 +841,7 @@ class TestTableSourcePermanentFilter:
         """Return a mocked AsyncDB that yields result_df from conn.query()."""
         mock_conn = MagicMock()
         mock_conn.output_format = MagicMock()
+        mock_conn.get_connection = None
         mock_conn.query = AsyncMock(return_value=(result_df, None))
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=False)

@@ -10,7 +10,7 @@ title: "PythonREPLTool Sandbox: Worker Process Execution Model"
 **Status**: current as of this feature's merge (TASK-1939–1946)
 
 `PythonREPLTool` no longer runs LLM-generated code in the host server
-process. Each tool **instance** owns a persistent, per-instance worker
+process. Each tool **instance** owns (by default; see §7 for shared pools) a per-instance worker
 **process** — spawned, resource-limited, and torn down on timeout/crash —
 that holds the REPL namespace and actually calls `exec()`/`eval()`. This
 document describes that execution model, its failure modes, every deployment
@@ -19,10 +19,12 @@ and — **read this if you deploy on Windows** — the degraded guarantees
 there.
 
 > **What this is not.** The worker is a resource-bounding sandbox, not an
-> adversarial security boundary. It shares the kernel, network, and
-> filesystem with the host process. It buys bounded resource consumption and
-> blast-radius reduction (a runaway loop or a memory bomb kills the worker,
-> never the server) — it does **not** buy containment against a
+> adversarial security boundary. It shares the kernel and network with the
+> host process. A turn-scope (stage A) worker also runs with the host's file
+> permissions; an agent-scope (stage B) worker is confined by Landlock to its
+> own directory plus read-only system paths (§7.10). It buys bounded resource
+> consumption and blast-radius reduction (a runaway loop or a memory bomb kills
+> the worker, never the server) — it does **not** buy containment against a
 > deliberately malicious actor. Full container isolation (one container per
 > session) is a documented future evolution, not implemented here.
 
@@ -687,6 +689,10 @@ implemented in this feature.
   `WorkerBootstrapError` with the child's `/proc` state, a thread-starvation
   cause, the stdout tail, and worker-side stage markers on stderr (§6
   "Reading a `WorkerBootstrapError`").
+- **FEAT-1046 — lifecycle ownership and session isolation**: turn-owned
+  REPL clones, supervised shutdown, process-wide worker caps, graceful
+  retirement, opt-in per-agent shared pools and the opt-in
+  `end_repl_session` tool (§7).
 - **FEAT-521 — idle/busy detection & memory guardrails**: added
   `ProcessObserver` (§2c) giving every live worker a continuous, host-side
   busy/hung verdict (`booting`/`settled`/`computing`/`stalled`/
@@ -742,6 +748,181 @@ REPL worker pid=31958 did not become ready within 30000 ms
   before any logging is configured, so the last line is the last stage the
   child reached. `<empty>` now means the interpreter never executed the
   first line of `worker.main()` at all.
+
+## 7. Lifecycle ownership and session isolation (FEAT-1046)
+
+Two modes. **Stage A** (`turn`, the default) gives every turn a private pool.
+**Stage B** (`agent`, opt-in) shares one pool per agent, leased to verified
+sessions.
+
+### 7.1 Lifecycle ownership (stage A)
+
+`ReplTurn` (`parrot.tools.pythonpandas`) owns the per-turn clone for both
+callers, AgentTalk and direct `PandasAgent` calls. Leaving the turn clears the
+hooks it installed (by identity, so a newer owner's hooks survive) and calls
+`PythonREPLTool.aclose()`, which closes once.
+
+`WorkerPool.shutdown()` rejects new sessions, retires its workers and joins
+cleanup once, within `WorkerConfig.drain_timeout_seconds` (default 10 s).
+
+### 7.2 Settings
+
+`PYTHON_REPL_POOL_SCOPE` (`turn` by default) is the global switch.
+`PYTHON_REPL_MAX_WORKERS` (0 = auto), `PYTHON_REPL_IDLE_TTL_SECONDS` (1800) and
+`PYTHON_REPL_PREWARM_WORKERS` (2) keep their meaning. Settings are read when an
+agent is built.
+
+| `PandasAgent` setting | Precedence | Validation |
+|---|---|---|
+| `repl_pool_scope` | kwarg → class → global | `"turn"` or `"agent"` |
+| `repl_max_workers` | kwarg → class → global | 0 or greater (0 = auto) |
+| `repl_idle_ttl_seconds` | kwarg → class → global | greater than 0 |
+| `repl_prewarm_workers` | kwarg → class → global | 0 or greater |
+| `enable_repl_retirement_tool` | kwarg → class (default `False`) | boolean |
+
+`None` means "inherit"; `0` is a real value.
+
+### 7.3 Budget arithmetic
+
+A worker holds one slot from the moment it starts until its exit is confirmed,
+whether it is starting, a virgin spare, assigned or retiring. Each spawn takes a
+slot in its pool and one in the process-wide `ReplWorkerBudget`, or neither. At
+either ceiling `WorkerPoolExhaustedError` is raised immediately, in both modes;
+there is no queue. A shared pool keeps at most one virgin spare. Before refusing
+on the process ceiling, the pool kills the workers of pools whose event loop
+closed without `shutdown()` and takes their slots back.
+
+### 7.4 Identity requirements (stage B)
+
+`ReplPoolRegistry` leases a worker to a `ReplSessionKey`: `agent` (the agent's
+name), `tenant` (server resolver), `principal` (authenticated user), `login`
+(server session id) and `conversation`. Tenant, principal and login are
+resolved by the server, never taken from the request. The conversation id is
+supplied by the caller and only separates sessions within those three.
+
+AgentTalk computes an access revision from the tenant, roles, groups, programs,
+dataset context and loaded dataset names. Without every key part and a revision, the turn stays
+private (A). The provider is attached only for a worker-mode agent whose limits
+and `setup_code` match the registration under its name. A changed revision
+retires the old worker.
+
+A worker that ran code is retired at the end of the turn, by design: a reset
+cannot prove the process is clean (a patched `DataFrame` method survives it).
+Only a worker the host read from or wrote to is reused. The next turn takes the
+prewarmed spare, or starts a worker when none is ready, so a turn that ran code
+gets no warm reuse (FEAT-1060, issue:3c894c96d7d1).
+
+### 7.5 Invalidation limitations
+
+The middleware on the `api_logout` route invalidates the session after a
+successful logout. Other producers can call
+`BotManager.invalidate_repl_session(tenant=..., principal=..., login=...)`.
+Invalidation kills the affected workers, rejects queued turns and refuses a
+worker to any turn authenticated before it. When a session exposes its creation
+time and maximum age, invalidation is also scheduled at that expiry.
+
+It is **process-local**. Deployments that need immediate revocation across
+processes must keep A. Silent expiry is bounded by the idle TTL.
+
+### 7.6 Failure semantics
+
+No host fallback and no replay. A worker whose state is in doubt is not reused:
+a failed reset, a crash or an exception during the turn ends it by kill. The
+explicit `execution_mode="inprocess"` escape hatch is unchanged.
+
+### 7.7 Observability
+
+OpenTelemetry meter `parrot.repl_worker`, names prefixed `parrot.repl_worker.`:
+
+- Gauges: `pools`, `tasks`, `children`, `active_leases`.
+- Counters: `cold_starts`, `spare_hits`, `reuse`, `restarts`, `errors`,
+  `closes`, `capacity_refusals`, `overdue_cleanups`, `ownerless_children`,
+  `cap_breaches`.
+- Durations (seconds): `readiness`, `first_execution`, `refill`, `close`,
+  `retirement`, `session_lock_wait`.
+
+Labels are limited to `agent`, `scope`, `process`, and a bounded `reason` or
+`state`; never session ids, user ids, code, paths or data. Without
+OpenTelemetry the same totals are logged as one `repl_pool_telemetry` line.
+
+Alerts: `cap_breaches` (reservations above the configured cap),
+`ownerless_children` (a child alive after shutdown) and `overdue_cleanups`.
+
+### 7.8 Retirement
+
+Retirement closes the command pipe (EOF), sends SIGTERM at 80% of the drain
+budget and kills at the deadline. Outcomes: `graceful` (clean exit, code 0),
+`terminated` (exited after SIGTERM), `killed` (forced, or a non-zero exit) and
+`overdue` (exit still unconfirmed shortly after the forced kill).
+
+Revocation, memory pressure and doubtful state keep the immediate kill.
+System code retires through `WorkerPool.retire_session()` or
+`PythonREPLTool.end_session()`. A registry drain spends one drain budget across
+active turns and the pool shutdown.
+
+### 7.9 The opt-in model tool
+
+With `enable_repl_retirement_tool` on a worker-mode REPL, `end_repl_session`
+is registered. It takes no arguments and returns `{"status": "scheduled"}`, or
+`{"status": "no_worker"}` when this turn never used a worker. Temporary
+variables are lost. It ends a worker; it does not log the user out.
+
+### 7.10 Before enabling stage B
+
+- Separation between agent-scope sessions is enforced by Linux Landlock. A
+  shared worker can read and write its own output directory. It can also read
+  the Python install (`sys.prefix`, `sys.base_prefix`, `sys.exec_prefix` and
+  the `sys.path` directories beneath them), the source directories that `.pth`
+  files or `PYTHONPATH` put on `sys.path` (editable installs), `/usr`, `/lib`,
+  `/lib64`, `/etc`, `/dev/null` (also writable) and `/dev/urandom`. Other
+  `sys.path` entries are not granted, wherever `STATIC_DIR` points: the
+  application root (`BASE_DIR`) and the working directory among them. `.pth` or
+  `PYTHONPATH` never grant the application root, its ancestors, or its `env/`,
+  `settings/`, `agents/` and `plugins/` trees. For Arrow DataFrame injection the
+  worker can open files beneath `/dev/shm` for reading and writing but cannot
+  list that directory, and the host names each block with 96 random bits.
+  Nothing else can be opened. `TMPDIR` and `MPLCONFIGDIR` point at its own
+  directory. A path that contains a worker's directory is never readable, so a
+  lazy import from such a path fails after the restriction; that is fail-closed
+  by design. Turn-scope (A) workers are restricted the same way (FEAT-1066):
+  each tool instance writes to `static/reports/repl_sessions/<session id>`, and
+  the worker does not start on a host without Landlock.
+  `PARROT_REPL_REPORT_RETENTION_DAYS` (default 30, `0` keeps everything) removes
+  turn-scope directories, with their reports, once unused for that long.
+  `/dev/shm` stays a known limit: a worker can open a block whose name it
+  knows, including one another program created under a predictable name.
+- Agent scope needs Landlock. Where it is unavailable (not Linux on x86_64 or
+  aarch64, a kernel older than 5.13, or a seccomp profile that blocks the
+  syscalls), `ReplPoolRegistry.register()` refuses the agent and `BotManager`
+  keeps it on turn scope (A).
+  It also refuses the agent when the application root lies beneath a readable
+  root, for example an app in `/usr/src/app` or inside an interpreter prefix:
+  Landlock cannot deny a path beneath a granted one.
+- A Landlock failure inside a worker, a Python thread other than the main
+  thread when the restriction is applied, or, below Landlock ABI 8, any other
+  thread at all fails its bootstrap with `WorkerBootstrapError`; the worker
+  never serves without the restriction.
+- The code gate still lets some file calls through (`np.save`, `np.load`,
+  `to_pickle`). Landlock limits them to the paths above; the gate gap is
+  tracked as issue:ebb0fe50bccb.
+- Threads: on Landlock ABI 8 or later (Linux 7.0+) the restriction is applied
+  to every thread of the worker with `LANDLOCK_RESTRICT_SELF_TSYNC`, native
+  thread pools included. Below ABI 8 an isolated worker is started with
+  `NATIVE_THREAD_CAPS` (`OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`,
+  `MKL_NUM_THREADS=1`, `NUMEXPR_MAX_THREADS=1`, `POLARS_MAX_THREADS=1`,
+  `RAYON_NUM_THREADS=1`, `JE_ARROW_MALLOC_CONF=background_thread:false`), so its
+  bootstrap starts no native pool, and it refuses to serve while any other
+  thread exists. A `setup_code` that starts a native pool (polars, for example)
+  therefore makes such a worker fail closed; on ABI 8+ the pool is confined.
+
+### 7.11 Staging procedure and rollback
+
+Run three cycles of 24 repeated, new and concurrent turns, separated by more
+than the TTL plus a sweep. Require worker counts to return to baseline; compare
+parent and child PSS, cgroup usage, descriptors and shared memory with a warm
+catalog; report latency percentiles and spare hit rate. Block expansion on
+sustained growth. Roll back with `PYTHON_REPL_POOL_SCOPE=turn` or the agent's
+`repl_pool_scope="turn"`, then restart the server.
 
 ## See also
 

@@ -297,7 +297,7 @@ class TestPandasAgentRoutesA2UI:
             from parrot.bots.data import PandasAgent
         except Exception as exc:  # noqa: BLE001 - namespace/Cython worktree layout
             pytest.skip(f"cannot import parrot.bots.data: {exc}")
-        return inspect.getsource(PandasAgent.ask)
+        return inspect.getsource(PandasAgent._pandas_ask)
 
     def test_infographic_result_with_an_envelope_is_finalized_as_a2ui(self):
         source = self._ask_source()
@@ -336,7 +336,7 @@ class TestPandasAgentDualEmitRouting:
             from parrot.bots.data import PandasAgent
         except Exception as exc:  # noqa: BLE001 - namespace/Cython worktree layout
             pytest.skip(f"cannot import parrot.bots.data: {exc}")
-        return inspect.getsource(PandasAgent.ask)
+        return inspect.getsource(PandasAgent._pandas_ask)
 
     def test_a2ui_requested_checks_output_mode_before_finalizing(self):
         source = self._ask_source()

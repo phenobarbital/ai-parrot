@@ -185,10 +185,11 @@ pip install ai-parrot-loaders
 pip install "ai-parrot-loaders[youtube]"
 pip install "ai-parrot-loaders[pdf]"
 pip install "ai-parrot-loaders[audio]"
+pip install "ai-parrot-loaders[audio,whisperx]"  # + whisperx: see INSTALL.md (needs overrides)
 pip install "ai-parrot-loaders[all]"     # All loader dependencies
 ```
 
-Available loader extras: `youtube`, `audio`, `pdf`, `web`, `ebook`, `video`, `images`, `document`, `scraping`.
+Available loader extras: `youtube`, `audio`, `whisperx`, `pdf`, `web`, `ebook`, `video`, `images`, `document`, `scraping`.
 
 ### Server & Integrations
 

@@ -516,6 +516,26 @@ class TestSkillsImport:
         response = await _unwrap(StudioSkillsImportHandler.post)(handler)
         assert response.status == 201
 
+    async def test_catalog_import_validates_at_agent_limit(self, app, store, monkeypatch):
+        """The catalog import validates at the registered agent's positive
+        ``skill_max_tokens``, else at the deployment default."""
+        publish_response = await _publish(app, store, name="limit-probe-skill")
+        skill_id = (await _decode(publish_response))["skill_id"]
+        monkeypatch.setattr("parrot.skills.parsers._count_tokens", lambda _body: 100)
+
+        # Agent with a positive skill_max_tokens below the body size -> 422.
+        handler = _make_import_handler(app, store, skill_id=skill_id)
+        handler._agent_skill_max_tokens = MagicMock(return_value=50)
+        response = await _unwrap(StudioSkillsImportHandler.post)(handler)
+        assert response.status == 422
+        assert (await _decode(response))["code"] == "invalid_frontmatter"
+
+        # Agent without a positive limit -> deployment default (1500) accepts it.
+        handler = _make_import_handler(app, store, skill_id=skill_id)
+        handler._agent_skill_max_tokens = MagicMock(return_value=None)
+        response = await _unwrap(StudioSkillsImportHandler.post)(handler)
+        assert response.status == 201, await _decode(response)
+
 
 # ---------------------------------------------------------------------------
 # Resync — admin-only, clears stale

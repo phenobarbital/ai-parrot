@@ -326,6 +326,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
     },
     "task": {
         "close": ("close_task", (), "Close a task: move it to completed/ and stamp the per-spec index."),
+        "started": ("task_started", (), "Record a best-effort task.started ledger event."),
         "finalize": ("finalize_task", (), "Finalize a task from its evidence file."),
         "heal": ("heal_orphans", (), "Re-attach orphaned task files to their per-spec index."),
         "graph": ("check_task_graph", (), "Validate a per-spec index task graph."),
@@ -365,6 +366,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         },
         "prune-intake": ("prune_intake", (), "Prune stale /sdd-spec intake staging."),
         "consequences": ("check_spec_consequences", (), "Decision-audit gate for a spec (FEAT-784)."),
+        "ladder": ("check_spec_ladder", (), "Check a spec's Necessity Ladder (FEAT-909)."),
     },
     "brief": {v: ("brief_meta", (v,), f"brief_meta {v}") for v in ("plan", "write-index")},
     "docs": {
@@ -381,13 +383,21 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
     },
     "closeout": {
         "run": ("run_closeout_hooks", (), "Dispatch /sdd-done closeout hooks."),
+        "context": ("hook_context", (), "Write the /sdd-done closeout hook context JSON."),
+        "check-secrets": ("check_secret_leaks", (), "Block a push that would publish a value from env/."),
         "resolve-issues": ("close_resolved_issues", (), "Close the ledger issues a finished feature fixed."),
+        "prune-branches": ("prune_branches", (), "Clean up delivered local coder branches for one feature."),
     },
     "techwiki": {
         "api": ("techwiki_api", (), "Generate the markdown API reference for the configured packages."),
         "bundle": ("techwiki_bundle", (), "Assemble the publishable GitHub-wiki bundle (authored + API + ADRs)."),
         "check": ("techwiki_check", (), "Report a spec's declared documentation pages (never blocking)."),
         "sidebar": ("techwiki_bundle", ("--sidebar-only",), "Render Home.md and _Sidebar.md only."),
+    },
+    "jira": {
+        "prepare": ("jira_auto", ("prepare",), "Write the Jira publication intent of a new spec or brief."),
+        "dispatch": ("jira_auto", ("dispatch",), "Publish or retry the pending Jira intents of a pushed ref."),
+        "reconcile": ("jira_auto", ("reconcile",), "Settle one uncertain Jira claim after checking Jira."),
     },
     "procedure": {
         v: ("procedure", (v,), f"Procedure graph: {v}") for v in ("build", "list", "show", "next", "check", "brief")
@@ -427,7 +437,8 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
 # `native_claude_sandbox.main()` serves the `launch-worker` script entry; its CLI is `parrot sdd launch worker`.
 # `shell_prefix.main()` is the host-configured shell prefix and replaces the current process.
 # `worker_notification.main()` is invoked as a host lifecycle hook, not as an operator-facing SDD command.
-_UNMOUNTED: frozenset[str] = frozenset({"native_claude_sandbox", "shell_prefix", "worker_notification"})
+# `codex_review.main()` is the private helper embedded by native_claude_sandbox.
+_UNMOUNTED: frozenset[str] = frozenset({"native_claude_sandbox", "shell_prefix", "worker_notification", "codex_review"})
 _PASSTHROUGH = {"ignore_unknown_options": True, "allow_interspersed_args": False}
 
 

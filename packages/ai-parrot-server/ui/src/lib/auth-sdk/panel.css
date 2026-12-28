@@ -1,0 +1,318 @@
+/*
+ * FEAT-1069 M2 — scoped styles for the standalone C1 authentication panel (ported from FEAT-1130 da4afef6a).
+ * Injected into the panel's closed Shadow DOM only: no selector reaches the host page, and the page's CSS
+ * cannot reach the panel. Tokens are declared here because the app's theme cannot cross the shadow boundary.
+ */
+:host {
+  all: initial;
+  color-scheme: light dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.root {
+  --tra-bg: oklch(1 0 0);
+  --tra-fg: oklch(0.141 0.005 285.823);
+  --tra-muted: oklch(0.5 0.016 285.938);
+  --tra-border: oklch(0.92 0.004 286.32);
+  --tra-input: oklch(0.7 0.01 286);
+  --tra-primary: rgb(0 93 163);
+  --tra-primary-fg: oklch(0.985 0 0);
+  --tra-error: oklch(0.53 0.22 27.325);
+  --tra-error-bg: oklch(0.971 0.013 17.38);
+  --tra-error-border: oklch(0.885 0.062 18.334);
+  --tra-info: rgb(0 93 163);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--tra-fg);
+}
+
+@media (prefers-color-scheme: dark) {
+  .root {
+    --tra-bg: oklch(21% 0.025 244);
+    --tra-fg: oklch(0.97 0.003 240);
+    --tra-muted: oklch(0.72 0.013 240);
+    --tra-border: oklch(1 0 0 / 12%);
+    --tra-input: oklch(1 0 0 / 35%);
+    --tra-primary: rgb(109 169 231);
+    --tra-primary-fg: rgb(15 22 32);
+    --tra-error: rgb(240 120 130);
+    --tra-error-bg: oklch(0.637 0.237 25.331 / 10%);
+    --tra-error-border: oklch(0.637 0.237 25.331 / 30%);
+    --tra-info: rgb(120 175 240);
+  }
+}
+
+.panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2147483647;
+  width: 100vw;
+  max-width: 100vw;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px max(20px, env(safe-area-inset-right)) 24px 20px;
+  background: var(--tra-bg);
+  color: var(--tra-fg);
+  border-left: 1px solid var(--tra-border);
+  box-shadow: -12px 0 32px rgb(0 0 0 / 18%);
+  animation: pa-in 0.18s ease-out;
+}
+
+@media (min-width: 640px) {
+  .panel {
+    width: min(360px, 100vw);
+  }
+}
+
+@keyframes pa-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel {
+    animation: none;
+  }
+}
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.subtitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.help,
+.code-help,
+.choose-help {
+  margin: 0;
+  font-size: 13px;
+  color: var(--tra-muted);
+  overflow-wrap: anywhere;
+}
+
+.msg {
+  margin: 0;
+  font-size: 14px;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+
+.msg:empty {
+  display: none;
+}
+
+.msg[data-tone="error"] {
+  padding: 10px 12px;
+  border: 1px solid var(--tra-error-border);
+  border-radius: 10px;
+  background: var(--tra-error-bg);
+  color: var(--tra-error);
+}
+
+.msg[data-tone="info"] {
+  color: var(--tra-info);
+}
+
+.methods {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+label {
+  font-size: 14px;
+  font-weight: 500;
+  margin-top: 4px;
+}
+
+input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--tra-fg);
+  background: var(--tra-bg);
+  border: 1px solid var(--tra-input);
+  border-radius: 10px;
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--tra-error);
+}
+
+#pa-code {
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.2em;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  min-height: 44px;
+  border-radius: 10px;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.primary,
+.method {
+  padding: 10px 16px;
+  border: 0;
+  background: var(--tra-primary);
+  color: var(--tra-primary-fg);
+  font-weight: 600;
+}
+
+.primary {
+  margin-top: 8px;
+}
+
+.method {
+  text-align: left;
+  border: 1px solid var(--tra-border);
+  background: var(--tra-bg);
+  color: var(--tra-fg);
+}
+
+.link {
+  padding: 8px 4px;
+  border: 0;
+  background: none;
+  color: var(--tra-primary);
+  font-weight: 500;
+  text-align: left;
+}
+
+.close {
+  min-width: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--tra-muted);
+  font-size: 24px;
+  line-height: 1;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.chip {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 2147483647;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 14px;
+  border-radius: 999px;
+  font-size: 14px;
+  background: var(--tra-bg);
+  color: var(--tra-fg);
+  border: 1px solid var(--tra-border);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 18%);
+}
+
+.chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 3px solid var(--tra-primary);
+  outline-offset: 2px;
+}
+
+.pair {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pair-help {
+  margin: 0;
+  font-size: 13px;
+  color: var(--tra-muted);
+}
+
+.user-code {
+  display: block;
+  padding: 12px;
+  border: 1px dashed var(--tra-input);
+  border-radius: 10px;
+  text-align: center;
+  font: 600 24px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.12em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.verify-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--tra-primary);
+  color: var(--tra-primary-fg);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.idle {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

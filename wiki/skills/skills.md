@@ -195,13 +195,35 @@ inside one process. Each agent still owns its own FAISS index, persistence
 directory, permissions and skills; there is no shared tenant index and no
 cross process model cache.
 
+The `SkillEncoderPin` protocol governs shared encoder access:
+
+- **Worker claims, awaiter releases**: `SkillEncoderLease.use()` returns a `SkillEncoderPin`. The worker thread calls `pin.claim()` to transition from `reserved` to `claimed` state. If cancelled before claiming, `pin.release_if_unclaimed()` releases the pin. Once claimed, only `pin.release()` can release it.
+- **Bounded inference executor**: A process-wide `ThreadPoolExecutor` with 4 workers (`_skill_embedding_executor()`) runs all synchronous encoder calls. This prevents default-executor thread blocking.
+- **Tenant borrowing**: Tenant stores use `borrow_encoder_from(parent)` to pin the parent's encoder without owning it. The parent's namespace is recorded in `_borrowed_from`.
+
+The `SkillEncoderPin` state machine:
+
+```python
+pin = lease.use()  # reserved state
+# Worker thread:
+if pin.claim():  # reserved -> claimed
+    try:
+        result = inference_function()
+    finally:
+        pin.release()  # claimed -> released
+# Awaiter on cancellation:
+pin.release_if_unclaimed()  # reserved -> released
+```
+
+Encoder ownership scenarios:
+
 | Situation | Who owns the encoder |
 |---|---|
 | Mixin agent, defaults (`share_embedding_model = True`, `skill_embedding_model = None`) | The store acquires a lease on the shared encoder for the default trusted name `sentence-transformers/all-mpnet-base-v2` (default backend, device and precision) and releases it in `_cleanup_skill_registry()`. |
 | Mixin agent with `share_embedding_model = False` | A private encoder, loaded off the event loop. |
 | Standalone `SkillRegistry.configure()` | Private by default (`share_embedding_model=False`); pass `share_embedding_model=True` to opt in. |
 | Injected object (`skill_embedding_model=...` or a non string `embedding_model=` constructor argument) | Caller owned: never shared, never freed by the store. |
-| Tenant stores (`tenant_based = True`) | They borrow the global store's encoder and pin it while they run inference; they take no extra owner and never release the parent's lease. |
+| Tenant stores (`tenant_based = True`) | They borrow the global store's encoder using `borrow_encoder_from()` and pin it while they run inference; they take no extra owner and never release the parent's lease. |
 
 ```python
 from parrot.skills import SkillRegistry
@@ -213,11 +235,30 @@ await registry.configure(share_embedding_model=True)
 # Private encoder.
 class PrivateAgent(SkillRegistryMixin, Agent):
     share_embedding_model = False
+
+# Tenant borrowing
+parent_registry = SkillRegistry(namespace="my_org/my_agent")
+tenant_registry = SkillRegistry(namespace="my_org/my_agent/tenant1")
+tenant_registry.borrow_encoder_from(parent_registry)
 ```
 
 The lease is released on `cleanup()` exactly once, even if cleanup is called
 twice. Queued or running inference keeps the weights alive until it finishes;
 the model is freed only after the last owner and the last in-flight use exit.
+
+### Skill identity and configuration
+
+Skill identity follows `agent_id`:
+
+- `skill_embedding_model` as a string is a trusted, shareable model name (e.g., `"sentence-transformers/all-mpnet-base-v2"`).
+- The mixin uses `_skill_agent_id()` to resolve identity: `agent_id` if set, otherwise `name`, otherwise `"default"`.
+- Legacy fallback: when `name != agent_id` and only `agents_dir/<name>/skills` exists (with no id-based tree), skills load from the legacy path with a deprecation warning.
+
+```python
+class MyAgent(SkillRegistryMixin, Agent):
+    agent_id = "my_agent"  # Skills under agents_dir/my_agent/skills/
+    skill_embedding_model = "sentence-transformers/all-mpnet-base-v2"  # Trusted name
+```
 
 ### Per tenant skills
 

@@ -11,6 +11,30 @@ from ..report import parse_junit_report
 
 _TEST_SUFFIXES = (".test.ts", ".spec.ts", ".test.js", ".spec.js")
 _SOURCE_SUFFIXES = (".svelte.ts", ".svelte", ".ts")
+_DIAGNOSTIC_MAX_LINES = 30
+_DIAGNOSTIC_MAX_CHARS = 4_000
+# Stands in for a refused binary. Every executor runs the argv, so the refusal travels in it: exit 127 plus the
+# reason on stderr is what `parse_report` already reports as `environment_error`.
+_REFUSAL_SCRIPT = 'printf "%s\\n" "$1" >&2; exit 127'
+# Provisions a worktree whose runner binary is missing (a fresh worktree, or a partial install without `.bin/vitest`)
+# from the local pnpm store only: no network and no lifecycle scripts. A failed install, or one that finishes without
+# supplying the binary, prints a diagnostic and exits 127, which reports as `environment_error`.
+# Corepack is pointed at the cache in HOME, because a sandbox may move XDG_CACHE_HOME, and kept off the network.
+_INSTALL_SCRIPT = (
+    'COREPACK_ENABLE_NETWORK=0 COREPACK_HOME="${COREPACK_HOME:-$HOME/.cache/node/corepack}" '
+    "pnpm install --offline --frozen-lockfile --ignore-scripts >&2 || "
+    '{ echo "vitest: offline pnpm install failed; the local store must hold the lockfile deps" >&2; exit 127; }; '
+    '[ -x "$0" ] || { echo "vitest: pnpm install finished but $0 is missing or not executable" >&2; exit 127; }; '
+    'exec "$0" "$@"'
+)
+# Options that take their value as the next argument, so that value is not a file operand.
+_VALUE_OPTIONS = frozenset({"-t", "-c", "-r"})
+
+
+def _bounded_diagnostic(text: str) -> str:
+    """Return a bounded tail of runner launch output."""
+    lines = text.rstrip().splitlines()[-_DIAGNOSTIC_MAX_LINES:]
+    return "\n".join(lines)[-_DIAGNOSTIC_MAX_CHARS:]
 
 
 class VitestAdapter:
@@ -45,7 +69,16 @@ class VitestAdapter:
         arguments = list(argv[1:])
         if arguments and arguments[0] == "run":
             arguments = arguments[1:]
-        return [argument for argument in arguments if not argument.startswith("--")]
+        operands: list[str] = []
+        skip_value = False
+        for argument in arguments:
+            if skip_value:
+                skip_value = False
+            elif argument.startswith("-"):
+                skip_value = argument in _VALUE_OPTIONS
+            else:
+                operands.append(argument)
+        return operands
 
     def is_broad(self, argv: Sequence[str], *, worktree: Path | None) -> bool:
         """Return whether a Vitest command has no file operand."""
@@ -89,9 +122,20 @@ class VitestAdapter:
         report_path: str,
     ) -> Invocation:
         """Build the deterministic scoped Vitest invocation."""
-        self._contained_cwd(worktree, settings)
+        cwd = self._contained_cwd(worktree, settings)
         paths = sorted({target.path for target in targets})
-        argv = ("pnpm", "exec", "vitest", "run", "--reporter=junit", f"--outputFile={report_path}", *paths)
+        executable = cwd / "node_modules" / ".bin" / "vitest"
+        argv = (str(executable), "run", "--reporter=junit", f"--outputFile={report_path}", *paths)
+        root = Path(worktree).resolve()
+        resolved = executable.resolve()
+        if root not in resolved.parents:
+            reason = (
+                f"vitest: refusing to run {executable}: it resolves to {resolved}, outside the worktree. "
+                "Install dependencies inside the worktree instead of linking them."
+            )
+            argv = ("/bin/sh", "-c", _REFUSAL_SCRIPT, "vitest-refused", reason)
+        elif (cwd / "pnpm-lock.yaml").is_file() and not executable.exists():
+            argv = ("/bin/sh", "-c", _INSTALL_SCRIPT, *argv)
         return Invocation(
             distribution=distribution,
             argv=argv,
@@ -114,6 +158,28 @@ class VitestAdapter:
         suite: str,
     ) -> RunReport:
         """Parse a Vitest JUnit report, failing red when no report is available."""
+        launch_output = "\n".join(part.strip() for part in (stderr, stdout) if part.strip())
+        report_missing = report_path is None or not report_path.exists()
+        if not timed_out and exit_code == 127 and report_missing and launch_output:
+            missing_path = str(report_path) if report_path is not None else "<not configured>"
+            diagnostic = (
+                "Vitest could not start from the configured worktree; "
+                f"the expected JUnit report was not created at {missing_path}. Runner output:\n"
+                f"{_bounded_diagnostic(launch_output)}"
+            )
+            return RunReport(
+                self.kind,
+                suite,
+                0,
+                0,
+                0,
+                0,
+                0,
+                duration_s,
+                exit_code,
+                "environment_error",
+                diagnostic=diagnostic,
+            )
         if report_path is None:
             status = "timed_out" if timed_out else "no_report"
             return RunReport(self.kind, suite, 0, 0, 0, 0, 0, duration_s, exit_code, status)

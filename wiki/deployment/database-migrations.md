@@ -28,6 +28,11 @@ Ownership is explicit. The installed distributions contribute migration *sets*:
 | `recipes` | `ai-parrot-server` | `navigator.infographic_recipes` (default navigator schema only) |
 | `scheduler` | `ai-parrot-server` | `navigator.service_scheduler` |
 
+> **Warning: `scheduler` `002_owner` must wait for the rollout.** Apply it only after every application that reads
+> `navigator.service_scheduler` has been upgraded; an older server loads no database schedule once the column exists.
+> `upgrade --all` applies it too. Follow
+> [Several applications sharing the table](../flows/scheduler/multi-worker.md#several-applications-sharing-the-table).
+
 Server sets keep their fixed `navigator` targets even when `PARROT_SCHEMA` changes.
 
 ## Public API

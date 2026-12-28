@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import uuid
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Dict, Set
+from typing import Any, AsyncIterator, Dict, Optional, Set, TYPE_CHECKING
 
 from aiohttp import web
 from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable=E0611 # noqa
@@ -38,6 +38,9 @@ try:
 except ImportError:
     ResourceType = None
     _PBAC_AVAILABLE = False
+
+if TYPE_CHECKING:
+    from parrot.auth.permission import PermissionContext
 
 # Session resolved from the WebSocket subprotocol token, kept for the URI policy check.
 _WS_TOKEN_SESSION_KEY = "_stream_ws_token_session"
@@ -345,6 +348,15 @@ class StreamHandler(BaseHandler):
             turn_id=turn_id,
         )
 
+    async def _session_identity(self, request: web.Request) -> Optional["PermissionContext"]:
+        """Identity ``bot.session()`` evaluates instead of the HTTP session (FEAT-1058).
+
+        Default ``None`` (the HTTP session decides, as before). A host subclass that has already
+        authorized the caller overrides it. Never derive it from the request body, query string
+        or headers.
+        """
+        return None
+
     @contextlib.asynccontextmanager
     async def _bot_session(self, request: web.Request, context: _StreamRequest) -> AsyncIterator[None]:
         """Hold ``bot.session()`` for one turn; a PBAC deny on entry becomes HTTP 403.
@@ -358,6 +370,7 @@ class StreamHandler(BaseHandler):
                 app=request.app,
                 user_id=context.ask_kwargs["user_id"],
                 session_id=context.session_id,
+                authorized_identity=await self._session_identity(request),
             ):
                 entered = True
                 yield

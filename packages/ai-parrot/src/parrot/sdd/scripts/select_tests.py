@@ -590,6 +590,11 @@ def main(argv: list[str] | None = None) -> int:
     unclassified_failure = False
     unstartable: set[str] = set()
     registry_state: object = None
+    launched = None
+    if namespace is not None and not args.no_ledger:
+        import test_scope.green_cache as green_cache  # noqa: PLC0415 — path-dependent import
+
+        launched = green_cache.target_keys(worktree, plan)  # before any test runs
     for ordinal, invocation in enumerate(plan.invocations):
         # FEAT-617: bound each test so a hang fails loudly, named, instead of stalling
         # the whole merge gate. Build a local argv -- invocation.argv is read elsewhere
@@ -626,12 +631,13 @@ def main(argv: list[str] | None = None) -> int:
             if adapter is not None and invocation.report_format == "junit":
                 argv = [f"--outputFile={junit}" if argument.startswith("--outputFile=") else argument for argument in argv]
         started = time.monotonic()
+        run_cwd = worktree / invocation.cwd
         try:
             if adapter is not None:
-                result = _run_in_worktree(argv, worktree, capture_output=True, text=True, check=False)
+                result = _run_in_worktree(argv, worktree, cwd=run_cwd, capture_output=True, text=True, check=False)
                 _echo_captured(result)
             else:
-                result = _run_in_worktree(argv, worktree)
+                result = _run_in_worktree(argv, worktree, cwd=run_cwd)
         except OSError as exc:
             # A repo without the planned runner (no pytest in a foreign repo's environment) must
             # stop with one line per runner, never a traceback (FEAT-633 rev 0.5 D2 / C21).
@@ -754,6 +760,7 @@ def main(argv: list[str] | None = None) -> int:
             nodes=all_nodes,
             unmapped=unmapped,
             baseline_reds=tuple(verdict.nodeid for verdict in verdicts if verdict.status == "baseline_red"),
+            launched=launched,
         )
     if recording and report_mod is not None and plan.cached:
         report_mod.append_cached(

@@ -172,7 +172,7 @@ class TestBotLevelNoRetry:
     def test_conversation_no_retry_loop(self):
         from parrot.bots.base import BaseBot
 
-        source = inspect.getsource(BaseBot.conversation) + inspect.getsource(BaseBot._conversation_body)
+        source = inspect.getsource(BaseBot._conversation_in_scope) + inspect.getsource(BaseBot._conversation_body)
         assert "for attempt in range" not in source
         assert "retries + 1" not in source
         assert "kwargs.get('retries'" not in source
@@ -180,7 +180,7 @@ class TestBotLevelNoRetry:
     def test_ask_no_retry_loop(self):
         from parrot.bots.base import BaseBot
 
-        source = inspect.getsource(BaseBot.ask)
+        source = inspect.getsource(BaseBot._ask_in_scope)
         assert "for attempt in range" not in source
         assert "retries + 1" not in source
         assert "kwargs.get('retries'" not in source
@@ -196,7 +196,7 @@ class TestBotLevelNoRetry:
     def test_ask_preserves_exception_handling(self):
         from parrot.bots.base import BaseBot
 
-        source = inspect.getsource(BaseBot.ask)
+        source = inspect.getsource(BaseBot._ask_in_scope)
         assert "CancelledError" in source
 
 

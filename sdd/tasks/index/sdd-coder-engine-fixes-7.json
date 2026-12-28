@@ -1,0 +1,103 @@
+{
+  "feature": "sdd-coder-engine-fixes-7",
+  "feature_id": "FEAT-1055",
+  "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-19T18:45:57Z",
+  "completed_at": "2026-12-19T19:40:45+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_delivery_recovery.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_retry_native.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool_encapsulation.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_execution_pool_integration.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:67709404c442d3d420c650f6676af1d67969387bce683039bed28b1596785e5a"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6662",
+      "slug": "reviewed-route-dispatchability",
+      "title": "One dispatchability rule for reviewed routes (pool admissibility, retry ladder, one pending filter)",
+      "feature_id": "FEAT-1055",
+      "feature": "sdd-coder-engine-fixes-7",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: first task; owns pool.py is_dispatchable/select_free_seat and engine.py _reviewed_route_labels/_require_no_pending_recovery, and adds the _suspend_seat helper to test_delivery_recovery.py",
+      "assigned_to": null,
+      "started_at": "2026-12-19T18:55:29+00:00",
+      "completed_at": "2026-12-19T19:08:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6662-reviewed-route-dispatchability.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6663",
+      "slug": "recovery-return-to-review",
+      "title": "RecoveryStore.return_to_review and unspent_handoff_branches (lossless exit for a recorded handoff)",
+      "feature_id": "FEAT-1055",
+      "feature": "sdd-coder-engine-fixes-7",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6662"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6662 only because both modify test_delivery_recovery.py (serialized to avoid a file-overlap conflict); its recovery.py code needs nothing from TASK-6662",
+      "assigned_to": null,
+      "started_at": "2026-12-19T18:55:29+00:00",
+      "completed_at": "2026-12-19T19:14:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6663-recovery-return-to-review.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6664",
+      "slug": "dispatch-returns-handoff-to-review",
+      "title": "Return an undispatchable reviewed handoff to review at dispatch; keep its source in cleanup",
+      "feature_id": "FEAT-1055",
+      "feature": "sdd-coder-engine-fixes-7",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6662",
+        "TASK-6663"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs TASK-6662 (_reviewed_route_labels returns an empty route for an undispatchable seat; _suspend_seat test helper; both modify engine.py) and TASK-6663 (RecoveryStore.return_to_review and unspent_handoff_branches in recovery.py; both modify test_delivery_recovery.py)",
+      "assigned_to": null,
+      "started_at": "2026-12-19T18:55:29+00:00",
+      "completed_at": "2026-12-19T19:40:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6664-dispatch-returns-handoff-to-review.md",
+      "verification": "verified"
+    }
+  ]
+}

@@ -20,7 +20,7 @@
 import { browser } from "$app/environment";
 import { config } from "$lib/config";
 import { ApiError } from "$lib/api/http";
-import { getAuthHeaders as getBaseAuthHeaders } from "$lib/api/auth-headers";
+import { freshAuthHeaders } from "$lib/api/auth-headers";
 import type { AgentChatRequest, AgentChatResponse } from "$lib/types/agent";
 import type { BotChatRequest, BotChatResponse } from "$lib/types/bot-chat";
 import type { AgentChatSuggestion } from "$lib/types/generated/AgentChatResponse";
@@ -38,10 +38,10 @@ const SEPARATOR = "\x00";
  * Read the auth token from localStorage and return headers including Content-Type.
  * Delegates token extraction to the shared getAuthHeaders utility.
  */
-function getAuthHeaders(): Record<string, string> {
+async function streamHeaders(): Promise<Record<string, string>> {
   return {
     "Content-Type": "application/json",
-    ...getBaseAuthHeaders(),
+    ...(await freshAuthHeaders()),
   };
 }
 
@@ -194,7 +194,7 @@ export async function* streamChatWithAgent(
   try {
     response = await fetch(url, {
       method: "POST",
-      headers: getAuthHeaders(),
+      headers: await streamHeaders(),
       body: JSON.stringify(request),
       signal,
     });
@@ -238,7 +238,7 @@ export async function* streamChatWithBot(
   try {
     response = await fetch(url, {
       method: "POST",
-      headers: getAuthHeaders(),
+      headers: await streamHeaders(),
       body: JSON.stringify(request),
       signal,
     });

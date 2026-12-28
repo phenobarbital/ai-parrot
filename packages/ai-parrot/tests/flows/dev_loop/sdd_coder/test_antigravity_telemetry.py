@@ -20,6 +20,7 @@ from parrot.flows.dev_loop.sdd_coder.telemetry import (
 )
 from parrot.flows.dev_loop.session_state import DispatchCompleted, SeatUsageSummary
 
+
 def test_attempt_telemetry_cost_defaults() -> None:
     """A legacy payload without cost keys validates to None / unavailable / unknown."""
     telemetry = AttemptTelemetry.model_validate({"resolved_model": "m", "turns": 2})
@@ -255,3 +256,11 @@ def test_cost_round_trip_journal_jsonl_summary(tmp_path) -> None:
         "provider",
         "total_reported",
     )
+
+
+def test_row_without_an_observed_span_has_unknown_duration() -> None:
+    """A native attempt never observed to end must not report a zero wall clock."""
+    unseen = _record().model_copy(update={"duration_s": 0.0})
+    row = build_attempt_row(unseen, feature_id="FEAT-1047", job_id="", task_id="TASK-1", declared_files=None)
+
+    assert row.duration_s is None

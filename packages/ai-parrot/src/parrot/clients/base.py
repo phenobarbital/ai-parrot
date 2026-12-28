@@ -67,7 +67,13 @@ from ..tools.manager import ToolManager, ToolFormat, ToolDefinition
 # FEAT-550: Core Entry Guards
 from ..core.exceptions import BudgetUnsupported, HumanInteractionInterrupt
 from .budget_scope import BudgetDefaults, BudgetRequest, budget_entry
-from .tool_loop_guard import ToolLoopGuard, ToolLoopGuardConfig, tool_loop_guard_entry
+from .tool_loop_guard import (
+    ToolLoopGuard,
+    ToolLoopGuardConfig,
+    bind_active_guard,
+    reset_active_guard,
+    tool_loop_guard_entry,
+)
 
 # FEAT-176: Lifecycle Events System
 import hashlib
@@ -1932,9 +1938,7 @@ $backstory
             # dispatch, so concurrent calls of one round share it and never see another request's.
             # Always bind (``None`` when this request has no efficiency state) so a nested dispatch from
             # a tool (sub-agent, direct ToolManager call) never sees an outer request's guard.
-            from .tool_loop_guard import _bind_active_guard  # module already imported by base (no cycle)
-
-            _active_token = _bind_active_guard(guard if guard is not None and guard._efficiency is not None else None)
+            _active_token = bind_active_guard(guard if guard is not None and guard.has_efficiency else None)
             try:
                 request_tools_bound = getattr(self, "_request_tools_bound", None)
                 if request_tools_bound is not None and request_tools_bound():
@@ -1944,9 +1948,7 @@ $backstory
                 else:
                     result = await self.tool_manager.execute_tool(tool_name, merged, permission_context=perm_ctx)
             finally:
-                from .tool_loop_guard import _reset_active_guard
-
-                _reset_active_guard(_active_token)
+                reset_active_guard(_active_token)
             if guard is not None:
                 guard.record_outcome(tool_name, parameters, result)
                 recorded = True

@@ -77,6 +77,52 @@ def test_non_pytest_failure_is_unknown_and_noted() -> None:
     assert verdict.notes == ("no baseline for vitest",)
 
 
+def test_environment_error_blocks_and_preserves_mixed_run_evidence() -> None:
+    """Unavailable Vitest blocks while retaining real failures and report evidence."""
+    environment_error = RunReport(
+        "vitest",
+        "admin-ui",
+        0,
+        0,
+        0,
+        0,
+        0,
+        0.1,
+        127,
+        "environment_error",
+        diagnostic="Vitest could not start; report missing at /tmp/vitest.xml",
+    )
+    failed = _failed_report()
+
+    verdict = build_verdict(
+        tier="task",
+        reports=(environment_error, failed),
+        evidence=("artifacts/logs/validation/00-vitest.xml", "artifacts/logs/validation/validation.log"),
+    )
+
+    assert verdict.status == "blocked"
+    assert [runner.status for runner in verdict.runners] == ["environment_error", "failed"]
+    assert verdict.failures[0].nodeid == failed.nodes[0][0]
+    assert verdict.evidence == (
+        "artifacts/logs/validation/00-vitest.xml",
+        "artifacts/logs/validation/validation.log",
+    )
+    assert any("Vitest could not start" in note for note in verdict.notes)
+
+
+def test_timeout_precedes_environment_error_verdict() -> None:
+    """A mixed infrastructure failure still reports timed_out when any runner timed out."""
+    verdict = build_verdict(
+        tier="task",
+        reports=(
+            RunReport("vitest", "admin-ui", 0, 0, 0, 0, 0, 0.1, 127, "environment_error", diagnostic="missing"),
+            RunReport("pytest", "ai-parrot", 0, 0, 0, 0, 0, 60.0, 124, "timed_out"),
+        ),
+    )
+
+    assert verdict.status == "timed_out"
+
+
 def test_verdict_json_roundtrip_and_prompt_rendering() -> None:
     """The JSON codec is lossless and prompt rendering has its fixed heading."""
     verdict = build_verdict(

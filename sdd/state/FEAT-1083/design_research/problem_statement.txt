@@ -1,0 +1,22 @@
+## 0. Origin
+
+> Add a new "Loop" question type to FieldSync forms, so a set of questions can be repeated as many times as needed without building multiple layers of conditional logic. This works like the "Survey Form" question in VisionIQ/Network Ninja.
+
+Acceptance criteria in the ticket:
+
+* Form builder supports a new "Loop" question type that contains a group of child questions
+* The loop can be driven in two ways: an integer answer that repeats the group that number of times, or an "Add response" button, so the rep repeats the group until there are no more responses
+* Each repetition is saved as a separate, numbered entry linked to the same submission
+* Reps can remove an entry added by mistake before submitting
+* Required child questions are validated in every repetition
+* Loop answers appear in form exports and reports, one row or column set per repetition
+
+**Added from the recording** (F001): conditions work inside each repetition. A condition in entry 2 reads the answers of entry 2.
+
+---
+
+## 1. Synthesis Summary
+
+A Loop is a container: a set of questions that the rep answers several times in one submission. It is not a condition, because a condition shows, hides, requires or disables a question that exists once and has one answer. The form model already has the right shape, an `ARRAY` whose `item_template` is a `GROUP`, so no new field type is needed. What is missing is behaviour: the server does not validate rows, no engine evaluates conditions per row, the web designer does not allow a group in a row, and FieldSync would store and export all entries as one JSON value. The work spans parrot-formdesigner, navigator-svelte and fieldsync, in that release order.
+
+---

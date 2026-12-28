@@ -211,6 +211,46 @@ def test_resolve_portable_mode_truth_table(
     assert (decision.portable, decision.reason, decision.note) == expected
 
 
+def test_project_venv_active(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """sys.prefix inside root → True; outside → False; root None → False."""
+    root = tmp_path / "repo"
+    (root / ".venv").mkdir(parents=True)
+    monkeypatch.setattr(portability.sys, "prefix", str(root / ".venv"))
+    assert portability.project_venv_active(root) is True
+    assert portability.project_venv_active(None) is False
+    sibling = tmp_path / "repo-other"
+    sibling.mkdir()
+    assert portability.project_venv_active(sibling) is False
+    monkeypatch.setattr(portability.sys, "prefix", str(tmp_path / "elsewhere" / ".venv"))
+    assert portability.project_venv_active(root) is False
+    monkeypatch.setattr(portability.sys, "prefix", str(root))
+    assert portability.project_venv_active(root) is True
+
+
+def test_resolve_portable_mode_project_venv_rung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Launcher off + project venv → (True, "project-venv", None); launcher on → "launcher"; venv off → baked."""
+    root = tmp_path / "repo"
+    (root / ".venv").mkdir(parents=True)
+    monkeypatch.setattr(portability.sys, "prefix", str(root / ".venv"))
+    monkeypatch.setattr(portability, "managed_launcher_on_path", lambda: False)
+    decision = portability.resolve_portable_mode(None, current=None, root=root)
+    assert (decision.portable, decision.reason, decision.note) == (True, "project-venv", None)
+    assert portability.resolve_portable_mode(False, current=None, root=root).portable is False
+    assert portability.resolve_portable_mode(None, current=False, root=root).reason == "sticky"
+
+    monkeypatch.setattr(portability, "managed_launcher_on_path", lambda: True)
+    assert portability.resolve_portable_mode(None, current=None, root=root).reason == "launcher"
+
+    monkeypatch.setattr(portability, "managed_launcher_on_path", lambda: False)
+    monkeypatch.setattr(portability.sys, "prefix", str(tmp_path / "elsewhere"))
+    baked = portability.resolve_portable_mode(None, current=None, root=root)
+    assert (baked.portable, baked.reason) == (False, "baked-fallback")
+    assert baked.note is not None
+    assert "re-run with --portable" in baked.note
+    assert "this repository's venv active" in baked.note
+    assert "install-parrot.sh --global" not in baked.note
+
+
 def test_portable_decision_is_immutable() -> None:
     """Portable decisions cannot be altered after the emitter consumes them."""
     decision = portability.PortableDecision(True, "explicit", None)

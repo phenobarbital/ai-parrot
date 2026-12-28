@@ -29,6 +29,7 @@ from __future__ import annotations
 import base64
 import logging
 import pickle
+import secrets
 from multiprocessing import shared_memory
 from typing import Any, NamedTuple, Optional
 
@@ -150,7 +151,9 @@ def encode_dataframe(
                 f"DataFrame {name!r} encodes to {size} bytes, above the strict ceiling of {ceiling}"
             )
 
-    shm = shared_memory.SharedMemory(create=True, size=max(size, 1))
+    # FEAT-1060 M3: a 96-bit random name (28 characters, under the 31-character macOS limit) instead of CPython's
+    # default 32-bit one, so a confined worker that may open /dev/shm files cannot guess another worker's block.
+    shm = shared_memory.SharedMemory(name="psm_" + secrets.token_hex(12), create=True, size=max(size, 1))
     try:
         shm.buf[:size] = buf.to_pybytes()
     except BaseException:

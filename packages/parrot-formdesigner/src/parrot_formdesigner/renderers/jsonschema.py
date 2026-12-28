@@ -15,6 +15,7 @@ import logging
 from copy import deepcopy
 from typing import Any
 
+from ..core.resolution import find_count_field, max_entries
 from ..core.schema import (
     FormField,
     FormSchema,
@@ -100,6 +101,7 @@ FILE_ENVELOPE_SCHEMA: dict[str, Any] = {
         "data_url": {"type": ["string", "null"]},
         "thumbnail_url": {"type": ["string", "null"]},
         "checksum": {"type": ["string", "null"]},
+        "photo_uuid": {"type": ["string", "null"], "format": "uuid"},
     },
     "required": ["filename", "content_type", "size"],
     "additionalProperties": False,
@@ -450,6 +452,8 @@ class JsonSchemaRenderer(AbstractFormRenderer):
                     if item.required:
                         required.append(item.field_id)
 
+        self._publish_entry_rules(form, list(form.iter_all_fields()), properties)
+
         schema: dict[str, Any] = {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "type": "object",
@@ -468,6 +472,23 @@ class JsonSchemaRenderer(AbstractFormRenderer):
             schema["additionalProperties"] = False
 
         return schema
+
+    def _publish_entry_rules(self, form: FormSchema, fields: list[FormField], props: dict[str, Any]) -> None:
+        """Publish what the server applies to the rows of the arrays answered at the root.
+
+        That is the limit of entries, and the current ``field_id`` of the question that drives a Loop: the authored
+        one goes stale on rename.
+        """
+        for field in fields:
+            prop = props[field.field_id]
+            limit = max_entries(field)
+            if limit is not None and prop.get("type") == "array":
+                prop["maxItems"] = limit
+            driver = find_count_field(form, field)
+            if driver is not None and "x-repeat" in prop:
+                prop["x-repeat"]["count_field_id"] = driver.field_id
+            if field.children and "properties" in prop:
+                self._publish_entry_rules(form, field.children, prop["properties"])
 
     def _field_to_property(
         self,
@@ -605,6 +626,8 @@ class JsonSchemaRenderer(AbstractFormRenderer):
         # ARRAY: items from item_template
         if ft == FieldType.ARRAY and field.item_template:
             prop["items"] = self._field_to_property(field.item_template, locale, prefilled)
+            if field.repeat is not None:
+                prop["x-repeat"] = field.repeat.model_dump(mode="json", exclude_none=True)
 
         # Pre-dependency rule (serialized including any operations)
         if field.depends_on:

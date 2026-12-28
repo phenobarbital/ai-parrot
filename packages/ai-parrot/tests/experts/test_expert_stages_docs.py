@@ -25,7 +25,6 @@ PAGES: dict[str, list[str]] = {
         "parrot.experts.knowledge.sources.episodes.record_episode",
         "parrot.experts.knowledge.sources.episodes.EpisodeSource",
         "parrot.experts.lease_store.LeaseDurableCheckpointStore",
-        "parrot.flows.dev_loop.sdd_coder.roster.eligible_seats_for_tier",
     ],
     "flows/generic-gate-host.md": [
         "parrot.bots.flows.core.gates.GateHost",

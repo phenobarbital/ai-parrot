@@ -120,6 +120,19 @@ class TestFindLiteralCredentials:
         ]
         assert len(find_literal_credentials(steps)) == 1
 
+    def test_flags_authenticate_nested_in_custom_steps(self):
+        steps = [
+            {
+                "action": "authenticate",
+                "method": "custom",
+                "custom_steps": [{"action": "authenticate", "password": "secret123"}],
+            }
+        ]
+        warnings = find_literal_credentials(steps)
+        assert len(warnings) == 1
+        assert warnings[0].startswith("steps[0].custom_steps[0]:")
+        assert "secret123" not in warnings[0]
+
     def test_broker_based_auth_is_clean(self):
         steps = [
             {"action": "authenticate", "credential_provider": "hooba"}
@@ -178,6 +191,26 @@ class TestValidateLoopBounds:
         ]
         out = validate_loop_bounds(steps, 50, strict=True)
         assert out[0]["max_iterations"] == 5
+
+    @staticmethod
+    def _loop_in_custom_steps(iterations):
+        return [
+            {
+                "action": "authenticate",
+                "method": "custom",
+                "custom_steps": [{"action": "loop", "iterations": iterations, "actions": []}],
+            }
+        ]
+
+    def test_strict_rejects_excess_loop_in_custom_steps(self):
+        with pytest.raises(ValueError, match=r"custom_steps\[0\]: loop iterations=999 exceeds"):
+            validate_loop_bounds(self._loop_in_custom_steps(999), 50, strict=True)
+
+    def test_non_strict_clamps_loop_in_custom_steps(self):
+        out = validate_loop_bounds(self._loop_in_custom_steps(999), 50, strict=False)
+        loop = out[0]["custom_steps"][0]
+        assert loop["iterations"] == 50
+        assert loop["max_iterations"] == 50
 
     def test_nested_loops_checked(self):
         steps = [

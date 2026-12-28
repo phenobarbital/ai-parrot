@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import logging
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -110,6 +111,129 @@ async def test_body_identity_ignored(monkeypatch, stream):
     payload = {**_payload(stream), "authorized_identity": CLIENT_IDENTITY}
     _, _, calls = await _drive(monkeypatch, payload, stream=stream)
     assert calls[0]["authorized_identity"] is None
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1058 — StreamHandler and BotConfigTestHandler session-entry hooks
+# ---------------------------------------------------------------------------
+
+
+def _stream_bot_session_setup(identity: Any):
+    """Build a StreamHandler instance with a recording bot session and a fixed hook result."""
+    from parrot.handlers.stream import StreamHandler
+
+    handler = StreamHandler()
+    calls: list = []
+
+    @asynccontextmanager
+    async def session(**kwargs: Any):
+        calls.append(kwargs)
+        yield MagicMock(name="bot")
+
+    bot = MagicMock()
+    bot.session = session
+    context = SimpleNamespace(
+        connection=SimpleNamespace(bot=bot),
+        ask_kwargs={"user_id": "u1"},
+        session_id="s1",
+    )
+    request = make_mocked_request("POST", "/api/v1/agents/stream/sse/offline")
+    handler._session_identity = AsyncMock(return_value=identity)
+    return handler, request, context, calls
+
+
+async def test_stream_handler_default_hook_passes_none():
+    """StreamHandler._bot_session forwards the default (None) trusted identity."""
+    from parrot.handlers.stream import StreamHandler
+
+    handler, request, context, calls = _stream_bot_session_setup(None)
+    handler._session_identity = StreamHandler._session_identity.__get__(handler, StreamHandler)
+    async with handler._bot_session(request, context):
+        pass
+    assert len(calls) == 1
+    assert calls[0]["authorized_identity"] is None
+
+
+async def test_stream_handler_override_identity_reaches_session():
+    """A host override of the stream hook reaches authorized_identity."""
+    pc = _identity()
+    handler, request, context, calls = _stream_bot_session_setup(pc)
+    async with handler._bot_session(request, context):
+        pass
+    assert calls[0]["authorized_identity"] is pc
+
+
+async def test_stream_handler_denial_precedes_output():
+    """A session denial maps to HTTP 403 before any stream bytes are prepared."""
+    from parrot.handlers.stream import StreamHandler
+
+    handler, request, context, _ = _stream_bot_session_setup(None)
+
+    @asynccontextmanager
+    async def denying_session(**kwargs: Any):
+        raise web.HTTPUnauthorized(reason="denied")
+        yield  # pragma: no cover - unreachable
+
+    context.connection.bot.session = denying_session
+    with pytest.raises(web.HTTPForbidden):
+        async with handler._bot_session(request, context):
+            pass
+
+
+def _test_handler(monkeypatch, identity: Any):
+    """Build a BotConfigTestHandler with a recording agent session and a fixed hook result."""
+    from parrot.handlers.testing_handler import BotConfigTestHandler
+
+    handler = BotConfigTestHandler.__new__(BotConfigTestHandler)
+    handler.logger = MagicMock()
+    calls: list = []
+
+    @asynccontextmanager
+    async def session(**kwargs: Any):
+        calls.append(kwargs)
+        yield bot
+
+    bot = MagicMock()
+    bot.name = "test-agent-tmp"
+    bot.session = session
+    bot.ask = AsyncMock(return_value=SimpleNamespace(content="ok", metadata={}))
+
+    manager = MagicMock()
+    manager._bots = {"test-agent-tmp": bot}
+
+    user_session = {"_test_agent_alpha": "test-agent-tmp"}
+    request = SimpleNamespace(
+        match_info={"agent_name": "alpha"},
+        app={"bot_manager": manager},
+        json=AsyncMock(return_value={"query": "hi", "authorized_identity": CLIENT_IDENTITY}),
+        session=user_session,
+    )
+    handler._request = request
+    handler._session_identity = AsyncMock(return_value=identity)
+    return handler, calls
+
+
+async def test_testing_handler_default_hook_passes_none(monkeypatch):
+    """BotConfigTestHandler.post forwards the default (None) trusted identity."""
+    from parrot.handlers.testing_handler import BotConfigTestHandler
+
+    handler, calls = _test_handler(monkeypatch, None)
+    handler._session_identity = BotConfigTestHandler._session_identity.__get__(handler, BotConfigTestHandler)
+    response = await BotConfigTestHandler.post.__wrapped__(handler)
+    assert response.status == 200
+    assert len(calls) == 1
+    assert calls[0]["authorized_identity"] is None
+
+
+async def test_testing_handler_override_identity_reaches_session(monkeypatch):
+    """A host override of the test-handler hook reaches authorized_identity."""
+    from parrot.handlers.testing_handler import BotConfigTestHandler
+
+    pc = _identity()
+    handler, calls = _test_handler(monkeypatch, pc)
+    response = await BotConfigTestHandler.post.__wrapped__(handler)
+    assert response.status == 200
+    assert calls[0]["authorized_identity"] is pc
 
 
 @pytest.mark.parametrize("hook", [True, False], ids=["hook", "no-hook"])

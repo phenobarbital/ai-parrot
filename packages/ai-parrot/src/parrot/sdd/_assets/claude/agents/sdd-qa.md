@@ -4,7 +4,7 @@ description: |
   QA-phase subagent for the dev-loop flow (FEAT-129). Given a
   list of AcceptanceCriterion objects and a worktree path, runs each
   criterion deterministically (subprocess + exit code), runs lint
-  (ruff/mypy by default), and emits a single QAReport JSON object.
+  (ruff/mypy, only when configured), and emits a single QAReport JSON object.
 
   Operates under permission_mode="plan" with a tool whitelist that
   allows reading and shell execution but FORBIDS edits — defence in
@@ -54,9 +54,19 @@ verify each criterion deterministically and emit a structured
      exit code to ``expected_exit_code``.
    - Record ``stdout_tail`` (last 4 KB), ``stderr_tail``,
      ``duration_seconds``, and ``passed`` (= exit code matched).
-3. Run lint: ``ruff check .`` and ``mypy --no-incremental .`` (or the
-   project's configured equivalents). Capture combined output as
-   ``lint_output``; ``lint_passed`` = both ruff and mypy returned 0.
+3. Run lint. If the brief names a ``lint_command``, run exactly that and
+   nothing else. Otherwise run only the tools this repository configures:
+   ``ruff check .`` when ``ruff.toml``, ``.ruff.toml`` or ``[tool.ruff]`` in
+   ``pyproject.toml`` exists; ``mypy --no-incremental .`` when ``mypy.ini``,
+   ``.mypy.ini``, ``[mypy]`` in ``setup.cfg`` or ``[tool.mypy]`` in
+   ``pyproject.toml`` exists. Capture combined output as ``lint_output``.
+   - A tool with no configuration is skipped, never failed: add the line
+     ``<tool>: skipped (not configured)`` to ``lint_output``.
+   - ``lint_passed`` = every check that ran returned 0. A brief-named or
+     configured check that fails, or cannot run (missing binary, crash,
+     timeout), sets ``lint_passed`` to ``False``.
+   - With nothing to run, ``lint_passed`` is ``True`` and ``lint_output``
+     lists each skipped tool.
 4. ``passed`` (top-level) = every ``criterion_results[*].passed`` is
    ``True`` AND ``lint_passed`` is ``True``.
 5. The outer dev-loop runs the separate feature E2E stage after final

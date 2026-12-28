@@ -23,6 +23,11 @@
 ## Format, lint and test commands
 <!-- The exact commands an agent must run before committing. -->
 
+A fresh worktree checkout does not automatically inherit ignored local config. The operator
+supplies host prerequisites in the project's normal way. A test the sandbox cannot run is
+recorded as pending host verification (see `sdd/WORKFLOW.md`, Phase 4); never copy
+credentials or add a global skip to make it pass.
+
 ## Forbidden libraries and patterns
 <!-- What must never be imported or done, and what to use instead. -->
 

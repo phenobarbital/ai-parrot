@@ -1,0 +1,145 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1046",
+  "feature_slug": "repl-worker-pool-lifecycle-redesign",
+  "started_at": "2026-12-18T22:27:00Z",
+  "updated_at": "2026-12-18T22:52:16.665Z",
+  "source": {
+    "kind": "file",
+    "jira_key": null,
+    "jira_url": null,
+    "file_path": "~/proyectos/navigator/navigator-agent-server/sdd/proposals/repl-worker-pool-lifecycle.proposal.md",
+    "raw_path": "sdd/state/FEAT-1046/source.md",
+    "fetched_at": "2026-12-18T22:29:00Z",
+    "summary_oneline": "Ciclo de vida de los pools REPL: cierre por turno (A) y pool por agente con worker por sesión (B)"
+  },
+  "mode": "auto",
+  "phase": "committed",
+  "phases": {
+    "source": {
+      "status": "completed",
+      "completed_at": "2026-12-18T22:29:00Z"
+    },
+    "plan": {
+      "status": "completed",
+      "queries_total": 35,
+      "approved_by_user": true,
+      "plan_path": "sdd/state/FEAT-1046/research_plan.json",
+      "edited_by_user": false
+    },
+    "research": {
+      "status": "completed",
+      "started_at": "2026-12-18T22:31:14.066Z",
+      "completed_at": "2026-12-18T22:41:08Z",
+      "duration_seconds": 594,
+      "queries_executed": 35,
+      "queries_skipped": 0,
+      "depth_reached": 1,
+      "files_read": 21,
+      "grep_calls": 23,
+      "git_calls": 10,
+      "truncated": false,
+      "truncation_reason": null,
+      "parallel": {
+        "enabled": true,
+        "fallback_reason": null,
+        "lanes": {
+          "codebase": {
+            "status": "completed",
+            "started_at": "2026-12-18T22:31:14Z",
+            "completed_at": "2026-12-18T22:41:08Z",
+            "duration_seconds": 593,
+            "findings_count": 22,
+            "queries_executed": 22,
+            "queries_skipped": 0,
+            "error": null
+          },
+          "git": {
+            "status": "completed",
+            "started_at": "2026-12-18T22:31:14Z",
+            "completed_at": "2026-12-18T22:34:05Z",
+            "duration_seconds": 170,
+            "findings_count": 6,
+            "queries_executed": 6,
+            "queries_skipped": 0,
+            "error": null
+          },
+          "wiki": {
+            "status": "completed",
+            "started_at": "2026-12-18T22:31:14Z",
+            "completed_at": "2026-12-18T22:34:48Z",
+            "duration_seconds": 213,
+            "findings_count": 8,
+            "queries_executed": 7,
+            "queries_skipped": 0,
+            "error": null
+          }
+        },
+        "merge": {
+          "started_at": "2026-12-18T22:42:00Z",
+          "completed_at": "2026-12-18T22:43:53.387Z",
+          "input_count": 36,
+          "output_count": 29,
+          "merged_count": 7,
+          "audit_dir": "findings/.audit"
+        }
+      }
+    },
+    "synthesis": {
+      "status": "completed",
+      "completed_at": "2026-12-18T22:45:40.704Z",
+      "synthesis_path": "synthesis.json",
+      "thinking_path": null,
+      "overall_confidence": "medium",
+      "claims_total": 14,
+      "claims_high_conf": 6,
+      "claims_medium_conf": 6,
+      "claims_low_conf": 2,
+      "unknowns_count": 4,
+      "lint_passed": true,
+      "lint_iterations": 1
+    },
+    "qa": {
+      "status": "completed",
+      "completed_at": "2026-12-18T22:52:16.665Z",
+      "questions_total": 4,
+      "questions_answered": 4,
+      "skipped_reason": null
+    },
+    "output": {
+      "status": "completed",
+      "completed_at": "2026-12-18T22:52:16.665Z",
+      "proposal_path": "sdd/proposals/repl-worker-pool-lifecycle-redesign.proposal.md",
+      "commit_sha": null,
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "The architectural fork (per-turn vs per-agent pool) is already decided and measured by the source and every intervention point is localized; what remains are spec-level decisions (U1–U4) and three spec-time probes."
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 21,
+    "grep_calls": 23,
+    "git_calls": 10,
+    "wall_seconds": 594
+  },
+  "resume_hint": {
+    "next_phase": "done",
+    "next_action": "/sdd-spec FEAT-1046"
+  },
+  "errors": [
+    {
+      "phase": "research",
+      "at": "2026-12-18T22:41:08Z",
+      "message": "codebase lane ran 593 s against a 255 s lane wall limit (lanes were general-purpose agents, no fork type available); it completed all 22 queries, so its findings were kept instead of re-running the lane sequentially. Three greps hit their output caps (Q019, Q023, Q027): absence claims derived from them are graded medium at most. Citation probe ran inline as a deterministic script (219 citations: 216 verified, 3 doc quotes partially matched) instead of sdd-contract-probe agents.",
+      "recoverable": true
+    }
+  ],
+  "detected_mode": "enrichment"
+}

@@ -7,6 +7,7 @@ package's ``__init__`` eagerly imports every dispatcher, ~2.2 s) so that
 
 from __future__ import annotations
 
+import logging
 import os
 from importlib.resources import files
 from pathlib import Path
@@ -19,6 +20,12 @@ CONVENTIONS_PREAMBLE: str = (
     "Project conventions — binding for every file you touch; a banned import fails " "this attempt at the merge gate:"
 )
 _SEPARATOR: str = "\n\n---\n\n"
+_NEUTRAL_RULE: str = (
+    "This repository has no `{path}`. Follow the team conventions in `sdd/CONVENTIONS.md` and the "
+    "repository's own agent instructions (`CLAUDE.md`, `AGENTS.md`), and match the code around the "
+    "lines you change."
+)
+_logger = logging.getLogger(__name__)
 
 
 def _strip_frontmatter(text: str) -> str:
@@ -58,13 +65,15 @@ def load_project_conventions(
 ) -> str:
     """Return the coder rule set as ONE Markdown block for prompt injection.
 
-    Lookup order per name: ``<cwd>/.agent/rules/<name>.md`` when ``cwd`` is given and the file
-    exists (the worktree copy wins), else the package copy. Frontmatter is stripped; each rule
-    becomes ``## Project rule: <name>\\n\\n<body>``; blocks are joined by ``\\n\\n---\\n\\n``.
+    Lookup order per name: ``<cwd>/.agent/rules/<name>.md`` when it exists. When ``cwd`` is given
+    and the file is missing, the neutral ``_NEUTRAL_RULE`` text (never the package copy, which holds
+    ai-parrot's own conventions) and one WARNING log. With ``cwd=None``, the package copy.
+    Frontmatter is stripped; each rule becomes ``## Project rule: <name>\\n\\n<body>``; blocks
+    are joined by ``\\n\\n---\\n\\n``.
 
     Raises:
         ValueError: ``name`` not in ``CODER_RULE_NAMES``.
-        FileNotFoundError: a package copy is missing (packaging error).
+        FileNotFoundError: the package copy is missing (packaging error; only reachable with ``cwd=None``).
     """
     blocks: list[str] = []
     for name in names:
@@ -76,7 +85,12 @@ def load_project_conventions(
             if candidate.is_file():
                 text = candidate.read_text(encoding="utf-8")
         if text is None:
-            text = _package_rule(name)
+            if cwd is None:
+                text = _package_rule(name)
+            else:
+                path = f"{RULES_DIRNAME}/{name}.md"
+                _logger.warning("%s missing in %s; using the neutral conventions block", path, cwd)
+                text = _NEUTRAL_RULE.format(path=path)
         blocks.append(f"## Project rule: {name}\n\n{_strip_frontmatter(text).strip()}")
     return _SEPARATOR.join(blocks)
 

@@ -1,0 +1,52 @@
+{
+  "feature": "security-python-sanitizer-fixes",
+  "feature_id": "FEAT-1061",
+  "spec": "sdd/specs/security-python-sanitizer-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-20T00:07:22.542017+00:00",
+  "completed_at": "2026-12-20T00:29:28+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/test_pythonrepl_security.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:29522a859f02b7d69dfed0819b82316bf040d507702ac15c2ba785faedec0a4d"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6683",
+      "slug": "repl-data-io-gate",
+      "title": "Close REPL data IO gate gaps",
+      "feature_id": "FEAT-1061",
+      "feature": "security-python-sanitizer-fixes",
+      "spec": "sdd/specs/security-python-sanitizer-fixes.spec.md",
+      "status": "done-with-issues",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Single writer of sanitizer and regression suite.",
+      "assigned_to": null,
+      "started_at": "2026-12-20T00:22:22+00:00",
+      "completed_at": "2026-12-20T00:29:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6683-repl-data-io-gate.md",
+      "verification": "verified"
+    }
+  ]
+}

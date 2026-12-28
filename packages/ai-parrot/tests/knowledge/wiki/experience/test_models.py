@@ -63,7 +63,7 @@ def test_domain_defaults_and_factories(tmp_path: Path) -> None:
         "brief_token_budget": 400,
         "inject_min_score": 0.35,
         "advice_cooldown_seconds": 600,
-        "max_triggers_bytes": 262144,
+        "max_triggers_bytes": 524288,
         "max_transcript_tail_bytes": 262144,
         "max_session_pending": 32,
         "pairing_excluded_executables": [

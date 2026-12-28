@@ -23,6 +23,7 @@ from parrot.handlers.caller_context import with_request_caller
 
 if TYPE_CHECKING:
     from ..manager import BotManager
+    from parrot.auth.permission import PermissionContext
 
 
 SESSION_PREFIX = "_test_agent_"
@@ -56,6 +57,16 @@ class BotConfigTestHandler(BaseView):
     def _session_key(self, agent_name: str) -> str:
         """Session key for the test agent."""
         return f"{SESSION_PREFIX}{agent_name}"
+
+    async def _session_identity(self) -> Optional["PermissionContext"]:
+        """Identity ``agent.session()`` evaluates instead of the HTTP session (FEAT-1058).
+
+        Mirrors the asynchronous no-argument ``AgentTalk._session_identity`` hook: default
+        ``None`` (the HTTP session decides, as before). A host subclass that has already
+        authorized the caller overrides it. Never derive it from the request body, query
+        string or headers.
+        """
+        return None
 
     async def _create_agent(self, agent_name: str) -> AbstractBot:
         """Create a new temporary agent instance for testing."""
@@ -194,7 +205,11 @@ class BotConfigTestHandler(BaseView):
             # Patch request with session for AbstractBot.session
             self.request.session = user_session
 
-            async with agent.session(request=self.request, app=self.request.app) as bot:
+            async with agent.session(
+                request=self.request,
+                app=self.request.app,
+                authorized_identity=await self._session_identity(),
+            ) as bot:
                 response = await bot.ask(question=query)
         except Exception as exc:
             self.logger.error(

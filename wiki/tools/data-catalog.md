@@ -62,6 +62,36 @@ checked against the caller's current view each time it is reused, so revoked or 
 
 `DATA_CATALOG_TTL` and `DATA_CATALOG_DEFAULT_CLEARANCE` are defaults; explicit constructor arguments win.
 
+### Semantic model publications
+
+A catalog entry can publish a semantic model by using a `semantic_model` payload. This binds a model name
+to a set of physical table dependencies, each mapped to a catalog entry ID. The publication inherits the
+entry's ownership, classification, and tenant scope; it does not grant table access automatically.
+
+```yaml
+kind: semantic_model
+model: orders
+tables:
+  analytics.orders: "08d6b7ff-7300-4561-a51e-f2875b73f101"
+  analytics.customers: "2a9c4e1b-8f3d-4e5a-9b1c-3d6e8f9a0b2c"
+```
+
+**Physical grants.** Every table in the model graph needs a visible catalog entry of payload kind `table`.
+The resolved view holds only the mapped entries. The alias is not bound when a dependency is inactive, not
+visible to the caller, or not a table entry. A curated `query_slug` entry cannot stand in for a table.
+
+**Exact table mapping.** The keys of `tables` are the exact physical names declared in the loaded model graph,
+including related tables. Saving an entry does **not** validate the mapping: it is checked each time a session
+binds the alias, and a missing, extra or ambiguous name leaves the alias unbound.
+
+**Tenant scope.** A tenant publication shadows a global one with the same name for that tenant. A caller with
+several tenants must have a grant that pins one (`CatalogGrant(tenant=...)`); otherwise the alias is not bound.
+For semantic RLS, each of the subject's programs counts as a tenant.
+
+**Shared tables.** `tenant_key` is allowed only on global entries. A table entry with a `tenant_key` cannot
+currently back a semantic alias: the catalog guard accepts only plain `SELECT *` reads of it, so every
+governed query is denied before the driver is called.
+
 ### Shared public snapshots (opt-in)
 
 By default every session loads its own catalog frames. With a `DatasetCachePolicy` that has `enabled=True`, one
@@ -80,6 +110,7 @@ adopts them instead of fetching again. The default is `enabled=False`: nothing c
 | `stale_if_error` | `True` | Keep serving the last good frame when a refresh fails. |
 | `max_stale_seconds` | `3600` | Hard limit on that stale window; past it the frame is withdrawn. |
 | `source_revisions` | `{}` | Trusted map of catalog `entry_id` to a revision string. |
+| `exclude_entries` | `frozenset()` | Trusted set of catalog entry names excluded from shared snapshots. |
 
 Extra fields and invalid intervals are rejected at construction. Set the policy on the agent's `DatasetManager`
 (`dataset_cache_policy`) or as the `PandasAgent.dataset_cache_policy` default; an explicit manager policy, including
@@ -94,6 +125,11 @@ catalog descriptor metadata or a session.
 tenant-agnostic `query_slug` entries without `tenant_key` or `connection_env` are ever published. Confidential,
 tenant-bound, file and table entries stay on the per-session lazy path. Adoption is by exact match: a session takes a
 frame only when the binding the server created for that entry recomputes to the published fingerprint.
+
+**On-demand catalog entries.** Set `exclude_entries` on the trusted `DatasetCachePolicy` (for example,
+`DatasetCachePolicy(enabled=True, exclude_entries={"visits"})`) to keep selected entries on the per-session lazy
+path. Each session fetches an excluded entry when it first uses it. Use the catalog entry name as declared in the catalog definition. Excluded entries ignore `source_revisions` and do not count as cache hits or misses.
+The owner and every borrower must declare equal exclusion sets to share the cache.
 
 **Stale limits.** A published frame becomes stale at its due time (`refresh_interval` after it loaded). While
 `stale_if_error` is true it is still served for up to `max_stale_seconds` past that time; without it, or past that
@@ -135,7 +171,7 @@ curl -X POST http://<host>/api/v1/datacatalog \
     "tenant": "acme",
     "category": "finance",
     "data_type": "fact",
-    "confidentiality": "public",
+    "confidentiality": 0,
     "payload": {
       "kind": "query_slug",
       "name": "sales-summary",
@@ -150,6 +186,37 @@ Administrators can list only the portion of the view they may read, update an en
 ```bash
 curl "http://<host>/api/v1/datacatalog?category=finance&tenant=acme"
 curl -X POST http://<host>/api/v1/datacatalog/<entry_id>/refresh
+```
+
+Publish a semantic model with physical table dependencies:
+
+```bash
+# First create the table entries (confidentiality is numeric: 0 public, 1 internal, 2 confidential, 3 restricted)
+curl -X POST http://<host>/api/v1/datacatalog \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "orders_table",
+    "tenant": "acme",
+    "category": "finance",
+    "confidentiality": 1,
+    "payload": {"kind": "table", "name": "orders_table", "table": "analytics.orders", "driver": "duckdb"},
+    "connection_env": "WAREHOUSE_DSN"
+  }'
+
+# Then create the publication (tables map to entry ids; the name is what agents reference as catalog_ref)
+curl -X POST http://<host>/api/v1/datacatalog \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "sales_analytics",
+    "tenant": "acme",
+    "category": "finance",
+    "confidentiality": 1,
+    "payload": {
+      "kind": "semantic_model",
+      "model": "orders",
+      "tables": {"analytics.orders": "<orders-table-entry-id>"}
+    }
+  }'
 ```
 
 Enable shared public snapshots (omit the policy, or set `enabled=False`, to keep the default behavior):
@@ -173,6 +240,40 @@ Set the policy before configuration. Rotate the trusted entry revision whenever 
 The REST handler is available only after the FEAT-989 `RequestScope.tenants` prerequisite is deployed.
 That scope supplies the server's complete tenant set; a single active tenant may narrow access but never
 widen it.
+
+## Deployment and rollback
+
+**Readers first.** An older reader can reject the `semantic_model` payload, so deploy in this order:
+
+1. Deploy readers that understand the new payload everywhere.
+2. In one isolated tenant, create the table entries, then one publication.
+3. Add the agent's reference to it, and compare the results (and restricted audit records) with the direct host
+   path before widening.
+
+**Rollback**, in this order:
+
+1. Remove the semantic requirement from the agent configuration.
+2. Deactivate the publication (`is_active: false`), then delete it, before downgrading any reader.
+3. Drain in-flight calls and evict private session state.
+
+Never replace a denied alias with an ungoverned registration of the same data. Resetting a session's Python
+worker can discard unrelated derived variables; that is the cost of removing revoked rows.
+
+**Denied dependency.** When the subject lacks access to any table in the graph, the alias is not bound and the
+response names neither the table nor the reason:
+
+```python
+response = await session.fetch_dataset("regional_sales", conditions={"metrics": ["revenue"]})
+# response["success"] is False and response["error_code"] == "dataset_unavailable"
+```
+
+**Curated slug datasets** need no semantic toolkit or connection mapping and keep working as before:
+
+```yaml
+kind: query_slug
+name: sales-summary
+slug: sales_summary
+```
 
 ## Gotchas
 
@@ -223,3 +324,4 @@ widen it.
 - [QuerySource Toolkit](querysource-toolkit.md) — QuerySource catalog gate and bounded migration fallback.
 - [MCP-local Toolkits](mcp-local-toolkits.md) — local MCP template configuration and anonymous access.
 - [Dataset Context Profiles](dataset-context-profiles.md) — session-owned DatasetManager catalog resolution.
+- [Governed semantic layer](semantic-layer.md) — semantic model discovery, query governance, and agent-facing aliases.

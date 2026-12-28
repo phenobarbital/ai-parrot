@@ -1,0 +1,84 @@
+{
+ "summary_oneline": "Optional photo_uuid on FileEnvelope (spec P1 of FieldSync photo copy)",
+ "mode": "enrichment",
+ "overall_confidence": "high",
+ "claims": [
+  {
+   "id": "C1",
+   "evidence": [
+    "F001"
+   ],
+   "confidence": "high"
+  },
+  {
+   "id": "C2",
+   "evidence": [
+    "F002"
+   ],
+   "confidence": "high"
+  },
+  {
+   "id": "C3",
+   "evidence": [
+    "F003"
+   ],
+   "confidence": "high"
+  },
+  {
+   "id": "C4",
+   "evidence": [
+    "F004"
+   ],
+   "confidence": "high"
+  },
+  {
+   "id": "C5",
+   "evidence": [
+    "F005"
+   ],
+   "confidence": "high"
+  },
+  {
+   "id": "C6",
+   "evidence": [
+    "F006"
+   ],
+   "confidence": "high"
+  },
+  {
+   "id": "C7",
+   "evidence": [
+    "F009"
+   ],
+   "confidence": "high"
+  },
+  {
+   "id": "C8",
+   "evidence": [
+    "F002"
+   ],
+   "confidence": "medium"
+  }
+ ],
+ "unknowns": [
+  {
+   "id": "U1",
+   "question": "Does the upload endpoint assign photo_uuid?",
+   "owner": "Jesus Lara"
+  },
+  {
+   "id": "U2",
+   "question": "Must a server-assigned value survive a replayed upload?",
+   "owner": "Jesus Lara"
+  },
+  {
+   "id": "U3",
+   "question": "Reject a repeated photo_uuid within one multi-file answer in formdesigner?",
+   "owner": "Juan"
+  }
+ ],
+ "recommended_next_command": {
+  "command": "sdd-spec",
+  "rationale": "complete localization, reproduced claims; U1 only gates _finalize_envelope"
+ }
+}

@@ -16,7 +16,8 @@ or existing Jira ticket. Optionally creates subtasks from decomposed SDD tasks.
 /sdd-tojira sdd/specs/jira-oauth.spec.md
 /sdd-tojira sdd/specs/jira-oauth.spec.md --ticket PROJ-123   # link to existing ticket
 /sdd-tojira sdd/specs/jira-oauth.spec.md --with-subtasks     # also create subtasks from tasks
-/sdd-tojira sdd/specs/jira-oauth.spec.md --project=NAVAI     # override project key
+/sdd-tojira sdd/specs/jira-oauth.spec.md --project=PROJ      # explicit project (wins over sdd/config.json)
+/sdd-tojira sdd/specs/jira-oauth.spec.md --component=Backend --ac-field=customfield_12345   # opt-in fields
 /sdd-tojira FEAT-071                                         # resolve by Feature ID
 /sdd-tojira FEAT-071 --ticket PROJ-123 --with-subtasks       # full combo
 ```
@@ -28,12 +29,20 @@ or existing Jira ticket. Optionally creates subtasks from decomposed SDD tasks.
 | `<spec_path \| FEAT-ID>` | yes | Path to `.spec.md` or Feature ID to resolve |
 | `--ticket <JIRA_KEY>` | no | Existing Jira ticket to update instead of creating |
 | `--with-subtasks` | no | Create Jira sub-tasks from the feature's per-spec index `sdd/tasks/index/<feature-slug>.json` |
-| `--project <KEY>` | no | Override default project key (default: `NAV`) |
+| `--project <KEY>` | no | Target project key. Wins over `jira.project` in `sdd/config.json`; with neither, nothing is searched or created |
+| `--component <NAME>` | no | Jira component to set (repeatable). Without it, no component is sent |
+| `--ac-field <FIELD_ID>` | no | Custom field that holds acceptance criteria on your Jira site (e.g. `customfield_12345`). Without it, the criteria stay in the description |
 
 ## Guardrails
 - The input must be a valid path to an existing `.spec.md` file, or a Feature ID.
 - Do NOT create duplicate tickets — resolve existing ones first.
-- Default target: Project `NAV`, Component `Nav-AI`, Issue Type `Story`.
+- Target project: the project of a ticket named by `--ticket` or the spec, else `--project`,
+  else `jira.project` in `sdd/config.json`. With none, STOP before searching or creating
+  anything (Step 1b). Issue type: `Story`.
+- Confirm before writing: show the Step 1d preview and wait for the user's yes before any
+  create, update or subtask. SKIP mode writes nothing to Jira.
+- No site defaults: send components only from `--component`, and write acceptance criteria to a
+  custom field only for an explicit `--ac-field`. Never guess a project key or a custom field ID.
 - **Always commit the spec update** (with Jira key) so worktrees can see it.
 - Do NOT modify existing Jira tickets unless the user explicitly requests an update
   OR the ticket was resolved via `--ticket` / spec metadata.
@@ -51,7 +60,7 @@ Use **mcp-atlassian** if available, falling back to **curl** if not.
 
 ### MCP path (preferred)
 ```
-jira_create_issue(project_key="NAV", summary="...", ...)
+jira_create_issue(project_key="<PROJECT>", summary="...", ...)
 jira_search(jql="...", ...)
 ```
 
@@ -85,7 +94,35 @@ grep -rl "FEAT-071" sdd/specs/ | head -1
 
 Read the spec file and extract all fields (see table in Step 2).
 
-#### 1b. Resolve the Jira ticket (tri-mode resolution)
+#### 1b. Resolve the target project
+
+Every run resolves the project first. It is the target of the Feature-ID search (Step 1c),
+the preview (Step 1d), the Story and every subtask. `TICKET_KEY` is the `--ticket` value, else
+the spec's Jira key (`jira:` frontmatter or `**Jira**:` line), else empty. `PROJECT_ARG` is the
+`--project` value (empty when it was not passed). A known ticket keeps its own project: Jira
+requires a subtask to share its parent's project.
+```bash
+# Resolve the target project: a known ticket's own project, else --project, else jira.project.
+if [[ -n "${TICKET_KEY:-}" ]]; then
+    PROJECT="${TICKET_KEY%%-*}"
+    if [[ -n "${PROJECT_ARG:-}" && "$PROJECT_ARG" != "$PROJECT" ]]; then
+        echo "⚠️  --project $PROJECT_ARG differs from $TICKET_KEY; using its project $PROJECT." >&2
+    fi
+else
+    PROJECT=$(printf '%s' "${PROJECT_ARG:-}" | tr -d '[:space:]')
+    if [[ -z "$PROJECT" && -f sdd/config.json ]]; then
+        PROJECT=$(jq -r '.jira.project // empty' sdd/config.json | tr -d '[:space:]')
+    fi
+fi
+if [[ -z "$PROJECT" ]]; then
+    echo "❌ No Jira project: pass --project <KEY> or set jira.project in sdd/config.json." >&2
+    exit 1
+fi
+```
+
+If it stops, show the message and STOP: do not search, preview or create anything.
+
+#### 1c. Resolve the Jira ticket (tri-mode resolution)
 
 Determine whether to CREATE a new ticket or UPDATE an existing one.
 Evaluate these sources in priority order — **first match wins**:
@@ -101,7 +138,7 @@ Priority 2: Spec metadata
    → MODE = UPDATE, JIRA_KEY = PROJ-123
 
 Priority 3: Search by Feature ID
-   jira_search(jql="project = NAV AND summary ~ \"FEAT-071\"")
+   jira_search(jql="project = \"<PROJECT>\" AND summary ~ \"FEAT-071\"")
    → If found:
        ⚠️  Existing ticket found: PROJ-123 — "[FEAT-071] jira-oauth"
            Status: In Progress | Assignee: jleon
@@ -118,15 +155,22 @@ Priority 4: No match
    → MODE = CREATE
 ```
 
-#### 1c. Announce mode
+#### 1d. Announce mode
 
 ```
 📋 /sdd-tojira: FEAT-071 — jira-oauth
 
    Spec: sdd/specs/jira-oauth.spec.md
    Mode: UPDATE existing PROJ-123  |  CREATE new ticket
-   Project: NAV
+   Project: <PROJECT>   (from the ticket | --project | sdd/config.json jira.project)
+   Components: <--component values | none>   AC field: <--ac-field | description only>
+
+   Proceed? (y/N)
 ```
+
+Wait for the user's answer. Anything but yes stops the run before any Jira write: no Story is
+created or updated and no subtask is created. In SKIP mode nothing is written to Jira either:
+skip Steps 3–5 and only link the spec (Step 6).
 
 ### 2. Extract Spec Content
 
@@ -135,8 +179,8 @@ Priority 4: No match
 | Feature ID | Metadata header | Summary prefix: `[FEAT-NNN]` |
 | Feature Name | `# <title>` | Summary |
 | Section 1 | Motivation & Business Requirements | Description |
-| Section 5 | Acceptance Criteria | AC custom field |
-| Components | Module Breakdown / Impact | Jira components |
+| Section 5 | Acceptance Criteria | Description (plus the `--ac-field` custom field, when given) |
+| Components | `--component` values only | Jira components (omitted when none were given) |
 | Labels (FEAT-576) | Frontmatter `projects` ∪ `tags` (sorted, deduped) | Jira labels |
 | Effort | Worktree Strategy or task index | Original estimate |
 
@@ -164,7 +208,7 @@ _Exported from SDD spec: sdd/specs/<feature-name>.spec.md_
 _Feature ID: FEAT-<ID>_
 ```
 
-**Acceptance Criteria format** for the AC custom field:
+**Acceptance Criteria format** for the `--ac-field` custom field (when given):
 ```
 # User can authenticate via OAuth 2.0
 # Tokens are stored securely in Redis
@@ -192,11 +236,10 @@ Default: `28800` (8h = 1 day) if the index has no tasks.
 **MCP path:**
 ```
 jira_create_issue(
-    project_key="NAV",
+    project_key="<PROJECT>",
     summary="[FEAT-071] jira-oauth — OAuth 2.0 support for JiraToolkit",
     issue_type="Story",
     description="<formatted description>",
-    components="Nav-AI",
     additional_fields='{"labels": ["ai-parrot", "memory"], "timeoriginalestimate": "<TOTAL_SECONDS>"}'
 )
 ```
@@ -208,16 +251,18 @@ curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
   -X POST "$JIRA_INSTANCE/rest/api/3/issue" \
   -d '{
     "fields": {
-      "project": {"key": "NAV"},
+      "project": {"key": "<PROJECT>"},
       "summary": "[FEAT-071] jira-oauth — OAuth 2.0 support for JiraToolkit",
       "issuetype": {"name": "Story"},
       "description": {"type": "doc", "version": 1, "content": [...]},
-      "components": [{"name": "Nav-AI"}],
       "labels": ["ai-parrot", "memory"],
       "timeoriginalestimate": 28800
     }
   }'
 ```
+
+Set components only when `--component` was given: `components="<NAME>[,<NAME>]"` on the MCP
+path, `"components": [{"name": "<NAME>"}]` in the curl body. Otherwise send no component.
 
 Extract the created ticket key: `JIRA_KEY=$(echo "$RESPONSE" | jq -r '.key')`
 
@@ -226,7 +271,7 @@ Extract the created ticket key: `JIRA_KEY=$(echo "$RESPONSE" | jq -r '.key')`
 Update description and estimate on the existing ticket.
 
 **Important**: In UPDATE mode, do NOT overwrite the summary — the user may have
-customized it in Jira. Only update description, AC, estimate, and components, and add labels (never remove).
+customized it in Jira. Only update description, AC, estimate, components (only from `--component`), and add labels (never remove).
 
 **MCP path:**
 ```
@@ -254,23 +299,25 @@ curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
 
 ### 4. Set Acceptance Criteria
 
-After creating or updating the ticket, set the AC custom field:
+The criteria are already in the description's `## Acceptance Criteria` section. Write them to a
+custom field only when the user passed `--ac-field <FIELD_ID>`: field IDs differ between Jira
+sites, so never probe or guess one. Without `--ac-field`, skip this step.
 
 **MCP path:**
 ```
-jira_update_issue(issue_key="<JIRA_KEY>", additional_fields='{"customfield_10021": "<formatted AC>"}')
+jira_update_issue(issue_key="<JIRA_KEY>", additional_fields='{"<AC_FIELD>": "<formatted AC>"}')
 ```
 
-**curl fallback:**
+**curl fallback** (`AC_FIELD` is the `--ac-field` value, `AC_TEXT` the formatted criteria):
 ```bash
 curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
   -H "Content-Type: application/json" \
   -X PUT "$JIRA_INSTANCE/rest/api/3/issue/$JIRA_KEY" \
-  -d '{"fields": {"customfield_10021": "<formatted AC>"}}'
+  -d "$(jq -n --arg f "$AC_FIELD" --arg ac "$AC_TEXT" '{fields: {($f): $ac}}')"
 ```
 
-Try fields in order: `customfield_10021`, `customfield_10022`, `customfield_10035`.
-Log which field worked for future reference.
+If Jira rejects the field (unknown ID, or not on the issue screen), report the error and keep the
+criteria in the description. Do not try other field IDs.
 
 ### 5. Create Subtasks (if --with-subtasks)
 
@@ -300,7 +347,7 @@ For each task without a Jira subtask:
 **MCP path:**
 ```
 jira_create_issue(
-    project_key="NAV",
+    project_key="<PROJECT>",
     summary="[TASK-001] OAuth callback handler",
     issue_type="Sub-task",
     parent="<JIRA_KEY>",
@@ -316,7 +363,7 @@ curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
   -X POST "$JIRA_INSTANCE/rest/api/3/issue" \
   -d '{
     "fields": {
-      "project": {"key": "NAV"},
+      "project": {"key": "<PROJECT>"},
       "parent": {"key": "<JIRA_KEY>"},
       "summary": "[TASK-001] OAuth callback handler",
       "issuetype": {"name": "Sub-task"},
@@ -385,7 +432,7 @@ Skip commit if nothing changed (spec already had jira key, no new subtasks).
 ✅ Spec exported to Jira: PROJ-123 (created)
    https://your-org.atlassian.net/browse/PROJ-123
 
-   Project: NAV | Component: Nav-AI | Type: Story
+   Project: <PROJECT> | Components: <given or none> | Type: Story
    Estimate: 3d (24h across 4 tasks)
    AC: 3 criteria exported
 
@@ -427,7 +474,10 @@ The `jira:` metadata in the spec enables:
 - **Spec not approved**: Warn and ask for confirmation.
 - **No AC in spec**: Create ticket without AC. Warn.
 - **mcp-atlassian not configured**: Fall back to curl. If env vars missing, error with setup instructions.
-- **--ticket points to wrong project**: Warn about mismatch. Proceed but note it.
+- **No project configured**: Step 1b stops with the setup message. Nothing is searched or created.
+  A run that updates a ticket named by `--ticket` or the spec uses that ticket's project instead.
+- **--ticket and --project disagree**: Step 1b warns and keeps the ticket's project; the update and
+  any subtasks stay there.
 - **Subtask type not available**: Fall back to linked Tasks:
   ```
   jira_create_issue(issue_type="Task", ...)
@@ -435,7 +485,8 @@ The `jira:` metadata in the spec enables:
   ```
 - **ADF vs Markdown**: Jira Cloud v3 requires ADF. Use v2 with markdown, or construct ADF JSON.
   mcp-atlassian handles conversion internally.
-- **Custom field IDs differ**: AC auto-detection tries 10021 → 10022 → 10035. If all fail, skip AC.
+- **No AC field mapped**: Without `--ac-field`, the criteria are exported in the description only.
+  Never guess custom field IDs.
 - **Idempotent re-runs**: Second run detects existing key (Priority 2) → UPDATE mode. No duplicates.
 
 ## Reference

@@ -114,7 +114,6 @@ class TestNoStaleCrossPackageImports:
         "docker",
         "epson",
         "file",
-        "flowtask",
         "google",
         "ibisworld",
         "ibkr",

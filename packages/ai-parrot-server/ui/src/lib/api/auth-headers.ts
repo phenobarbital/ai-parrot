@@ -8,6 +8,7 @@
  * stores the bearer token directly, not a JSON blob (see `http.ts`).
  */
 import { config } from "$lib/config";
+import { authStore } from "$lib/stores/auth.svelte";
 
 /**
  * Read the auth token from localStorage and return an Authorization header.
@@ -21,4 +22,10 @@ export function getAuthHeaders(): Record<string, string> {
   } catch {
     return {};
   }
+}
+
+/** `getAuthHeaders()` after renewing a device session that is due, for long-lived or unattended requests. */
+export async function freshAuthHeaders(): Promise<Record<string, string>> {
+  await authStore.ensureAccessToken();
+  return getAuthHeaders();
 }

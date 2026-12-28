@@ -19,7 +19,6 @@ __all__ = [
     'FileMetadata',
     'RSSInterface',
     'OdooInterface',
-    'FlowtaskInterface',
 ]
 
 _LAZY_INTERFACES = {
@@ -27,7 +26,6 @@ _LAZY_INTERFACES = {
     "VectorInterface": ".vector",
     "RSSInterface": ".rss",
     "OdooInterface": ".odoointerface",
-    "FlowtaskInterface": ".flowtask",
 }
 
 

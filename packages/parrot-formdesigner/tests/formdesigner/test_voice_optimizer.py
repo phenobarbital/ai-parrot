@@ -149,3 +149,25 @@ async def test_optimize_voice_endpoint_never_writes():
     assert set(data) == {"proposals", "narration_preview", "self_test"}
     assert data["self_test"]
     assert [c[0] for c in registry.method_calls] == ["get"]
+
+
+async def test_optimize_voice_endpoint_refuses_a_loop_before_the_llm():
+    from parrot_formdesigner.core import FieldType, FormField, RepeatConfig
+
+    form = _form()
+    child = FormField(field_id="item", field_type=FieldType.TEXT, label="Item")
+    template = FormField(field_id="sale", field_type=FieldType.GROUP, label="Sale", children=[child])
+    form.sections[0].fields.append(
+        FormField(
+            field_id="sales", field_type=FieldType.ARRAY, label="Sales", item_template=template, repeat=RepeatConfig()
+        )
+    )
+    handler, _ = _handler(form, None)
+    llm = MagicMock()
+    handler._get_llm_client = llm
+
+    resp = await handler.optimize_voice(_request())
+
+    assert resp.status == 400
+    assert "repeatable group" in json.loads(resp.body)["error"]
+    llm.assert_not_called()

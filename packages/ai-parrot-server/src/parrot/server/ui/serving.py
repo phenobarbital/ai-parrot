@@ -16,7 +16,11 @@ same ``setup_*_routes(app)`` pattern as
 
 from __future__ import annotations
 
+import re
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
+from typing import TypeVar
+from urllib.parse import urlsplit
 
 from aiohttp import web
 from navconfig import config
@@ -229,6 +233,27 @@ def _make_assets_cache_header(assets_prefix: str):
     return _on_prepare
 
 
+def setup_agenttalk_sdk(app: web.Application) -> bool:
+    """Register the exact public SDK asset if packaged; report whether mounted."""
+    asset = _dist_dir() / "agenttalk.js"
+    route = "/sdk/agenttalk/v1/agenttalk.js"
+    if not asset.is_file():
+        logger.info("AgentTalk SDK asset not found at %s; skipping mount", asset)
+        return False
+
+    async def serve_sdk(request: web.Request) -> web.FileResponse:
+        """Serve the versioned classic JavaScript bundle."""
+        response = web.FileResponse(asset)
+        response.content_type = "application/javascript"
+        response.headers["Cache-Control"] = "no-cache"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    app.router.add_get(route, serve_sdk)
+    app.on_startup.append(lambda app: _register_auth_exclusions_on_startup(app, [route]))
+    return True
+
+
 def setup_admin_ui(
     app: web.Application,
     *,
@@ -323,7 +348,7 @@ def setup_admin_ui(
 
     root_taken = mount_root and _root_is_taken(app)
     for path in _spa_paths(prefix, mount_root=mount_root and not root_taken):
-        router.add_get(path, _spa_fallback)
+        router.add_get(path, _spa_fallback, name="parrot_ui_login" if path == "/login" else None)
     if root_taken:
         # navigator's AppHandler.CreateApp() always registers its own
         # placeholder ``GET /`` ("home"); aiohttp has no public API to
@@ -336,4 +361,340 @@ def setup_admin_ui(
     # docstring for why eager registration here would race AuthHandler.setup().
     app.on_startup.append(lambda app: _register_auth_exclusions_on_startup(app, patterns))
 
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Standalone HTML authentication SDK: exact public asset and config routes
+# (FEAT-1069, module M4). Independent of the SPA switch and of index.html.
+# ---------------------------------------------------------------------------
+
+#: Exact public URL of the classic auth SDK bundle (GET/HEAD only).
+AUTH_SDK_ASSET_PATH = "/sdk/auth/v1/parrot-auth.js"
+
+#: Exact public URL of the non-secret SDK capability document (GET/HEAD only).
+AUTH_SDK_CONFIG_PATH = "/sdk/auth/v1/config.json"
+
+#: File name of the SDK bundle inside :func:`_dist_dir`.
+_AUTH_SDK_BUNDLE_NAME = "parrot-auth.js"
+
+_AUTH_SDK_JS_CONTENT_TYPE = "text/javascript; charset=utf-8"
+
+#: Revalidate the bundle on every use (no immutable caching: the path is not hashed).
+_AUTH_SDK_ASSET_CACHE_CONTROL = "no-cache"
+
+#: The capability document reflects live configuration and must never be cached.
+_AUTH_SDK_CONFIG_CACHE_CONTROL = "no-store"
+
+#: navigator-auth registers ``POST /oauth2/device_authorization`` under this name.
+_NAV_DEVICE_AUTHORIZATION_ROUTE = "nav_oauth2_device_authorization"
+
+#: navigator-auth ``AuthHandler`` app key (its default ``app_name``).
+_NAV_AUTH_APP_KEY = "auth"
+
+#: navigator-auth backend class key for BasicAuth (``AuthHandler.backends``).
+_NAV_BASIC_BACKEND = "BasicAuth"
+
+#: Upstream IdP service name (``OAUTH_UPSTREAM_IDP_BACKENDS``) -> backend class key.
+_NAV_UPSTREAM_BACKENDS: dict[str, str] = {"azure": "AzureAuth", "adfs": "ADFSAuth"}
+
+_AUTH_SDK_DEFAULT_SCOPE = "read"
+_AUTH_SDK_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_CLIENT_ID_RE = re.compile(r"[A-Za-z0-9._~:\-]{1,200}")
+_SCOPE_TOKEN_RE = re.compile(r"[A-Za-z0-9_:.\-]{1,128}")
+
+_insecure_request_warned = False
+
+_T = TypeVar("_T")
+
+
+def _probe(label: str, check: Callable[[], _T], default: _T) -> _T:
+    """Run one capability check, failing closed to ``default`` on any error.
+
+    Args:
+        label: Human-readable name of the check, used only in the log.
+        check: Zero-argument callable evaluating the capability.
+        default: Value returned when ``check`` raises.
+
+    Returns:
+        The result of ``check`` or ``default``.
+    """
+    try:
+        return check()
+    except Exception as exc:  # noqa: BLE001 - fail closed on any backend error
+        logger.warning("Auth SDK config: %s check failed (%s); capability disabled.", label, type(exc).__name__)
+        return default
+
+
+def _auth_backends(app: web.Application) -> Mapping[str, object]:
+    """Return the navigator-auth backend map registered on ``app``.
+
+    Args:
+        app: The aiohttp application.
+
+    Returns:
+        ``AuthHandler.backends`` keyed by backend class name, or an empty
+        mapping when no AuthHandler is installed.
+    """
+    backends = getattr(app.get(_NAV_AUTH_APP_KEY), "backends", None)
+    return backends if isinstance(backends, Mapping) else {}
+
+
+def _device_route_registered(app: web.Application) -> bool:
+    """True when navigator-auth's device authorization route is registered."""
+    return _NAV_DEVICE_AUTHORIZATION_ROUTE in app.router.named_resources()
+
+
+def _upstream_idp_names() -> frozenset[str]:
+    """Upstream IdP names enabled through ``OAUTH_UPSTREAM_IDP_BACKENDS``, read per request."""
+    raw = config.get("OAUTH_UPSTREAM_IDP_BACKENDS", fallback="") or ""
+    return frozenset(s.strip() for s in raw.split(",") if s.strip())
+
+
+def _upstream_enabled(app: web.Application, provider: str) -> bool:
+    """True when ``provider`` is both configured upstream and an installed backend."""
+    return provider in _upstream_idp_names() and _NAV_UPSTREAM_BACKENDS[provider] in _auth_backends(app)
+
+
+def _request_is_secure(request: web.Request) -> bool:
+    """True for HTTPS requests and for loopback development hosts."""
+    if request.url.scheme == "https":
+        return True
+    return (request.url.host or "").lower() in _AUTH_SDK_LOOPBACK_HOSTS
+
+
+def _normalize_login_base(raw: str) -> str | None:
+    """Validate ``PARROT_AUTH_LOGIN_BASE`` and return its canonical origin.
+
+    Args:
+        raw: Configured value; blank means "unset".
+
+    Returns:
+        ``scheme://host[:port]`` or ``None`` when unset.
+
+    Raises:
+        ValueError: When the value is not an absolute origin, is plain HTTP
+            outside loopback, or carries credentials, path, query or fragment.
+    """
+    value = raw.strip()
+    if not value:
+        return None
+    parts = urlsplit(value)
+    host = parts.hostname
+    if parts.scheme not in ("https", "http") or not host:
+        raise ValueError("PARROT_AUTH_LOGIN_BASE must be an absolute http(s) origin")
+    if parts.scheme == "http" and host not in _AUTH_SDK_LOOPBACK_HOSTS:
+        raise ValueError("PARROT_AUTH_LOGIN_BASE may use http only on loopback hosts")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("PARROT_AUTH_LOGIN_BASE must not contain credentials")
+    if parts.query or parts.fragment or parts.path not in ("", "/"):
+        raise ValueError("PARROT_AUTH_LOGIN_BASE must be an origin without path, query or fragment")
+    parts.port  # noqa: B018 - raises ValueError for an invalid port
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _auth_sdk_login_base(request: web.Request) -> tuple[str | None, bool]:
+    """Resolve the verification base and whether it is a secure base.
+
+    Returns:
+        ``(loginBase, secure)``. ``loginBase`` is ``None`` when unset (the SDK
+        then uses the config endpoint's own origin). An unset base is secure
+        only when the request itself is HTTPS or loopback; an invalid
+        configured base is reported as insecure so C2 fails closed.
+    """
+    raw = (config.get("PARROT_AUTH_LOGIN_BASE", fallback="") or "").strip()
+    if not raw:
+        secure = _request_is_secure(request)
+        if not secure:
+            _warn_insecure_request(request)
+        return None, secure
+    try:
+        return _normalize_login_base(raw), True
+    except ValueError as exc:
+        logger.warning("Ignoring PARROT_AUTH_LOGIN_BASE: %s; standalone device sign-in disabled.", exc)
+        return None, False
+
+
+def _warn_insecure_request(request: web.Request) -> None:
+    """Say once why device sign-in is missing, typically behind a TLS-terminating proxy."""
+    global _insecure_request_warned  # noqa: PLW0603 - one warning per process
+    if _insecure_request_warned:
+        return
+    _insecure_request_warned = True
+    logger.warning(
+        "Auth SDK config: request for %s is not HTTPS, so device sign-in is disabled. "
+        "Behind a TLS-terminating proxy set PARROT_AUTH_LOGIN_BASE.",
+        request.url.host,
+    )
+
+
+def _normalize_client_id(raw: str) -> str | None:
+    """Return a trimmed public client ID, or ``None`` when blank or invalid."""
+    value = (raw or "").strip()
+    if not value:
+        return None
+    if not _CLIENT_ID_RE.fullmatch(value):
+        logger.warning("Auth SDK config: device client ID has an invalid format; ignored.")
+        return None
+    return value
+
+
+def _normalize_scope(raw: str) -> str | None:
+    """Return a space-separated, de-duplicated scope string, or ``None`` when invalid."""
+    tokens = (raw or "").split()
+    if not tokens or not all(_SCOPE_TOKEN_RE.fullmatch(token) for token in tokens):
+        logger.warning("Auth SDK config: device scope is empty or malformed; device profile disabled.")
+        return None
+    if "offline_access" in tokens:
+        logger.warning("Auth SDK config: offline_access is not allowed for a public device profile.")
+        return None
+    return " ".join(dict.fromkeys(tokens))
+
+
+def _standalone_device_profile(app: web.Application, secure_base: bool) -> dict[str, str] | None:
+    """Public standalone device profile, or ``None`` when C2 is unavailable."""
+    client_id = _normalize_client_id(config.get("PARROT_AUTH_DEVICE_CLIENT_ID", fallback=""))
+    if client_id is None or not secure_base or not _device_route_registered(app):
+        return None
+    scope = _normalize_scope(config.get("PARROT_AUTH_DEVICE_SCOPE", fallback="") or _AUTH_SDK_DEFAULT_SCOPE)
+    if scope is None:
+        return None
+    return {"clientId": client_id, "scope": scope}
+
+
+def _native_device_profile(app: web.Application, secure_base: bool) -> dict[str, str] | None:
+    """Public native device profile, or ``None`` when native C2 is unavailable."""
+    client_id = _normalize_client_id(config.get("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", fallback=""))
+    if client_id is None or not secure_base or not _device_route_registered(app):
+        return None
+    scope = _normalize_scope(config.get("PARROT_AUTH_NATIVE_DEVICE_SCOPE", fallback="") or _AUTH_SDK_DEFAULT_SCOPE)
+    if scope is None:
+        return None
+    return {"clientId": client_id, "scope": scope}
+
+
+def _auth_sdk_methods(
+    app: web.Application,
+    standalone: dict[str, str] | None,
+    native: dict[str, str] | None,
+) -> list[str]:
+    """Effective methods, limited to what the server can actually serve.
+
+    Args:
+        app: The aiohttp application holding navigator-auth's backends.
+        standalone: Public standalone device profile, or ``None``.
+        native: Public native device profile, or ``None``.
+
+    Returns:
+        ``basic`` when installed, ``device`` only for the standalone profile, and
+        each enabled upstream provider when either device profile is available.
+    """
+    methods: list[str] = []
+    if _probe("BasicAuth", lambda: _NAV_BASIC_BACKEND in _auth_backends(app), False):
+        methods.append("basic")
+    if standalone is None and native is None:
+        return methods
+    if standalone is not None:
+        methods.append("device")
+    for provider in _NAV_UPSTREAM_BACKENDS:
+        if _probe(provider, lambda p=provider: _upstream_enabled(app, p), False):
+            methods.append(provider)
+    return methods
+
+
+def _auth_sdk_config_payload(request: web.Request) -> dict[str, object]:
+    """Build the allow-listed, non-secret SDK capability document.
+
+    Args:
+        request: The config request; its app supplies backend capabilities.
+
+    Returns:
+        A dict with ``methods``, ``loginBase``, ``hasLocalLogin``, ``standaloneDevice``
+        and ``nativeDevice``.
+    """
+    app = request.app
+    login_base, secure_base = _auth_sdk_login_base(request)
+    standalone = _probe(
+        "standalone device",
+        lambda: _standalone_device_profile(app, secure_base),
+        None,
+    )
+    native = _probe("native device", lambda: _native_device_profile(app, secure_base), None)
+    return {
+        "methods": _auth_sdk_methods(app, standalone, native),
+        "loginBase": login_base,
+        "hasLocalLogin": "parrot_ui_login" in app.router.named_resources(),
+        "standaloneDevice": standalone,
+        "nativeDevice": native,
+    }
+
+
+async def _auth_sdk_config(request: web.Request) -> web.Response:
+    """Publish allow-listed non-secret method/client config and check configured backends/routes.
+
+    Args:
+        request: ``GET``/``HEAD`` request for :data:`AUTH_SDK_CONFIG_PATH`.
+
+    Returns:
+        JSON response with ``Cache-Control: no-store``. Requests carry no
+        cookies or bearer tokens; none are read or echoed.
+    """
+    return web.json_response(
+        _auth_sdk_config_payload(request),
+        headers={"Cache-Control": _AUTH_SDK_CONFIG_CACHE_CONTROL},
+    )
+
+
+def _make_auth_sdk_asset_handler(bundle: Path) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+    """Build a handler serving the fixed SDK ``bundle`` file.
+
+    Args:
+        bundle: Absolute path to ``parrot-auth.js``; fixed at setup time, never
+            derived from the request.
+
+    Returns:
+        An aiohttp handler coroutine for :data:`AUTH_SDK_ASSET_PATH`.
+    """
+
+    async def _auth_sdk_asset(request: web.Request) -> web.StreamResponse:
+        if not bundle.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(
+            bundle,
+            headers={
+                "Content-Type": _AUTH_SDK_JS_CONTENT_TYPE,
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": _AUTH_SDK_ASSET_CACHE_CONTROL,
+            },
+        )
+
+    return _auth_sdk_asset
+
+
+def setup_auth_sdk(app: web.Application) -> bool:
+    """Register exact GET/HEAD SDK and public-config routes if packaged; no catch-all.
+
+    Independent of ``ENABLE_UI_ADMIN`` and of ``index.html``: only the fixed
+    bundle file must exist in :func:`_dist_dir`. The two exact paths are
+    registered for auth enforcement exclusion on startup, and no wildcard or
+    directory-level exclusion is added.
+
+    Args:
+        app: The aiohttp :class:`web.Application` to mount routes on.
+
+    Returns:
+        ``True`` when the routes were registered, ``False`` when the bundle is
+        not packaged (nothing is registered).
+    """
+    bundle = _dist_dir() / _AUTH_SDK_BUNDLE_NAME
+    if not bundle.is_file():
+        logger.debug("Auth SDK bundle not packaged at %s; public SDK routes skipped.", bundle)
+        return False
+
+    app.router.add_get(AUTH_SDK_ASSET_PATH, _make_auth_sdk_asset_handler(bundle))
+    app.router.add_get(AUTH_SDK_CONFIG_PATH, _auth_sdk_config)
+
+    patterns = [AUTH_SDK_ASSET_PATH, AUTH_SDK_CONFIG_PATH]
+    # Deferred to on_startup for the same reason as setup_admin_ui's patterns.
+    app.on_startup.append(lambda app: _register_auth_exclusions_on_startup(app, patterns))
     return True

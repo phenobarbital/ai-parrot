@@ -501,3 +501,34 @@ def test_directory_contract_operand_is_malformed(tmp_path):
     assert len(malformed) == 1
     assert malformed[0].level == "error"
     assert "tests/flows" in malformed[0].message
+
+
+@pytest.mark.parametrize("notes", ["", "Agent configuration is host-applied before dispatch."])
+def test_host_protected_write_target_blocks_graph(tmp_path: Path, notes: str) -> None:
+    """A host-applied note cannot authorize a coder write."""
+    index = _repo(
+        tmp_path,
+        [{"id": "TASK-1", "files": {".claude/commands/x.md": "MODIFY", "src/a.py": "MODIFY"}, "notes": notes}],
+    )
+    report = check_graph(index, tmp_path)
+    assert [finding.code for finding in report.errors] == ["host-protected-target"]
+    finding = report.errors[0]
+    assert finding.tasks == ["TASK-1"]
+    assert ".claude/commands/x.md" in finding.message
+    assert "src/a.py" not in finding.message
+    assert main([str(index), "--root", str(tmp_path)]) == 1
+
+
+def test_host_protected_verification_reference_passes_graph(tmp_path: Path) -> None:
+    """The blueprint can name a host-owned path while the task writes an allowed file."""
+    index = _repo(
+        tmp_path,
+        [
+            {
+                "id": "TASK-1",
+                "files": {".claude/rules/x.md": "CREATE"},
+                "contract": "## Implementation Blueprint\n\n- `.claude/commands/x.md` — verify host edit.",
+            }
+        ],
+    )
+    assert main([str(index), "--root", str(tmp_path)]) == 0

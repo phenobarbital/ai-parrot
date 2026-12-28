@@ -1,0 +1,14 @@
+- Never mount `~/.gnupg`, a private key or a keyring into either sandbox backend (native Claude sandbox or
+  Bubblewrap), read-only or writable. Never widen writable mounts (maintainer policy, PR #1858).
+- Missing Bubblewrap or a denied namespace must keep failing closed. No unsandboxed retry may be introduced.
+- A worker sandbox (native or Bubblewrap, including in-process coder seats) cannot read the main checkout's
+  navconfig `env/`. That protection is parrot's own and does not depend on each repository's
+  `.claude/settings.local.json`.
+- Credential-dependent tests run only on the host, in `/sdd-done`, against the feature worktree's code.
+  Inside a worker they are deselected, never silently passed.
+- Nothing parrot creates for `env/` is ever committed or left behind in a worktree.
+- **Commit signing is optional.** A user whose effective `commit.gpgsign` is not `true` sees no deferral, no
+  re-sign, no SHA rewrite and no signing message. Verified: `defer_signing` returns `None` and writes nothing
+  in that case, and `resign_deferred_commits` does nothing without the deferral marker.
+- For users who sign: the signed-push guarantee of FEAT-1059 (the PR branch carries only signed commits) holds.
+- No new runtime dependency for either part (ruff stays out of the extras; flowtask is out of scope).

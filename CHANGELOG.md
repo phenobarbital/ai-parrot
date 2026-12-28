@@ -9,6 +9,211 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [3.1.3] — 2026-12-23 — SDD coder utility seat, automatic Jira tickets, auth SDK fixes
+
+### Added
+- **SDD coder utility seat** (FEAT-1048, `ai-parrot`): the worker records the non-code actions it performs
+  (`coder_record_candidate`) and can condense a long validation log on a cheap MCP seat
+  (`coder_condense_validation`), only when a measured cost baseline exists. See
+  `wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md`.
+- **Automatic Jira tickets for new SDD work** (FEAT-1081): in Jira-configured repositories, new specs, hotfix briefs
+  and ledger feature groups get one ticket each. **On by default**, with a repository switch; no historical import.
+  Adds `parrot sdd jira`. See `wiki/sdd-tooling/sdd/ledger-jira-sync.md`.
+- **AgentTalk SDK** (`ai-parrot-server`): `listQuerySlugs()` lists the literal `ParrotAuth.query` / `TrocAuth.query`
+  slugs in a report's inline scripts.
+- `<NNN>` migration placeholder in task file lists, accepted by the fidelity gate (FEAT-1085).
+- Pricing for `claude-sonnet-5` and `claude-sonnet-5-6`.
+
+### Changed
+- SDD coder seats rotate by weight, and the first strong seat varies between executions.
+
+### Fixed
+- Auth SDK: an explicit `data-agent-api-base` on an embedded report now wins over the agent host sent by the parent.
+  Navigator's agent-host allowlist does not apply to it, so declare only hosts you trust with the user's token.
+- Telegram: the permission context now carries the Telegram user id as `channel_user_id`.
+- Redaction masks unlabelled GitHub, `sk-`, Slack, Google and NVIDIA tokens.
+- SDD coder: large validation verdicts are read in full, and an unreadable one is reported as an engine error
+  instead of a test failure (FEAT-1084).
+- SDD worker: startup metadata reads are no longer blocked by the pre-engine gate.
+
+---
+
+## [3.1.2] — 2026-12-22 — AgentTalk Insights and infographic panels, scheduler ownership
+
+### Added
+- **AgentTalk infographic panel** (FEAT-1070, `ai-parrot-server`): the opt-in `infographic` option lets users pick
+  dashboard widgets, generate an infographic, preview it in a sandbox and save it as HTML. See
+  `wiki/server/agenttalk-standalone-infographic.md`.
+- **AgentTalk Insights panel** (FEAT-1077, `ai-parrot-server`): the opt-in `explain` option asks the agent to explain
+  the selected KPIs, with an optional focus. Selected values and filter text are sent to the configured agent.
+  `ParrotAgentTalk.createWidgetSelection(root)` shares one selection between both panels.
+- **Schedule ownership** (`ai-parrot-server`): with `SCHEDULER_OWNER` and the `scheduler` migration `002_owner`,
+  applications sharing `navigator.service_scheduler` load only their own and unowned rows. **Upgrade every application
+  that reads the table before migrating**: an older server loads no database schedule once the column exists, and
+  `upgrade --all` applies it too. See `wiki/flows/scheduler/multi-worker.md`.
+
+### Changed
+- A `db` schedule whose target is not registered is skipped with a warning. It no longer counts as a failure or
+  auto-disables the schedule.
+
+### Fixed
+- Auth SDK: reports embedded in Navigator wait for the host boot script and reuse its session before offering
+  standalone sign-in.
+- Infographics: `get_infographic()` validates and renders the structured document directly, accepts more block shapes
+  from models, and fills in missing chart labels.
+- Infographic and interactive artifacts are stored under the request's user and session instead of `_anon`, so they
+  can be previewed and downloaded.
+- Scheduler: updating or deleting a schedule no longer risks using another row's primary key.
+- OAuth2 providers can bind after a late `AuthHandler.setup()`, through `BotManager.schedule_oauth2_startup()`.
+- SDD: Vitest validation keeps option values out of the file list and provisions `node_modules`.
+
+---
+
+## [3.1.1] — 2026-12-22 — Standalone auth and AgentTalk browser SDKs, catalog snapshot exclusions
+
+### Added
+- **Standalone AgentTalk SDK** (FEAT-1068, `ai-parrot-server`): one script, `/sdk/agenttalk/v1/agenttalk.js`, gives
+  any HTML page an AgentTalk chat panel (`ParrotAgentTalk.create()`) and a sanitized Markdown renderer
+  (`markdownToHtml()`). See `wiki/server/agenttalk-standalone-sdk.md`.
+- **Standalone HTML authentication SDK** (FEAT-1069, `ai-parrot-server`): `/sdk/auth/v1/parrot-auth.js` adds
+  BasicAuth/MFA and OAuth device sign-in (generic, Azure, ADFS) to pages outside the admin UI. Device sign-in is off
+  until `PARROT_AUTH_DEVICE_CLIENT_ID` is set; behind a TLS-terminating proxy also set `PARROT_AUTH_LOGIN_BASE`.
+  See `wiki/server/standalone-html-auth-sdk.md`.
+- Admin UI `/login`: MFA factor selection, and device sign-in when `PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID` is set
+  (FEAT-1069).
+- `AGENTTALK_CORS_ORIGINS`: optional origin allowlist for the AgentTalk chat views. Unset keeps the current behaviour;
+  `none` refuses all cross-origin access.
+- `DatasetCachePolicy.exclude_entries` keeps chosen catalog entries out of shared snapshots, so each session loads them
+  on first use. The cache owner and its borrowers must declare the same set (FEAT-1072).
+- Ontology Agent: named guards can also check tool results, through `NamedGuard` (FEAT-1051).
+- **`/sdd-done` blocks a push that would publish a credential.** Every `pre_pr` run now starts with a blocking
+  `secret-leaks` hook (`parrot sdd closeout check-secrets`) that compares each commit to be pushed with the values in
+  the primary checkout's `env/`, and prints setting names only. It needs no configuration; a `pre_pr` hook named
+  `secret-leaks` in `.parrot/sdd_hooks.toml` replaces or disables it.
+
+### Changed
+- `ToolLoopGuard`'s efficiency methods are public (`attach_efficiency`, `memo_get`, `close_efficiency_round`, …); the
+  underscore names are gone. A bot warns once when its efficiency policy only shapes the prompt because the client's
+  tool-loop guard is disabled (FEAT-1051).
+- SDD: seats rotate by eligibility group, reviews and feedback keep durable attempt attribution (FEAT-1075), and host
+  closeout runs the tests a worker's sandbox deferred (FEAT-1076).
+
+### Removed
+- **Breaking — Flowtask integration moved to the flowtask package.** `parrot_tools.flowtask.FlowtaskToolkit` (#2455) and
+  `parrot.interfaces.FlowtaskInterface` now live in flowtask as `flowtask.parrot.tools.FlowtaskToolkit` and
+  `flowtask.parrot.interfaces.FlowtaskInterface`, with no shims left behind. The `ai-parrot[flowtask]` and
+  `ai-parrot-tools[flowtask]` extras are gone, and `ai-parrot[all]`, `ai-parrot-tools[all]` and
+  `ai-parrot-tools[studio]` no longer install flowtask. The workspace overrides that existed only for flowtask's
+  pins (`pgvector`, `uvloop`, `zeep`, `ortools`, `blinker`, `asyncssh`) are dropped too, so the workspace now
+  resolves `pgvector` to 0.4.1, the version asyncdb and `ai-parrot-embeddings[pgvector]` already pin.
+  `make install-all` no longer passes `--no-extra liveavatar-voice`, an extra that no longer exists.
+
+### Fixed
+- Google client: retry delays honour the retry policy's jitter and fractional seconds, and never go below the server's
+  `retryDelay` hint; the `invoke()` tool loop gets its client through `_ensure_client` (FEAT-1051).
+- OpenAI-compatible clients no longer send the round-limit instruction twice when a budget runs out on the final
+  request (FEAT-1051).
+- SDD coder: native recovery survives an engine restart, a test runner that cannot start counts as infrastructure
+  instead of a failed delivery (FEAT-1074), and Vitest validation refuses a binary outside the worktree (FEAT-1071).
+- `parrot sdd launch worker` tolerates the sandbox's transient `.git/config.lock`.
+
+---
+
+## [3.1.0] — 2026-12-20 — Semantic data access, Landlock-confined REPL workers, leaner agent-server startup
+
+### Added
+- **Semantic data access** (FEAT-1049, `ai-parrot-semantic`): an agent declares a semantic model in its existing
+  dataset configuration (local alias, catalog reference, optional default query). Using it requires the catalog
+  publication and every physical table in the model graph for the current subject and tenant. Discovery lists only
+  declared, authorized models and visible members, and actual and saved queries pass the same checks. Credential
+  targets and the final SQL are verified at dispatch and audited. Governed results materialize through
+  `DatasetManager`, with permission rechecks that drop stale or cross-subject frames, in the REPL too. See
+  `wiki/tools/semantic-layer.md`.
+- **REPL worker pool lifecycle** (FEAT-1046, FEAT-1060): a private pool closes at its last consumer on every exit
+  path, under a process-wide worker budget. Opt-in per-agent shared pools (`PYTHON_REPL_POOL_SCOPE=agent` or the
+  agent's `repl_pool_scope`) are leased per session and confined with Landlock. Shutdown is supervised with a drain
+  budget, pools of closed event loops are reclaimed, and an opt-in tool (`enable_repl_retirement_tool`) lets an
+  authorized LLM retire its own worker.
+- `OdooFieldServiceToolkit`: field-service activities (OCA `fieldservice_activity`). `get_fso_detail` returns the
+  order's activities and pending required ones; `complete_fso` refuses before approval while a required activity
+  would stay open and accepts `activity_ids` to complete them under the same approval; new
+  `complete_fso_activities` tool. Activity writes are read back and attributed to the representative's Odoo user.
+- `FileEnvelope.photo_uuid` (FEAT-1045, `parrot-formdesigner`): optional client-generated UUID, published in the
+  JSON schema (`format: uuid`) and format-checked at submit for every upload shape.
+- `AgentTalk` gets a read-only journal, and the authorized host identity is propagated at session entry on every
+  request path (FEAT-1058). Dataset refresh status is exposed, turn summaries are typed and the first AgentTalk
+  chunk is timed (FEAT-1057).
+- `export_chart` helper in the REPL, so chart export keeps working under the file-IO gate (FEAT-1061).
+- Settings to cut agent-server startup memory (`docs/config.md`): `PARROT_INJECTION_DETECTION_ENABLED`
+  (process-wide off switch for prompt-injection detection, on by default), `PARROT_INJECTION_ONNX_DIR`
+  (memory-mapped ONNX export of the classifier, ~570 MB of extra disk), `SKILL_EMBEDDING_MODEL`,
+  `PYTHON_REPL_MAX_WORKERS`, `PYTHON_REPL_PREWARM_WORKERS`, `PYTHON_REPL_IDLE_TTL_SECONDS`. Startup RSS of a
+  two-agent app went from 2,247 MB to 1,870 MB (1,423 MB with detection off).
+- `DatabaseQueryToolkit` and `QuerySourceToolkit` log a startup warning when no `data_catalog` is
+  configured (every call is denied since 3.0.0).
+- SDD tooling: `parrot sdd spec-ladder check`, run before the manual Lean Review in `/sdd-spec` (FEAT-909); a
+  cheap-tier utility seat for `sdd-coder` with routing bands derived from measured evidence (FEAT-1047); recovery
+  metrics in `delivery_report` and one reviewed recovery handoff per task (FEAT-1050, FEAT-1055); portable Jira and
+  QA instructions for the SDD agents (FEAT-1054); worktree commit signing and tmux env transport for the dev-loop
+  launcher (FEAT-1059).
+
+### Changed
+- **REPL file-IO gate** (FEAT-1061, FEAT-1066): the categorical deny now covers NumPy, pandas, SciPy and Plotly
+  file APIs (`save`, `load`, `savetxt`, `genfromtxt`, `tofile`, `fromfile`, `to_pickle`, `memmap`,
+  `open_memmap`, `fromregex`, `DataSource`, `ndarray.dump`, pandas writers such as `ExcelWriter`/`HDFStore`),
+  including aliased and wildcard imports. Served REPL report HTML is sandboxed.
+- **Private (turn-scope) REPL workers are confined by Landlock** (FEAT-1065, FEAT-1066) to their own directory under
+  `static/reports/repl_sessions/<session id>`. Read roots are granted by provenance; the application root and its
+  `env/`, `settings/`, `agents/` and `plugins/` trees are never readable. `PARROT_REPL_REPORT_RETENTION_DAYS`
+  (default 30) prunes unused session directories.
+- Idle REPL pools now stop their prewarmed spares once unused for the TTL.
+- Routing runs after `BeforeInvokeEvent`, so a failed route no longer leaves an orphan `InvokeFailedEvent`; direct
+  clarification replies are stored before they return (FEAT-1056).
+- `AgentTalk` preserves HTTP errors (410/503) and records a paused turn's status before finishing (FEAT-1058).
+- `DatasetManager.seed_public_snapshot` is no longer exposed as an LLM tool, even with `expose_admin_tools=True`
+  (FEAT-1063).
+- SDD: a repository without its own `.agent/rules/codebase-conventions.md` no longer receives ai-parrot's
+  conventions (FEAT-1042); installs work in other repositories (project-venv rung, coder gate fails closed,
+  FEAT-1043); the `sdd-worker` coder fallback gate uses a fail-closed Bash allowlist (FEAT-1064).
+
+### Fixed
+- Data catalog: `DataCatalog.from_config()` shares one `PgCatalogStore` per DSN and pools its connections, so
+  scoped `BotManager` instances borrow the startup snapshot cache instead of rebuilding it, and adoption no longer
+  opens a connection per read.
+- GraphIndex: Postgres extension bootstrap takes one database-wide lock and is race-safe across tenants; extension
+  failures are reported instead of hidden by an `asyncpg` `NameError` (FEAT-1062).
+- Skills: shared encoder pins and borrowing, clean store setup, agent identity and routing trust boundary; a rebuild
+  fail-open deadlock is fixed and trigger conflicts are reported at load (FEAT-1053).
+- `AgentTalk` streams no longer drop DataFrame payloads when normalizing labels (FEAT-1058). Catalog loading is
+  bounded and adopted frames are isolated from shared snapshots (FEAT-1057).
+- Experience index: generation publishing resumes, and wiki federation opens generation-published stores read-only.
+- SDD: `migrate-index` honours `sdd/config.json` and the spec frontmatter (FEAT-1041); `finalize_task` accepts a
+  review recorded after the task commit and the merge gate resolves `ruff` like the lint gate (FEAT-1052).
+
+### Upgrade notes
+- **Breaking — `PythonREPLTool` workers require Linux Landlock.** In the default `worker` execution mode the tool
+  (and `PythonPandasTool`, used by `PandasAgent`) refuses to start its pool unless the host provides Landlock:
+  Linux 5.13+ on x86_64 or aarch64, not blocked by a seccomp profile. macOS, Windows and older kernels raise
+  `RuntimeError`. For trusted code only, use `execution_mode="inprocess"` or
+  `PYTHON_REPL_EXECUTION_MODE=inprocess` (no OS sandbox). Below Landlock ABI 8 (Linux < 7.0), a worker whose
+  `setup_code` starts a native thread pool (polars, for example) fails its bootstrap.
+- Generated REPL code can no longer write or read files through the NumPy/pandas/SciPy/Plotly APIs above; export
+  charts with `export_chart`.
+- **Breaking — `ai-parrot-loaders[audio]` no longer installs WhisperX.** `whisperx` moved out of the
+  `audio` extra (and so out of `all`) into its own `whisperx` extra: `whisperx==3.8.7rc1` contradicts
+  the torch>=2.10 security floor and requires `pyannote-audio>=4` (whose `lightning` dependency was
+  removed from PyPI), so `[audio]`/`[all]` could not be resolved by consumers — workspace
+  `override-dependencies` are not shipped in wheels. Audio/video transcription users must install
+  `ai-parrot-loaders[audio,whisperx]` and add these overrides to their own project
+  (uv: `[tool.uv] override-dependencies`):
+  `torch>=2.10,<2.11`, `torchaudio>=2.10,<2.11`, `torchvision>=0.25,<0.26`, `torchcodec>=0.10,<0.11`,
+  `pyannote-audio ; sys_platform == 'never'`. Speaker diarization stays unavailable until upstream
+  republishes `lightning`.
+- `ai-parrot-visualizations[infographic|all]` plus `ai-parrot[db]` needs a consumer override
+  `reportlab>=4.4.3,<5` (svglib vs querysource's `reportlab==4.1.0` pin).
+
+---
+
 ## [3.0.2] — 2026-12-17 — Shared embedding/dataset caches, tool efficiency, turn metrics, SDD coder recovery
 
 ### Added

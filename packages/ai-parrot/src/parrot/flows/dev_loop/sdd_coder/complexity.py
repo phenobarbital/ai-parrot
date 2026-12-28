@@ -20,6 +20,7 @@ from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityTarget,
     MetricEvidence,
 )
+from parrot.flows.dev_loop.sdd_coder.fidelity import validate_path_placeholder
 
 
 class ComplexityContractError(ValueError):
@@ -75,6 +76,10 @@ def _normalize_path(path: str) -> str:
     # Remove trailing slash if present (except for root)
     if normalized != "/" and normalized.endswith("/"):
         normalized = normalized[:-1]
+
+    placeholder_err = validate_path_placeholder(normalized)
+    if placeholder_err is not None:
+        raise ComplexityContractError(f"Invalid path placeholder in {path!r}: {placeholder_err}", "complexity_contract_invalid")
 
     return normalized
 

@@ -125,27 +125,7 @@ commit above, record the start in the shared work ledger — never blocking
 on failure (missing ledger package, unwritable shared root, ...):
 
 ```bash
-python3 - "<TASK-NNN>" "<feature-slug>" <<'PYEOF' || true
-import sys
-from pathlib import Path
-
-task_id, feature_slug = sys.argv[1:3]
-try:
-    from parrot.knowledge.wiki.ledger.events import LedgerEvent
-    from parrot.knowledge.wiki.ledger.log import LedgerLog
-    from parrot.knowledge.wiki.project import find_shared_root
-
-    shared_root = find_shared_root(Path.cwd()) or Path.cwd()
-    ledger_dir = shared_root / ".parrot" / "ledger"
-    ledger_dir.mkdir(parents=True, exist_ok=True)
-    event = LedgerEvent(
-        kind="task.started", subject=f"task:{task_id}",
-        actor="agent:sdd-start", payload={"feature": feature_slug},
-    )
-    LedgerLog(str(ledger_dir / "events.jsonl")).append(event)
-except Exception as exc:  # noqa: BLE001 — ledger emission never blocks /sdd-start
-    print(f"⚠️  task.started ledger emission skipped: {exc}", file=sys.stderr)
-PYEOF
+parrot sdd task started "<TASK-NNN>" "<feature-slug>" || true
 ```
 
 Log-only append (same durability guarantee as `parrot sdd task close`'s
@@ -245,6 +225,7 @@ Follow the **Agent Instructions** section in the task file:
    Use ONLY the imports and signatures from the verified Codebase Contract.
 4. Run linting and fix any issues.
 5. Run the acceptance-criteria tests from the task.
+   A check the sandbox deferred is recorded in the Completion Note (test ID or bounded suite, validation command, missing prerequisite name; pending host verification) and the task is closed with `partial`, not `verified`. Other failures stay failures.
 6. Verify **all** acceptance criteria are met.
 6. **Commit code in the worktree:**
    ```bash

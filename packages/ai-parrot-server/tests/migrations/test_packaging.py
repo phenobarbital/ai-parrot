@@ -112,6 +112,8 @@ def test_server_wheel_contains_sql_files(wheels: tuple[Path, Path]) -> None:
         "parrot/server/migrations/sql/recipes/001_baseline.check.sql",
         "parrot/server/migrations/sql/scheduler/001_baseline.sql",
         "parrot/server/migrations/sql/scheduler/001_baseline.check.sql",
+        "parrot/server/migrations/sql/scheduler/002_owner.sql",
+        "parrot/server/migrations/sql/scheduler/002_owner.check.sql",
     }
 
     with zipfile.ZipFile(server_wheel, "r") as whl:
@@ -157,8 +159,8 @@ def test_all_migration_files_load() -> None:
             assert sql_checksum == m.checksum, f"SQL checksum mismatch for {m.migration_set}/{m.filename}"
             assert check_checksum == m.check_checksum, f"Check checksum mismatch for {m.migration_set}/{m.filename}"
 
-    # 6 bots + 6 server = 12 total
-    assert total_migrations == 12, f"Expected 12 migrations, got {total_migrations}"
+    # 6 bots + 7 server = 13 total
+    assert total_migrations == 13, f"Expected 13 migrations, got {total_migrations}"
 
 
 def test_server_sets_have_correct_packages() -> None:

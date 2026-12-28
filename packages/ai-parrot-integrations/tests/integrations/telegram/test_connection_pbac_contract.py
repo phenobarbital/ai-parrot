@@ -11,6 +11,8 @@ from parrot.auth.oauth2.registry import OAuth2ProviderRegistry
 from parrot.auth.oauth2.service import IntegrationsService
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.auth.principal import Principal
+from parrot.integrations.telegram.auth import TelegramUserSession
+from parrot.integrations.telegram.wrapper import TelegramAgentWrapper, principal_for_session
 
 
 def _ctx(user_id: str = "1042", channel: str = "telegram") -> PermissionContext:
@@ -161,3 +163,30 @@ async def test_service_request_less_pbac_branch(provider: SimpleNamespace) -> No
         user_id="1042",
         channel_user_id="88123",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tenant", [None, "tenant-a"])
+async def test_wrapper_context_matches_its_principal(provider: SimpleNamespace, tenant: Optional[str]) -> None:
+    """The context the wrapper really builds passes the service identity check, so the policy decides."""
+    wrapper = TelegramAgentWrapper.__new__(TelegramAgentWrapper)
+    wrapper.config = SimpleNamespace(tenant=tenant)
+    session = TelegramUserSession(telegram_id=88123)
+    session.set_authenticated(nav_user_id="1042", session_token="session-token")
+    principal = await principal_for_session(session, tenant_id=tenant)
+    assert principal is not None
+    context = wrapper._connection_permission_context(session, principal)
+    authorizer = RecordingAuthorizer()
+    service = IntegrationsService(authorizer=authorizer)
+
+    assert len(await service.list_for_principal("1042", principal=principal, permission_context=context)) == 1
+    await service.status("1042", "o365", principal=principal, permission_context=context)
+    await service.start_connect("1042", "o365", channel="telegram", principal=principal, permission_context=context)
+    await service.disconnect("1042", "o365", channel="telegram", principal=principal, permission_context=context)
+
+    assert context.channel_user_id == "88123"
+    assert {action for _, action, _, _ in authorizer.calls} == {
+        "integration:list",
+        "integration:connect",
+        "integration:disconnect",
+    }

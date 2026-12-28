@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Literal, Sequence
 from pydantic import BaseModel
 
 from parrot.launcher import managed_launcher_on_path, script_path
+from parrot.mcp.portability import project_venv_active
 from parrot.sdd.audit import EXTERNAL_TOOL_RE, missing_tools, scan_paths  # TASK-4070
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -56,6 +57,8 @@ GITIGNORE_BLOCK = (
     "/.env\nenv/**/.env\n"
     "# navconfig runtime log directory (LOG_DIR at the project root only)\n/logs/\n"
     "# parrot runtime output (OUTPUT_DIR at the project root: generated charts, files)\n/outputs/\n"
+    "# SDD staging (promoted into sdd/state/<FEAT-ID>/ or pruned)\n"
+    "sdd/state/.brief/\nsdd/state/.intake/\nsdd/state/.design_research/\nsdd/state/.contributions/\n"
     f"{GITIGNORE_END}"
 )
 _WORKTREE_IGNORE_COMMENT = "# SDD feature worktrees (parrot sdd worktree ensure)"
@@ -349,16 +352,17 @@ def _under(path: Path, base: Path) -> bool:
     return path == base or base in path.parents
 
 
-def guard_hook_command(*, portable: bool | None) -> tuple[str, Literal["bare", "baked"]]:
+def guard_hook_command(*, portable: bool | None, root: Path | None = None) -> tuple[str, Literal["bare", "baked"]]:
     """Return the guard-hook command to render and its form (rev 0.6 C25).
 
-    ``bare`` when ``portable`` is true or when it is unspecified and ``parrot`` on PATH resolves under the managed
-    launcher home; otherwise ``baked``: the absolute path of this interpreter's venv ``parrot`` script.
+    ``bare`` when ``portable`` is true or when it is unspecified and either ``parrot`` on PATH resolves under the
+    managed launcher home or the running interpreter's venv lives inside ``root`` (a repo-only install);
+    otherwise ``baked``: the absolute path of this interpreter's venv ``parrot`` script.
     An explicit false value always selects the baked form.
     """
     if portable is True:
         return GUARD_HOOK_LINE, "bare"
-    if portable is None and managed_launcher_on_path():
+    if portable is None and (managed_launcher_on_path() or project_venv_active(root)):
         return GUARD_HOOK_LINE, "bare"
     baked = shlex.quote(script_path(Path(sys.prefix), "parrot").as_posix())
     return baked + _GUARD_HOOK_SUFFIX, "baked"
@@ -373,17 +377,19 @@ _EXPERIENCE_EVENTS = (("PostToolUse", "post"), ("PostToolUseFailure", "post-fail
 _EXPERIENCE_RECEIPT_NAME = "experience"
 
 
-def dangerous_hook_command(*, portable: bool | None) -> tuple[str, Literal["bare", "baked"]]:
+def dangerous_hook_command(*, portable: bool | None, root: Path | None = None) -> tuple[str, Literal["bare", "baked"]]:
     """Return the dangerous-actions guard command and its form; same bare/baked rule as :func:`guard_hook_command`."""
-    guard, form = guard_hook_command(portable=portable)
+    guard, form = guard_hook_command(portable=portable, root=root)
     if form == "bare":
         return DANGEROUS_HOOK_LINE, "bare"
     return guard.removesuffix(_GUARD_HOOK_SUFFIX) + _DANGEROUS_SUFFIX, "baked"
 
 
 #: HOTFIX-worker-coder-fallback-gate-3 — the coder fallback gate (PreToolUse) and engine mark (PostToolUse) lines.
-CODER_GATE_HOOK_LINE = "parrot sdd hooks coder-gate --hook || true"
-_CODER_GATE_SUFFIX = " sdd hooks coder-gate --hook || true"
+CODER_GATE_HOOK_LINE = (
+    'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
+)
+_CODER_GATE_SUFFIX = ' sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
 CODER_MARK_HOOK_LINE = "parrot sdd hooks coder-mark --hook || true"
 _CODER_MARK_SUFFIX = " sdd hooks coder-mark --hook || true"
 
@@ -433,7 +439,7 @@ def _install_dangerous_guard(root: Path, receipt: dict[str, Any], *, portable: b
                 return [
                     f"note: {SETTINGS_PATH} — a dangerous-actions-blocker hook is already registered; guard skipped"
                 ]
-    command, form = dangerous_hook_command(portable=portable)
+    command, form = dangerous_hook_command(portable=portable, root=root)
     ours = [
         hook
         for entry in pre
@@ -694,9 +700,9 @@ _AGY_SETTINGS = (
 )
 
 
-def agy_hook_command(*, portable: bool | None) -> tuple[str, Literal["bare", "baked"]]:
+def agy_hook_command(*, portable: bool | None, root: Path | None = None) -> tuple[str, Literal["bare", "baked"]]:
     """Return the agy hook command and its form; same bare/baked rule as :func:`guard_hook_command`."""
-    guard, form = guard_hook_command(portable=portable)
+    guard, form = guard_hook_command(portable=portable, root=root)
     if form == "bare":
         return AGY_HOOK_LINE, "bare"
     return guard.removesuffix(_GUARD_HOOK_SUFFIX) + _AGY_SUFFIX, "baked"
@@ -881,7 +887,7 @@ def _install_agy_permission_hook(
     data = _read_json_object(path)
     if data is None:
         return False, [f"warning: {AGY_HOOKS_PATH} — not a JSON object; agy hook skipped (fix the file and re-run)"]
-    command, form = agy_hook_command(portable=portable)
+    command, form = agy_hook_command(portable=portable, root=root)
     entry = _agy_hook_entry(command)
     previous = data.get(AGY_HOOK_NAME)
     owned = "agy-permissions" in receipt.get("settings_hooks", [])
@@ -1721,6 +1727,43 @@ def worktree_test_isolation(root: Path, test_command: str | None) -> str | None:
     )
 
 
+def project_conventions_gaps(root: Path) -> str | None:
+    """Why this repository's SDD agents work without repository conventions, else None.
+
+    Causes: ``.agent/rules/codebase-conventions.md`` is missing; ``sdd/CONVENTIONS.md`` is missing or its
+    text equals the seed shipped at ``_assets_root() / "sdd" / "CONVENTIONS.md"`` (line endings normalized
+    to ``\\n``, trailing whitespace stripped). Read-only and never raises: an OSError returns None.
+
+    Returns:
+        ``"<cause>[ and <cause>]; <fix>"`` (split on ``"; "`` like ``worktree_test_isolation``), or None.
+    """
+    try:
+        causes: list[str] = []
+        if not (root / ".agent" / "rules" / "codebase-conventions.md").is_file():
+            causes.append(
+                ".agent/rules/codebase-conventions.md is missing, so coding agents get a neutral block "
+                "instead of this repository's rules"
+            )
+        conventions = root / "sdd" / "CONVENTIONS.md"
+        if not conventions.is_file():
+            causes.append("sdd/CONVENTIONS.md is missing")
+        else:
+            seed = (_assets_root() / "sdd" / "CONVENTIONS.md").read_text(encoding="utf-8")
+            current = conventions.read_text(encoding="utf-8")
+            if current.replace("\r\n", "\n").rstrip() == seed.replace("\r\n", "\n").rstrip():
+                causes.append("sdd/CONVENTIONS.md is still the unfilled template")
+    except OSError as exc:
+        logger.debug("project conventions check skipped: %s", exc)
+        return None
+    if not causes:
+        return None
+    return (
+        f"{' and '.join(causes)}; write .agent/rules/codebase-conventions.md (frontmatter `trigger: always_on`) "
+        "with this repository's coding rules and fill sdd/CONVENTIONS.md, then re-run the host installers to "
+        "refresh the conventions block in AGENTS.md/GEMINI.md"
+    )
+
+
 def _seed_id_ledger(root: Path) -> str | None:
     """Create ``sdd/tasks/.id_ledger.json`` iff absent (reserve_ids reads it from git and raises when missing)."""
     from parrot.sdd.scripts.id_ledger import LEDGER_PATH, bootstrap_ledger, save_ledger  # TASK-4085
@@ -1872,7 +1915,7 @@ def install_sdd_integration(
         config = _apply_branch_overrides(root, config, base_branch=base_branch, hotfix_base=hotfix_base)
         if not (root / "sdd/config.json").exists():
             seed = config
-    hook, form = guard_hook_command(portable=portable)
+    hook, form = guard_hook_command(portable=portable, root=root)
     plan = plan_install(
         root,
         hosts,
@@ -1920,6 +1963,8 @@ def install_sdd_integration(
     actions.append(_test_command_warning(config) or "")
     isolation = worktree_test_isolation(root, config.test_command)  # TASK-5118
     actions.append(f"note: worktree tests — {isolation}" if isolation else "")
+    gap = project_conventions_gaps(root)
+    actions.append(f"note: project conventions — {gap}" if gap else "")
     if "claude" in hosts:
         actions.append(HOOK_WIRING_NOTE)
         if form == "baked":
@@ -2339,7 +2384,7 @@ def sdd_status(root: Path) -> dict[str, Any]:
     receipt = load_receipt(root)
     entries = load_manifest()
     guard = _guard_hook_report(root)
-    hook = guard["command"] if guard["form"] in {"bare", "baked"} else guard_hook_command(portable=None)[0]
+    hook = guard["command"] if guard["form"] in {"bare", "baked"} else guard_hook_command(portable=None, root=root)[0]
     hosts: dict[str, dict[str, list[str]]] = {}
     for host in SUPPORTED_HOSTS:
         states: dict[str, list[str]] = {"current": [], "outdated": [], "edited": [], "foreign": [], "missing": []}

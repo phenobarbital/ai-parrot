@@ -2,7 +2,7 @@
 
 Verifies that a real LLM call with tool-calling, guardrails, and the
 full ``bot.ask()`` pipeline still works end-to-end after any codebase
-change.  This is NOT for CI — it hits a real LLM (gemini-3.1-flash-lite)
+change.  This is NOT for CI — it hits a real LLM (gemini-3.8-flash)
 and requires valid Google API credentials in the environment.
 
 Run locally with::
@@ -44,7 +44,7 @@ def _make_echo_agent() -> Agent:
     """Create a fresh EchoAgent for testing (no registry side-effects)."""
     agent = Agent(
         name="echo_agent_test",
-        model="gemini-3.1-flash-lite",
+        model="gemini-3.8-flash",
         system_prompt=(
             "You are a concise test agent.  When the user asks about the "
             "current date or time, you MUST call the get_current_datetime "

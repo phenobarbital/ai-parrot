@@ -55,6 +55,8 @@ def _agent() -> PandasAgent:
 class _SwitchingAgent(ModelSwitchingMixin, PandasAgent):
     """A shared agent with a model-switching secondary client."""
 
+    secondary_llm = "openai:secondary-model"
+
 
 def _switching_agent() -> PandasAgent:
     """A shared agent whose primary and secondary clients both hold its own ToolManager."""

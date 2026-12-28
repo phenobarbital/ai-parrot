@@ -1,0 +1,94 @@
+# TASK-6764: Documentation — wiki/tools/data-catalog.md
+
+**Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
+**Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
+**Status**: pending
+**Priority**: medium
+**Estimated effort**: S
+**Depends-on**: TASK-6754, TASK-6755, TASK-6756, TASK-6757, TASK-6758, TASK-6759, TASK-6760, TASK-6761, TASK-6762, TASK-6763
+**Assigned-to**: unassigned
+
+## Context
+
+Update the existing operator guide following sdd/templates/techwiki-page.md.
+
+## Scope
+
+Document the schema and upgrade from TASK-6754, default from TASK-6755, grants from TASK-6756, persistence from TASK-6757, HTTP from TASK-6758/TASK-6759, reads from TASK-6760/TASK-6761/TASK-6762 and tested examples from TASK-6763.
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `wiki/tools/data-catalog.md` | MODIFY | ### Add QuerySource slugs to an agent catalog |
+
+## Codebase Contract (Anti-Hallucination)
+
+### Verified Imports
+
+Use the existing module imports. No new import is required by this blueprint.
+
+### Existing Signatures to Use
+
+- `wiki/tools/data-catalog.md:20` — `## Public API`
+- `sdd/templates/techwiki-page.md:8` — `## Purpose`
+
+### Does NOT Exist
+
+operator procedure for the agent-scoped PATCH is absent on the verified base (3488383616).
+
+## Complexity Contract
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    {
+      "path": "wiki/tools/data-catalog.md",
+      "action": "MODIFY"
+    }
+  ],
+  "contract_symbols": []
+}
+```
+
+## Implementation Blueprint
+
+### Steps (in order)
+
+1. Document the authenticated endpoint, accepted SDK payload, namespace retry after 409, response partitions and opaque errors. Include the default category, INTERNAL floor and target-specific policy setup.
+2. Explain migration ordering, per-worker visibility, fresh reader enforcement, source revocation and isolation. Include the deployment owner’s verification of live Verizon agent configuration before enabling narrowly scoped grants.
+3. Keep existing frontmatter, public API reference links and base-catalog guidance. Base examples on the integration fixtures and distinguish session-only chat PATCH and persistent catalog writes.
+
+### `wiki/tools/data-catalog.md` (MODIFY)
+
+Anchor (1 occurrence): `## Usage Examples`.
+
+```text
+### Add QuerySource slugs to an agent catalog
+Prerequisites and explicit editor grants
+PATCH examples, ordered outcomes and namespace disambiguation
+Reader confinement, revocation and worker visibility
+Deployment verification and additive migration
+```
+
+### FILL IN checklist
+
+- [ ] Complete the file blocks and verify the specified boundary cases.
+- [ ] Run the task validation and record its outcome.
+
+## Acceptance Criteria
+
+- [ ] The operator guide shows a working request and retry, lists required scoped permissions and rollout checks, and passes the spec-scoped techwiki check.
+
+## Validation Commands
+
+- `parrot sdd techwiki check --spec sdd/specs/agenttalk-catalog-query-slugs.spec.md --root .`
+
+## Test Specification
+
+Update the existing operator guide following sdd/templates/techwiki-page.md. Verify the behavior at the entry points and boundaries named above.
+
+## Completion Note
+
+Record the changed files, validation outcome and any deviations when completing this task.

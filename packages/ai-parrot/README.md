@@ -151,10 +151,11 @@ uv pip install ai-parrot-loaders
 uv pip install "ai-parrot-loaders[youtube]"
 uv pip install "ai-parrot-loaders[pdf]"
 uv pip install "ai-parrot-loaders[audio]"
+uv pip install "ai-parrot-loaders[audio,whisperx]"  # + whisperx: see INSTALL.md (needs overrides)
 uv pip install "ai-parrot-loaders[all]"     # All loader dependencies
 ```
 
-Available loader extras: `youtube`, `audio`, `pdf`, `web`, `ebook`, `video`.
+Available loader extras: `youtube`, `audio`, `whisperx`, `pdf`, `web`, `ebook`, `video`.
 
 ### Pipelines
 

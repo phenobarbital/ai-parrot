@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1083",
+  "notes": "Written after the research, from the queries actually made.",
+  "queries": [
+    {
+      "id": "Q001",
+      "type": "read",
+      "intent": "What does the ticket ask for, and what does Network Ninja do?",
+      "priority": 1
+    },
+    {
+      "id": "Q002",
+      "type": "read",
+      "intent": "Is there already a repeating field type?",
+      "priority": 1
+    },
+    {
+      "id": "Q003",
+      "type": "read",
+      "intent": "Does the server validate the rows of an ARRAY?",
+      "priority": 1
+    },
+    {
+      "id": "Q004",
+      "type": "read",
+      "intent": "Do conditions run inside a row?",
+      "priority": 1
+    },
+    {
+      "id": "Q005",
+      "type": "read",
+      "intent": "What can the web designer and the rep screen do today?",
+      "priority": 1
+    },
+    {
+      "id": "Q006",
+      "type": "read",
+      "intent": "Does a GROUP work as an array row in the web app?",
+      "priority": 1
+    },
+    {
+      "id": "Q007",
+      "type": "read",
+      "intent": "How would a loop answer be stored today?",
+      "priority": 1
+    },
+    {
+      "id": "Q008",
+      "type": "read",
+      "intent": "How would a loop answer be exported and shown?",
+      "priority": 1
+    },
+    {
+      "id": "Q009",
+      "type": "read",
+      "intent": "Do photos inside a row work?",
+      "priority": 1
+    },
+    {
+      "id": "Q010",
+      "type": "read",
+      "intent": "What does the Network Ninja importer do with survey blocks?",
+      "priority": 1
+    },
+    {
+      "id": "Q011",
+      "type": "read",
+      "intent": "Which other channels can fill an ARRAY?",
+      "priority": 1
+    }
+  ]
+}

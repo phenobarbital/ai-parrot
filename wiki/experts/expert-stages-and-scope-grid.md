@@ -80,8 +80,6 @@ Only `run_id`, `tenant`, `scope` and `pending_gates` are written to checkpoints;
 
 - **Episodes**: each expert run records an episode (`record_episode`); an expert manifest that declares a source of
   kind `episodes` retrieves its own recent ones through `EpisodeSource`.
-- **Seat hints**: `RosterConfig.expert_tier_seats` maps expert tiers to a complexity class
-  (`judgment`→complex, `balanced`→standard, `templated`→cheap) and `eligible_seats_for_tier` applies it.
 
 ## Gotchas
 

@@ -177,6 +177,15 @@ def test_setup_registers_hooks_once():
     assert manager.studio is None                                                  # nothing is built at setup time
 
 
+def test_setup_registers_catalog_store_cleanup():
+    """AC-9: setup registers _close_catalog_stores once, after _cleanup_all_bots."""
+    app, manager = web.Application(), _manager()
+    manager.setup(app, studio_routes=False)
+    hooks = list(app.on_cleanup)
+    assert hooks.count(manager._close_catalog_stores) == 1
+    assert hooks.index(manager._cleanup_all_bots) < hooks.index(manager._close_catalog_stores)
+
+
 def test_load_database_bots_is_untouched():
     import inspect
 

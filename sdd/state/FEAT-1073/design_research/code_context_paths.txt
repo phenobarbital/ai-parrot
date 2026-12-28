@@ -1,0 +1,13 @@
+.claude/agents/sdd-coder.md
+.claude/agents/sdd-worker.md
+.claude/settings.json
+packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py
+packages/ai-parrot/src/parrot/sdd/config.py
+packages/ai-parrot/src/parrot/sdd/scripts/finalize_task.py
+packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py
+packages/ai-parrot/src/parrot/sdd/scripts/review_checkpoint.py
+packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py
+packages/ai-parrot/src/parrot/sdd/scripts/worktree_push_protection.py
+packages/ai-parrot/src/parrot/sdd/scripts/worktree_signing.py
+packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py
+packages/ai-parrot/src/parrot/security/command_sanitizer.py

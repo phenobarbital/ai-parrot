@@ -62,7 +62,7 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
    - exactly `1`: select every issue of that group and nothing from any other group. Selection only schedules the
      members together; the per-issue claims of step 3 still decide what this session owns.
 3. **Claim** — first mint this session's actor ONCE: `ACTOR=agent:sdd-fix:<8 hex>` from
-   `python3 -c "import secrets; print(secrets.token_hex(4))"`, and reuse that literal string for every claim, close and unclaim
+   `od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`, and reuse that literal string for every claim, close and unclaim
    below (a constant `agent:sdd-fix` cannot tell this session's claims from a parallel session's). Then one
    `wikitoolkit ledger claim <issue-id> --actor <ACTOR>` per issue in the group, immediately before
    executing. The plan is a snapshot; the claim is authoritative: a non-zero exit DROPS that issue and continues. Never close an

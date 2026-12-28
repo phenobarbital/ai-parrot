@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI-Parrot authentication example</title>
+</head>
+<body>
+  <!--
+    Copyable reference for the single AI-Parrot authentication SDK (parrot-auth.js).
+
+    1. Set the API origin below to your deployment (scheme, host and port only; no path).
+       The bundle is served by that server at /sdk/auth/v1/parrot-auth.js and reads its public,
+       credential-free capabilities from /sdk/auth/v1/config.json.
+    2. Set CONFIG.agent to the agent name the server exposes for AgentTalk.
+    3. Open this file directly (file://) or embed it in an iframe. A page opened from file:// has an
+       opaque origin: the server must allow it through CORS, and the page must name apiBase explicitly.
+       An iframe without a trusted parent signs in with the same panel and keeps its own session:
+       <iframe src="standalone_auth.html" title="AI-Parrot assistant"></iframe>
+
+    The SDK keeps tokens out of URLs and out of postMessage to an embedding page, and this page only
+    writes text (textContent), never HTML. Tokens are held in memory by the SDK, not in this page.
+  -->
+  <script
+    id="parrot-auth-sdk"
+    src="http://localhost:5000/sdk/auth/v1/parrot-auth.js"
+    data-api-base="http://localhost:5000"
+    data-auth-base="http://localhost:5000"></script>
+
+  <main>
+    <h1>Ask the agent</h1>
+    <p id="status" role="status" aria-live="polite">Not signed in yet.</p>
+    <button id="signin" type="button">Sign in</button>
+    <label for="question">Question</label>
+    <input id="question" type="text" autocomplete="off">
+    <button id="send" type="button">Ask</button>
+    <button id="signout" type="button">Sign out</button>
+    <pre id="result" aria-live="polite"></pre>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // Deployment values. Replace the agent name; never put credentials or tokens here.
+      var CONFIG = {
+        agent: "your-agent-name"
+      };
+
+      var auth = window.ParrotAuth;
+      var question = document.getElementById("question");
+      var send = document.getElementById("send");
+      var signout = document.getElementById("signout");
+      var result = document.getElementById("result");
+      var status = document.getElementById("status");
+
+      function setStatus(text) {
+        status.textContent = text;
+      }
+
+      // Only the stable, token-free error code of the SDK is shown.
+      function describe(error) {
+        if (error && typeof error.code === "string") return "Request failed: " + error.code + ".";
+        return "Request failed.";
+      }
+
+      async function ask() {
+        var text = question.value.trim();
+        if (!text) {
+          setStatus("Enter a question first.");
+          return;
+        }
+        if (!auth) {
+          setStatus("The authentication SDK did not load. Check the API origin.");
+          return;
+        }
+        send.disabled = true;
+        setStatus("Checking sign-in...");
+        try {
+          var reply = await auth.agent(text, {}, { agent: CONFIG.agent });
+          result.textContent = typeof reply === "string" ? reply : JSON.stringify(reply, null, 2);
+          setStatus("Answer received.");
+        } catch (error) {
+          result.textContent = "";
+          setStatus(describe(error));
+        } finally {
+          send.disabled = false;
+        }
+      }
+
+      // Opens the sign-in panel when needed; resolves once a session exists. No token is read or shown here.
+      async function signIn() {
+        if (!auth) return;
+        setStatus("Opening sign-in...");
+        try {
+          await auth.ready();
+          setStatus("Signed in.");
+        } catch (error) {
+          setStatus(describe(error));
+        }
+      }
+
+      async function signOut() {
+        if (!auth) return;
+        await auth.signOut();
+        result.textContent = "";
+        setStatus("Signed out.");
+      }
+
+      document.getElementById("signin").addEventListener("click", signIn);
+      send.addEventListener("click", ask);
+      signout.addEventListener("click", signOut);
+      question.addEventListener("keydown", function (event) {
+        if (event.key === "Enter") ask();
+      });
+    })();
+  </script>
+</body>
+</html>

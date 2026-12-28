@@ -123,6 +123,17 @@ def readonly_sql_guard(grant, policies, principal):
     return guard
 ```
 
+A factory may also return `NamedGuard(arguments=..., result=...)` to check the tool's result. The company example ships
+`readonly_sql` (SELECT-only, a `LIMIT` at the policy cap, an allowlist of SQL functions that refuses row-packing
+aggregates such as `json_agg` and every function sqlglot does not model; on the result, the row cap, the caller's
+`tenant_id` on every row and no packed cells), `jql_projects` and `workforce_scope` (synthetic provenance, the requested
+employee and the row cap).
+
+`readonly_sql` also confines column references to the finance columns and the query's own aliases, because PostgreSQL
+reads `alias.func` as `func(alias)`; a derived table's computed column is therefore referenced unqualified. It is applied
+to `get_metadata` too, which then returns the schema only (no samples or statistics), so a refused frame cannot be read
+back.
+
 ### Demo and connected modes
 
 | Aspect | `demo` | `connected` |
@@ -257,6 +268,8 @@ With `governed_only=True` the router goes straight to the ontology graph and mak
 - **All authorized tools at once.** A turn receives every tool the caller's policies grant; the model chooses which to call, and each call is checked by its guards.
 - **Content is not policy.** Skills and Jira text cannot expand the tools or scope a policy grants.
 - **The labor chapter is fictional.** Contracts, working time, leave balances and absences do not represent real people, legal advice, payment, contract modification or approval.
+- **Connected finance needs a read-only role.** The table confinement does not parse what a function runs; the function
+  allowlist is defence in depth, so `COMPANY_FINANCE_DSN` must still connect as a read-only role.
 
 ## Related
 

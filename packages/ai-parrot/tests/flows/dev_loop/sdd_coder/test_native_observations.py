@@ -75,6 +75,290 @@ async def test_observation_does_not_settle_attempt(tmp_path: Path, git_sandbox_f
     assert not telemetry_file.exists()
 
 
+class TestDispatchedFinishedEvidence:
+    """TASK-6641: Drive dispatched/finished evidence and conflicting replay against an issued reservation."""
+
+    async def test_dispatched_and_finished_create_one_row(
+        self, tmp_path: Path, git_sandbox_feature, noop_probe
+    ) -> None:
+        """Dispatched and finished evidence creates exactly one row per event, no early release."""
+        worktree, _branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            telemetry_dir=str(tmp_path / "telemetry"),
+        )
+        execution_id = "550e0000-0000-0000-0000-000000000090"
+        await engine.begin_execution("demo", str(worktree), execution_id)
+        prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+        # Record dispatched evidence
+        dispatched_obs = _observation(
+            prep.attempt_uid,
+            kind="dispatched",
+            event_id="evt-dispatched-1",
+            started_at=datetime(2026, 9, 21, 12, 0, 0, tzinfo=timezone.utc).isoformat(),
+            ended_at=datetime(2026, 9, 21, 12, 0, 1, tzinfo=timezone.utc).isoformat(),
+            terminal=None,
+        )
+        ref1 = await engine.record_native_observation("demo", str(worktree), execution_id, dispatched_obs)
+        assert ref1.artifact_id == "evt-dispatched-1"
+
+        # Record finished evidence
+        finished_obs = _observation(
+            prep.attempt_uid,
+            kind="finished",
+            event_id="evt-finished-1",
+            started_at=datetime(2026, 9, 21, 12, 0, 0, tzinfo=timezone.utc).isoformat(),
+            ended_at=datetime(2026, 9, 21, 12, 3, 0, tzinfo=timezone.utc).isoformat(),
+            terminal="completed",
+        )
+        ref2 = await engine.record_native_observation("demo", str(worktree), execution_id, finished_obs)
+        assert ref2.artifact_id == "evt-finished-1"
+
+        # Verify exactly one row per event in the events file
+        events_path = tmp_path / "telemetry" / "executions" / execution_id / "events.jsonl"
+        assert events_path.exists()
+        lines = [line for line in events_path.read_text("utf-8").splitlines() if line.strip()]
+        assert len(lines) == 2
+
+        # Verify no early release - reservation still alive
+        pool = engine._executions[execution_id]
+        assert prep.attempt_uid in pool._admitted  # noqa: SLF001
+
+    async def test_conflicting_replay_against_issued_reservation(
+        self, tmp_path: Path, git_sandbox_feature, noop_probe
+    ) -> None:
+        """Conflicting replay against an issued reservation is rejected."""
+        worktree, _branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            telemetry_dir=str(tmp_path / "telemetry"),
+        )
+        execution_id = "550e0000-0000-0000-0000-000000000091"
+        await engine.begin_execution("demo", str(worktree), execution_id)
+        prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+        # First valid observation
+        ref1 = await engine.record_native_observation(
+            "demo", str(worktree), execution_id, _observation(prep.attempt_uid)
+        )
+        assert ref1.artifact_id == "evt-1"
+
+        # Conflicting replay: same event_id but different terminal
+        conflicting_obs = _observation(
+            prep.attempt_uid,
+            event_id="evt-1",
+            terminal="failed",
+        )
+        with pytest.raises(CoderFailure) as excinfo:
+            await engine.record_native_observation("demo", str(worktree), execution_id, conflicting_obs)
+        assert excinfo.value.code == "observation_conflict"
+
+        # Original event preserved
+        events_path = tmp_path / "telemetry" / "executions" / execution_id / "events.jsonl"
+        lines = [line for line in events_path.read_text("utf-8").splitlines() if line.strip()]
+        assert len(lines) == 1
+        recorded = json.loads(lines[0])
+        assert recorded["payload"]["terminal"] == "completed"
+
+    async def test_one_row_per_event_no_early_release(self, tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
+        """Multiple observations create one row each, no early release of reservation."""
+        worktree, _branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            telemetry_dir=str(tmp_path / "telemetry"),
+        )
+        execution_id = "550e0000-0000-0000-0000-000000000092"
+        await engine.begin_execution("demo", str(worktree), execution_id)
+        prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+        # Record multiple observations
+        for i in range(3):
+            obs = _observation(prep.attempt_uid, event_id=f"evt-{i + 1}")
+            await engine.record_native_observation("demo", str(worktree), execution_id, obs)
+
+        # Verify one row per event
+        events_path = tmp_path / "telemetry" / "executions" / execution_id / "events.jsonl"
+        lines = [line for line in events_path.read_text("utf-8").splitlines() if line.strip()]
+        assert len(lines) == 3
+
+        # Reservation still alive after multiple observations
+        pool = engine._executions[execution_id]
+        assert prep.attempt_uid in pool._admitted  # noqa: SLF001
+
+    async def test_foreign_uid_rejected(self, tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
+        """Foreign execution and unknown attempt UIDs are rejected."""
+        worktree, _branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            telemetry_dir=str(tmp_path / "telemetry"),
+        )
+        execution_id = "550e0000-0000-0000-0000-000000000093"
+        await engine.begin_execution("demo", str(worktree), execution_id)
+        prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+        # Foreign execution
+        with pytest.raises(CoderFailure) as excinfo:
+            await engine.record_native_observation(
+                "demo",
+                str(worktree),
+                "550e0000-0000-0000-0000-000000000099",
+                _observation(prep.attempt_uid),
+            )
+        assert excinfo.value.code == "execution_not_found"
+
+        # Unknown attempt
+        with pytest.raises(CoderFailure) as excinfo:
+            await engine.record_native_observation("demo", str(worktree), execution_id, _observation(uuid.uuid4().hex))
+        assert excinfo.value.code == "attempt_not_found"
+
+    async def test_reservation_not_released_on_observation(
+        self, tmp_path: Path, git_sandbox_feature, noop_probe
+    ) -> None:
+        """Observation does not release the reservation early."""
+        worktree, _branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            telemetry_dir=str(tmp_path / "telemetry"),
+        )
+        execution_id = "550e0000-0000-0000-0000-000000000094"
+        await engine.begin_execution("demo", str(worktree), execution_id)
+        prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+        # Record observation
+        await engine.record_native_observation("demo", str(worktree), execution_id, _observation(prep.attempt_uid))
+
+        # Reservation still alive
+        pool = engine._executions[execution_id]
+        assert prep.attempt_uid in pool._admitted  # noqa: SLF001
+        assert pool._admitted[prep.attempt_uid][0] == "TASK-0001"  # noqa: SLF001
+
+
+async def test_dispatched_finished_evidence_one_row(tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
+    """Dispatched and finished evidence creates exactly one durable row, no early release."""
+    worktree, _branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+    engine = SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        telemetry_dir=str(tmp_path / "telemetry"),
+    )
+    execution_id = "550e0000-0000-0000-0000-000000000080"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    # Record dispatched evidence (kind=dispatched, terminal can be None for dispatched)
+    dispatched_obs = _observation(
+        prep.attempt_uid,
+        kind="dispatched",
+        event_id="evt-dispatched-1",
+        started_at=datetime(2026, 9, 21, 12, 0, 0, tzinfo=timezone.utc).isoformat(),
+        ended_at=datetime(2026, 9, 21, 12, 0, 1, tzinfo=timezone.utc).isoformat(),
+        terminal=None,  # dispatched has no terminal outcome yet
+    )
+    ref1 = await engine.record_native_observation("demo", str(worktree), execution_id, dispatched_obs)
+    assert ref1.artifact_id == "evt-dispatched-1"
+
+    # Record finished evidence (kind=finished, terminal is completed)
+    finished_obs = _observation(
+        prep.attempt_uid,
+        kind="finished",
+        event_id="evt-finished-1",
+        started_at=datetime(2026, 9, 21, 12, 0, 0, tzinfo=timezone.utc).isoformat(),
+        ended_at=datetime(2026, 9, 21, 12, 3, 0, tzinfo=timezone.utc).isoformat(),
+        terminal="completed",
+    )
+    ref2 = await engine.record_native_observation("demo", str(worktree), execution_id, finished_obs)
+    assert ref2.artifact_id == "evt-finished-1"
+
+    # Verify exactly one row per event_id in the events file
+    events_path = tmp_path / "telemetry" / "executions" / execution_id / "events.jsonl"
+    assert events_path.exists()
+    lines = [line for line in events_path.read_text("utf-8").splitlines() if line.strip()]
+    assert len(lines) == 2
+
+    # Verify no early release - reservation still alive
+    pool = engine._executions[execution_id]
+    assert prep.attempt_uid in pool._admitted  # noqa: SLF001
+
+
+async def test_conflicting_replay_rejected(tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
+    """Conflicting replay against an issued reservation is rejected."""
+    worktree, _branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+    engine = SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        telemetry_dir=str(tmp_path / "telemetry"),
+    )
+    execution_id = "550e0000-0000-0000-0000-000000000081"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    # First valid observation
+    ref1 = await engine.record_native_observation("demo", str(worktree), execution_id, _observation(prep.attempt_uid))
+    assert ref1.artifact_id == "evt-1"
+
+    # Conflicting replay: same event_id but different terminal
+    conflicting_obs = _observation(
+        prep.attempt_uid,
+        event_id="evt-1",  # Same event_id
+        terminal="failed",  # Different terminal
+    )
+    with pytest.raises(CoderFailure) as excinfo:
+        await engine.record_native_observation("demo", str(worktree), execution_id, conflicting_obs)
+    assert excinfo.value.code == "observation_conflict"
+
+    # Original event preserved
+    events_path = tmp_path / "telemetry" / "executions" / execution_id / "events.jsonl"
+    lines = [line for line in events_path.read_text("utf-8").splitlines() if line.strip()]
+    assert len(lines) == 1
+    recorded = json.loads(lines[0])
+    assert recorded["payload"]["terminal"] == "completed"  # Original preserved
+
+
+async def test_no_early_release_on_observation(tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
+    """Observation does not release the reservation early."""
+    worktree, _branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+    engine = SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        telemetry_dir=str(tmp_path / "telemetry"),
+    )
+    execution_id = "550e0000-0000-0000-0000-000000000082"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    # Record multiple observations
+    for i in range(3):
+        obs = _observation(prep.attempt_uid, event_id=f"evt-{i+1}")
+        await engine.record_native_observation("demo", str(worktree), execution_id, obs)
+
+    # Reservation still alive after multiple observations
+    pool = engine._executions[execution_id]
+    assert prep.attempt_uid in pool._admitted  # noqa: SLF001
+    assert pool._admitted[prep.attempt_uid][0] == "TASK-0001"  # noqa: SLF001
+
+
 async def test_foreign_or_conflicting_identity(tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
     """Foreign execution, unknown attempt and contradictory event_id fail before mutation."""
     worktree, _branch, base_path, _index_path = git_sandbox_feature
@@ -232,3 +516,32 @@ async def test_concurrent_duplicate_prepare_native_shares_one_worktree(
     assert Path(first.worktree_path).is_dir()
     pool = engine._executions[execution_id]  # noqa: SLF001
     assert list(pool._admitted) == [first.attempt_uid]  # noqa: SLF001
+
+
+async def test_native_attempt_row_written_once(tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
+    """A failed finish writes one attempt row; a later merge reuses it and advances event_seq."""
+    worktree, _branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+    engine = SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        telemetry_dir=str(tmp_path / "telemetry"),
+    )
+    execution_id = "550e0000-0000-0000-0000-000000000083"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    await engine.record_native_observation(
+        "demo", str(worktree), execution_id, _observation(prep.attempt_uid, terminal="failed")
+    )
+    await engine.merge("demo", str(worktree), "TASK-0001", execution_id)
+
+    telemetry_file = tmp_path / "telemetry" / "FEAT-549.jsonl"
+    rows = [json.loads(line) for line in telemetry_file.read_text("utf-8").splitlines() if line.strip()]
+    attempts = [row for row in rows if row["kind"] == "attempt"]
+    outcomes = [row for row in rows if row["kind"] == "outcome"]
+    assert [row["attempt_uid"] for row in attempts] == [prep.attempt_uid]
+    assert attempts[0]["provider_input_tokens"] is None
+    assert {row["attempt_uid"] for row in outcomes} == {prep.attempt_uid}
+    assert [row["event_seq"] for row in outcomes] == [1, 2]

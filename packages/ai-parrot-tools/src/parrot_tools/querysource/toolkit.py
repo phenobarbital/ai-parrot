@@ -152,6 +152,14 @@ class QuerysourceToolkit(AbstractToolkit):
             TRUSTED_INTERNAL if data_catalog is TRUSTED_INTERNAL else DataCatalog.from_config(data_catalog)
         )
         self.allow_uncataloged = allow_uncataloged
+        if self.data_catalog is None and not self.allow_uncataloged:
+            self.logger.warning(
+                "%s has no data_catalog configured: every slug call will be denied "
+                "(CatalogAccessDenied). Pass data_catalog=<DataCatalog|CatalogGrant>, "
+                "data_catalog=TRUSTED_INTERNAL for trusted in-process code, or "
+                "allow_uncataloged=True (with programs) while migrating.",
+                type(self).__name__,
+            )
         self._dsn = dsn
         self.guard = TenantGuard(self.programs)
         self._catalog: SlugCatalog | None = None

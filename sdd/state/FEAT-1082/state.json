@@ -1,0 +1,69 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1082",
+  "feature_slug": "agenttalk-catalog-query-slugs",
+  "started_at": "2026-12-22T23:35:08.107387+00:00",
+  "source": {
+    "kind": "inline",
+    "raw_path": "sdd/state/FEAT-1082/source.md",
+    "fetched_at": "2026-12-22T23:35:08.107387+00:00",
+    "summary_oneline": "Incorporar query-slugs de QuerySource al catálogo de un agente mediante un PATCH autorizado."
+  },
+  "mode": "enrichment",
+  "phase": "committed",
+  "phases": {
+    "plan": {
+      "queries_total": 6,
+      "approved_by_user": true,
+      "plan_path": "sdd/state/FEAT-1082/research_plan.json",
+      "status": "completed"
+    },
+    "research": {
+      "status": "completed",
+      "queries_executed": 6,
+      "queries_skipped": 0,
+      "depth_reached": 1,
+      "truncated": false,
+      "parallel": {
+        "enabled": false,
+        "fallback_reason": "codex-sequential"
+      }
+    },
+    "synthesis": {
+      "status": "completed",
+      "synthesis_path": "sdd/state/FEAT-1082/synthesis.json",
+      "overall_confidence": "medium",
+      "claims_total": 5,
+      "claims_high_conf": 4,
+      "claims_medium_conf": 1,
+      "unknowns_count": 1,
+      "lint_passed": true
+    },
+    "qa": {
+      "status": "completed",
+      "questions_total": 1,
+      "questions_answered": 1
+    },
+    "output": {
+      "proposal_path": "sdd/proposals/agenttalk-catalog-query-slugs.proposal.md",
+      "next_command_recommended": "sdd-spec",
+      "status": "completed",
+      "commit_sha": "c1bfedea4942e246a1fa5c917a1d99a65dde9b7e"
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 17,
+    "grep_calls": 15,
+    "git_calls": 3,
+    "wall_seconds": 1.7999999999999998
+  },
+  "updated_at": "2026-12-22T23:44:13.503213+00:00"
+}

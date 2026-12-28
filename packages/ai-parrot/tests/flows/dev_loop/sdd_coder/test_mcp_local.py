@@ -13,6 +13,7 @@ EXPECTED = {
         "plan",
         "run_chunk",
         "prepare_native",
+        "retry_native",
         "merge",
         "wait",
         "status",

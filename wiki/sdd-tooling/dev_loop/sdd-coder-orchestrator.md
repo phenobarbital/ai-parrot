@@ -62,12 +62,199 @@ Coders never touch `sdd/`.
      from `env/.env` — they are NOT read from `os.environ` directly.** If
      you export them as plain shell env vars but never put them in
      `env/.env`, the seat is dropped as unavailable.
-   - `codex` (GPT-5.3-codex-spark): the `codex` CLI's own login; the probe
+   - `codex` (GPT-5.6 models): the `codex` CLI's own login; the probe
      only checks the binary is on `PATH`.
    - `haiku` (native seat): no credentials — a Claude Code sub-agent
      (`.claude/agents/sdd-coder.md`), never an MCP dispatch.
 4. `parrot mcp-local --list` should show `sdd-coder` among the servable
    toolkits.
+
+## Utility seat and candidate recording (FEAT-1048)
+
+The worker records each non-code action it performs locally, and it may hand one closed operation to a
+cheap MCP seat. The worker keeps every decision. Merge, retries, validation verdicts and closeout stay with
+the worker and the engine. Only the `parrot-sdd-coder` MCP server exposes these tools. Native seats, including
+native Haiku, never receive a utility operation.
+
+### Rollout
+
+- **Candidate recording** (`coder_record_candidate`) is candidate-only. It appends metadata to the shared ledger
+  and makes no provider or model call.
+- **Validation-log condensation** (`coder_condense_validation`) is the only operation that may call a model. No
+  other operation ships until recorded evidence from two or three real features justifies a separate spec.
+- The worker instructions (`.claude/agents/sdd-worker.md` and its packaged and copied variants) name the same two
+  tools and the same rules.
+
+### The two public tools
+
+| Tool | Signature | Effect |
+|---|---|---|
+| `coder_record_candidate` | `(feature, worktree, execution_id, action_id, action, origin)` where `origin` is `"self"` or `"fallback"` | Appends one validated candidate. No model call. |
+| `coder_condense_validation` | `(feature, worktree, execution_id, action_id, bg_handle)` | At most one bounded model call. Returns checked text, or a fallback reason. |
+
+Both return the standard `CoderResult` envelope. Scoped skips return `status=ok` with `outcome=fallback`.
+Ownership and schema failures use the error envelope.
+
+**Identity and scope**
+
+- `execution_id` must be the execution that owns the feature and worktree. Foreign or unknown executions fail with
+  `execution_not_found` or `execution_scope_mismatch`.
+- `action_id` is one worker-generated UUID per action. The engine canonicalizes it to lowercase hyphenated form.
+- The stored feature is the one the execution is bound to, not the caller's spelling.
+- `action` is a short slug that names the action. It must match `^[a-z][a-z0-9_]{0,47}$`. Descriptions are refused,
+  and the field never dispatches work.
+- Extra fields are rejected. A caller cannot supply a prompt, model, tools, paths or log text.
+- `bg_handle` must be the handle returned by a finished `coder_run_validation` owned by the same execution. An
+  unknown handle fails with `background_not_found`, and a foreign one with `background_scope_mismatch`.
+
+**Candidate replay**
+
+- An identical retry returns the first receipt and writes no new event.
+- Reusing an `action_id` with different content fails with `observation_conflict`.
+- A ledger read or append failure fails with `evidence_persistence_failed`. It is never reported as an empty report.
+- A recording failure warns the operator and never blocks feature completion. That is worker policy.
+
+### Input and output limits
+
+- **Log size.** The decoded log must hold 8,000 to 64,000 Unicode characters, inclusive. The count is taken before
+  redaction. Smaller logs return `log_too_small`, larger ones `log_too_large`. Nothing is truncated, and the read
+  never loads more than the accepted size plus one chunk.
+- **Log identity.** The engine reads only the registered log file of the finished handle, confined to the evidence
+  root. A missing, unfinished or unregistered log, or a SHA-256 mismatch against the registration, returns
+  `log_unavailable`. Invalid UTF-8 returns `unsafe_input`.
+- **Model call.** One attempt, with a 30-second deadline. The call uses `max_tokens=1500`, `temperature=0`,
+  `history=None` and `use_tools=False`. Provider retries and model fallback are disabled.
+- **Output.** Non-empty plain text of at most 4,000 characters, with exactly one each of `Result:`, `Failures:` and
+  `Evidence:`, in that order.
+
+### Exact MCP identity and admission
+
+The engine picks the first seat in roster order that passes every check:
+
+- `kind` is `mcp`, with an exact `backend` and `model`.
+- The `(backend, model)` pair matches a configured `cheap_models` identity. See
+  [Seat configuration](#seat-configuration) and the cheap-tier notes in [Complexity Routing](#complexity-routing-feat-561).
+- The existing roster probe reports the seat available, with no fallback and the same model. The utility call does not
+  run a new probe.
+- The seat is dispatchable and not busy. Admission is non-blocking, and the seat is released in cleanup without
+  creating a coder delivery.
+
+Native seats, substituted identities, suspended seats and busy seats are skipped. When no seat qualifies, the call
+returns `unavailable`. The worker then does the work locally.
+
+### Budget gate and cost comparison
+
+Before any paid request, the engine requires a measured baseline at
+`<main checkout>/.parrot/utility-baselines/<FEAT-ID>.json`. Workers cannot write that path. The host operator
+produces it from the main checkout:
+
+```bash
+python scripts/sdd/token_audit.py baseline FEAT-1048 --comparable \
+  --baseline <session-id>,<from>,<to> \
+  --overhead <session-id>,<from>,<to> \
+  --fallback <session-id>,<from>,<to>
+```
+
+- Each window is `<session-id>,<from>,<to>` with ISO timestamps that carry an offset. The script reads only the
+  worker's main transcript, never subagent transcripts. Without `--comparable` it refuses, and it writes nothing if
+  any model has no price.
+- `baseline` is the worker's local work that delegation avoids. `overhead` is the worker's cost of delegating one
+  action. `fallback` is the full local work after a failed call.
+- Stored costs are not trusted. The engine reprices every row when it reads the file.
+
+The gate works as follows:
+
+- The **allowance** is the priced `baseline`.
+- Each paid attempt **reserves its worst case**: the request at one token per UTF-8 byte plus 1,024 margin tokens of
+  input, 1,500 output tokens at the seat's price, plus the priced `overhead` and `fallback`.
+- Reservations accumulate per feature across every accepted attempt. Actual usage does not release them. When the
+  next reservation would exceed the allowance, the call returns `budget_unverified` and sends nothing.
+- Only the `nova`, `google-compat` and `zai` backends can serve a utility call; the `nvidia` client retries on its
+  own, so it is skipped. A missing baseline, a non-comparable
+  baseline, an unpriced backend, a missing token count or an unpriced rate also returns `budget_unverified`.
+
+To compare cost for a feature:
+
+1. Read the worker's Sonnet input, output and cache tokens with `python scripts/sdd/token_audit.py feature FEAT-<n> --main-only`,
+   which leaves coder subagents out.
+   Use `python scripts/sdd/token_audit.py features` for the spend across features.
+2. Read `utility_calls` from the feedback report, described below. Each row shows the known token sums and the
+   count of calls whose tokens are missing.
+3. Add the worker spend to the utility-call spend to get combined spend. Compare that total with the baseline.
+
+If any `*_missing` count is above zero, the combined figure is incomplete, and a savings claim is invalid. Report
+delegation overhead separately from the worker's own tokens.
+
+### Fallback procedure
+
+The worker keeps one attempt, with no retry. Each action has one `action_id`. Condensation is never retried, because
+a paid retry after a failed call cannot be assumed cost-neutral.
+
+- **`outcome=ok`.** Use `text` only as a reading aid. The original log, outcome and exit code remain the evidence.
+- **`outcome=fallback`, or a tool error.** The worker reads the log itself, once. It then calls
+  `coder_record_candidate(feature, worktree, execution_id, action_id, "condense_validation_log", origin="fallback")`
+  with the same `action_id`. The candidate and the call are separate records that share an action key.
+- **No MCP server.** The worker does the work locally and discloses the missing measurements.
+
+| Reason | Meaning |
+|---|---|
+| `log_unavailable` | The validation is unfinished, has no registered log, or fails the hash check. |
+| `log_too_small` / `log_too_large` | The log is under 8,000 or over 64,000 characters. |
+| `unsafe_input` | Blank text, control characters, key material, URL credentials or a critical injection match. Refused before provider access. |
+| `unavailable` | No free, healthy, exact cheap MCP seat was admitted. |
+| `budget_unverified` | No comparable baseline, an unpriced backend, or an exhausted allowance. |
+| `timeout` | The 30-second deadline passed. |
+| `provider_error` | The provider raised an error, or the call was cancelled. |
+| `invalid_output` | Output failed the shape, reference, safety or exit-status checks. |
+| `already_started` | The action already has a receipt. Nothing is sent. |
+
+Every skip except `already_started` persists a terminal `utility_call` receipt, including preflight skips. A
+`started` receipt with no terminal receipt means the outcome is unknown. It never authorizes another paid call. If
+persistence fails, the tool surfaces `evidence_persistence_failed`, and the worker does the work locally.
+
+### Privacy and redaction
+
+The worker never reads the log for the model and never resends it. The engine reads the registered log itself.
+
+- **Before the call**, the engine applies `redact_text` from `parrot.security.redaction`, which also masks bare provider tokens. It then refuses blank text,
+  control characters, private-key blocks, URL credentials, bare provider tokens and critical prompt-injection
+  matches. The refusal reason is `unsafe_input`. The log is framed as inert data between `VALIDATION_LOG` markers.
+- **After the call**, the output is refused as `invalid_output` when it contains key material, URL credentials or
+  bare tokens, when a high or critical injection match appears, or when a referenced test ID or count does not occur
+  in the log. The output is also refused when it has no evidence reference, or when its summary contradicts the
+  authoritative exit status. A successful exit with a failure claim is refused, and so is a failed exit with a
+  success-only claim.
+- **Recorded data** holds only the identifiers, the action slug, the bounded reason and the token counts. Candidate
+  fields, receipts, traces and exceptions never carry log text.
+
+Generated text is never parsed as evidence or as control flow. The original validation result stays authoritative
+for every verdict.
+
+### Reading the feedback report
+
+`coder_feedback_report(feature, worktree)` is repository-wide. It is read-only and never starts or resumes an
+execution. The report keeps the existing review rows and the limitation text. It adds two lists:
+
+- **`utility_candidates`**: `action`, `self_count`, `fallback_count` and `distinct_feature_count`. Sorted by total
+  record count, descending, then by action name.
+- **`utility_calls`**: `operation`, `model`, `outcome`, `reason`, `count`, `input_tokens_known`,
+  `input_tokens_missing`, `output_tokens_known` and `output_tokens_missing`. Sorted by count, descending, then by
+  operation, model (missing values last), outcome and reason. Started receipts never count.
+
+Both lists come from a fresh replay of the shared ledger on each call. Nothing is cached. After you update the
+package, restart the local MCP server so the tools are exposed.
+
+### Before expansion
+
+Keep the rollout at condensation only until these steps are complete:
+
+1. Observe one real local fallback: a `fallback` candidate that shares its `action_id` with a terminal fallback
+   `utility_call`.
+2. Measure two or three real features, each with its own comparable baseline file.
+3. Review the frequencies in `utility_candidates` and the spend in `token_audit.py features`.
+
+The counts are descriptive. Small samples do not establish savings, so any operation beyond condensation needs its
+own specification.
 
 ## The roster
 
@@ -141,13 +328,11 @@ id, backend, or provider key appears in Python or in either the
 | `ergo` | mcp | `nova` | `us.amazon.ergo-1.0` | — | plain |
 | `minimax` | mcp | `nova` | `minimax.minimax-m2.5` | — | plain |
 | `gemini` | mcp | `google-compat` | `gemini-3.6-flash` | — | plain |
-| `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | — | plain |
 | `gpt-5.6-terra` | mcp | `codex` | `gpt-5.6-terra` | — | plain |
 | `haiku` | native | — | `haiku` | — | plain |
 | `sonnet` | native | — | `sonnet` | — | plain |
 | `gpt-5.6-sol` | mcp | `codex` | `gpt-5.6-sol` | — | strong |
 | `kimi-k3` | mcp | `nova` | `us.moonshotai.kimi-k3` | — | strong |
-| `agy` | mcp | `google_coding` | `gemini-4-neon-high` | — | strong |
 | `opus` | native | — | `opus` | — | strong |
 
 `ergo` (Amazon Ergo 1.0) is a plain seat, never in `complexity.strong_models`. It qualified in the
@@ -163,6 +348,93 @@ is rejected by an optional smoke check, its `fallback_model` is tried next
 and the switch is reported (`fallback_used=True`). Dropped seats are never
 silently skipped — `coder_plan`'s response lists every seat with its
 availability and reason, and `sdd-worker` prints it.
+
+### Measured bands and ceiling overrides
+
+FEAT-1047 adds cheap-tier seats to the roster. A cheap seat is one whose
+exact `(backend, model)` pair matches a configured `cheap_models` entry in
+the `complexity` block of the YAML. The default ceiling is `cheap_max_points: 0`,
+meaning cheap seats are only admitted for fully measured standard-zero tasks.
+An explicit `max_points` on a cheap identity overrides the global ceiling,
+including an explicit zero — the per-entry value wins even when the global
+ceiling rises.
+
+**Band calculation** (see `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py`, `eligible_seats`):
+
+| Assessment | Band | Allowed initial seats | Preference |
+|---|---|---|---|
+| No cheap policy | `null` | Existing behavior | None |
+| Complex or unknown | `null` | Strong only | None |
+| Standard, all scored metrics ok or not_applicable, zero | `trivial` | Plain and cheap | Cheap |
+| Standard, positive, every component below two and at least one configured ceiling admits | `cheap_eligible` | Plain plus individually qualifying cheap | None |
+| Other measured standard | `plain_only` | Plain only | None |
+
+A known hard limit can still yield `complex`. Missing or unknown scored
+evidence cannot yield `trivial`. Reject inconsistent cached standard evidence
+and reassess. Keep expert-tier selection separate from task scoring.
+
+**Example cheap configuration** (from `packages/ai-parrot/src/parrot/mcp/_toolkit_templates/sdd-coder.yaml:50`):
+
+```yaml
+complexity:
+  cheap_max_points: 0
+  cheap_models:
+    - {canonical_model: qwen, backend: nova, model: qwen.qwen3-coder-next}
+    - {canonical_model: minimax, backend: nova, model: minimax.minimax-m2.5}
+    - {canonical_model: haiku, backend: native, model: haiku}
+  strong_models:
+    - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
+    - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
+    - {canonical_model: opus-4, backend: native, model: opus}
+```
+
+Without a cheap policy (`cheap_models` empty) no band is derived and routing behaves as before. A policy
+with a cheap identity that has no available seat, or a roster with only cheap non-strong seats, is reported in
+`roster_warnings`.
+
+**Analyzer invocation**:
+
+```bash
+python scripts/analyze_sdd_coder_usage.py --root artifacts/logs/sdd-coder-usage
+```
+
+### Retry examples and exhaustion
+
+A cheap-enabled standard task climbs `cheap → plain → strong`, at most three launches. It advances on a dispatch
+error, empty delivery or timeout, and skips a missing plain rung. Seats are tried MCP first, then native.
+
+| Situation | What happens |
+|---|---|
+| Cheap attempt leaves nothing behind (error, timeout, empty) | Next rung: plain, then strong |
+| Validation red on the first attempt | One repair on the same seat, counted within the three launches |
+| Rejected attempt left work behind (validation red, undeclared files) | Held for review; no other seat replaces it |
+| Planned seat busy | A free eligible seat of the same kind; else one of the other kind (`seat_reassigned`) |
+| Plain capacity busy or missing after a cheap failure | Skip to strong |
+| Seat missing or suspended | Never selected |
+| Three launches spent | `failed`, `retry budget exhausted` |
+
+Complex and unknown tasks only ever use strong seats.
+
+**Who decides.** The engine picks the rung and enforces the cap. The worker launches native coders, records
+`coder_record_native_observation` on dispatch and finish, and after a verified native failure calls
+`coder_retry_native` once:
+
+- `retry_native`: dispatch the returned preparation.
+- `retry_dispatched`: `coder_wait` on `job_id`.
+- `failed`: terminal.
+- Error `same_seat_repair_pending`: call `coder_prepare_native` again.
+- Error `seat_reassigned`: dispatch the listed tasks with the other call.
+
+### Reading first-attempt success and sample gaps
+
+`success_by_score` (`scripts/analyze_sdd_coder_usage.py`) counts first dispatches only, failures included.
+
+- **Trivial KPI**: cheap first attempts with outcome `merged`, over all settled trivial first attempts.
+- **Reported separately**: incomplete (no outcome), unscored and legacy rows.
+- **Proposed ceiling**: for each cheap identity, the highest contiguous score from zero with at least 12 settled
+  first attempts per score, no two-point component, and success no lower than at zero points.
+
+The report never writes configuration. An operator raises `cheap_max_points` (or a per-model `max_points`) by hand.
 
 ## The loop
 
@@ -600,6 +872,12 @@ the `sdd-coder` body. The native seat reads the same file from `.claude/rules/`.
 retry on another seat) and again at the merge boundary (`fidelity_violation`, also for
 native tasks and re-merges).
 
+When `.agent/rules/codebase-conventions.md` is missing, agents receive a neutral block
+pointing to `sdd/CONVENTIONS.md` and the repository's own `CLAUDE.md`/`AGENTS.md`, never
+ai-parrot's rules; a WARNING is logged. `parrot sdd install` prints a `note: project
+conventions` and `parrot self doctor --sdd` shows the informational `sdd: project
+conventions` check, including for an unfilled `sdd/CONVENTIONS.md`.
+
 ## Telemetry
 
 Every attempt also records `cost_usd` (`total_cost_usd` in the journal), `cost_source` and `cost_coverage`, and
@@ -1016,6 +1294,7 @@ unconfigured tool is not a skip.
 ## Related
 
 - Spec: `sdd/specs/sdd-worker-subagents.spec.md`
+- Spec: `sdd/specs/sdd-coder-utility-seat.spec.md` — FEAT-1048 utility seat: candidate recording and validation-log condensation
 - Spec: `sdd/specs/sdd-lint-diff-scope.spec.md` — the diff-scoped lint policy above.
 - Brainstorm: `sdd/proposals/sdd-worker-subagents.brainstorm.md`
 - The FEAT-323 dev-loop pool (`DevAgentPool`/`TaskScheduler`/

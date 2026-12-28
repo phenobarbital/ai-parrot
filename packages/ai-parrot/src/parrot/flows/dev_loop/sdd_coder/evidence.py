@@ -40,7 +40,7 @@ import re
 from pathlib import Path
 from typing import Dict, Iterator, List
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from parrot.flows.dev_loop.sdd_coder.optimization_models import EvidenceRef, WorkflowEvent
 
@@ -56,6 +56,11 @@ MAX_READ_LIMIT: int = 16384
 
 _EXECUTION_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+#: The one shape of an attempt UID, shared by the evidence store, the recovery store and the tool schemas.
+ATTEMPT_UID_PATTERN: str = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+_ATTEMPT_UID_RE = re.compile(ATTEMPT_UID_PATTERN)
+#: Shortest UID accepted as a durable attribution key (engine-issued UIDs are 32 hex characters).
+_MIN_IDENTITY_UID_LEN = 8
 
 
 class EvidenceConflictError(ValueError):
@@ -70,6 +75,20 @@ class EvidenceCorruptionError(RuntimeError):
     invalid UTF-8 anywhere but the last line, or a `<sha>.json` artifact
     whose filename hash does not match its own content.
     """
+
+
+class _AttemptIdentityRecord(BaseModel):
+    """Immutable engine-issued attribution for one coder attempt."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempt_uid: str = Field(..., min_length=8, max_length=64)
+    feature_id: str = Field(..., min_length=1, max_length=64)
+    worktree: str = Field(..., min_length=1)
+    task_id: str = Field(..., min_length=1, max_length=64)
+    backend: str = Field(..., min_length=1, max_length=32)
+    model: str = Field(..., min_length=1, max_length=200)
+    execution_id: str = Field("", max_length=64)
 
 
 def _canonical_json(model: BaseModel) -> str:
@@ -187,6 +206,40 @@ class ExecutionEvidenceStore:
         artifact_path = self._confined_artifact_path(execution_dir, artifact_id)
         return await asyncio.to_thread(self._read_artifact_sync, artifact_path, offset, limit)
 
+    async def record_attempt_identity(
+        self,
+        *,
+        attempt_uid: str,
+        feature_id: str,
+        worktree: str,
+        task_id: str,
+        backend: str,
+        model: str,
+        execution_id: str,
+    ) -> None:
+        """Persist immutable engine-issued attempt attribution."""
+        identity_path = await asyncio.to_thread(self._confined_attempt_identity_path, attempt_uid)
+        canonical_worktree = await asyncio.to_thread(os.path.realpath, worktree)
+        if not os.path.isabs(worktree) or canonical_worktree != worktree:
+            raise ValueError(f"worktree must be an absolute canonical path, got {worktree!r}")
+        record = _AttemptIdentityRecord(
+            attempt_uid=attempt_uid,
+            feature_id=feature_id,
+            worktree=canonical_worktree,
+            task_id=task_id,
+            backend=backend,
+            model=model,
+            execution_id=execution_id,
+        )
+        lock = await self._lock_for(f"attempt:{attempt_uid}")
+        async with lock:
+            await asyncio.to_thread(self._record_attempt_identity_sync, identity_path, record)
+
+    async def read_attempt_identity(self, attempt_uid: str) -> dict[str, str] | None:
+        """Load a validated durable attribution record by UID."""
+        identity_path = await asyncio.to_thread(self._confined_attempt_identity_path, attempt_uid)
+        return await asyncio.to_thread(self._read_attempt_identity_sync, identity_path, attempt_uid)
+
     # -- confined path resolution -----------------------------------------
 
     def _confined_execution_dir(self, execution_id: str) -> Path:
@@ -214,6 +267,26 @@ class ExecutionEvidenceStore:
         resolved_candidate = candidate.resolve()
         if resolved_candidate.parent != resolved_dir:
             raise ValueError(f"artifact_id resolves outside its execution scope: {artifact_id!r}")
+        return candidate
+
+    def _confined_attempt_identity_path(self, attempt_uid: str) -> Path:
+        """Resolve one attempt identity path without allowing path traversal or symlinks."""
+        uid = attempt_uid or ""
+        if len(uid) < _MIN_IDENTITY_UID_LEN or not _ATTEMPT_UID_RE.fullmatch(uid):
+            raise ValueError(f"attempt_uid is unsafe for durable storage: {attempt_uid!r}")
+        identities_dir = self.root / "attempt-identities"
+        if identities_dir.exists() and identities_dir.is_symlink():
+            raise ValueError(f"attempt identity directory must not be a symlink: {identities_dir}")
+        candidate = identities_dir / f"{attempt_uid}.json"
+        if candidate.exists() and candidate.is_symlink():
+            raise ValueError(f"attempt identity path must not be a symlink: {candidate}")
+        resolved_root = self.root.resolve()
+        resolved_dir = identities_dir.resolve()
+        resolved_candidate = candidate.resolve()
+        if resolved_dir != resolved_root and resolved_root not in resolved_dir.parents:
+            raise ValueError(f"attempt identity directory resolves outside the evidence root: {identities_dir}")
+        if resolved_candidate.parent != resolved_dir:
+            raise ValueError(f"attempt_uid resolves outside its durable scope: {attempt_uid!r}")
         return candidate
 
     # -- per-execution locking ---------------------------------------------
@@ -339,6 +412,40 @@ class ExecutionEvidenceStore:
             size_bytes=size_bytes,
             media_type="application/json",
         )
+
+    def _record_attempt_identity_sync(self, identity_path: Path, record: _AttemptIdentityRecord) -> None:
+        identities_dir = identity_path.parent
+        encoded = _canonical_json(record).encode("utf-8")
+        with _interprocess_lock(identities_dir / ".attempt-identities.lock"):
+            identities_dir.mkdir(parents=True, exist_ok=True)
+            if identity_path.exists():
+                if identity_path.is_symlink():
+                    raise EvidenceCorruptionError(
+                        f"attempt identity path is a symlink, refusing to trust it: {identity_path}"
+                    )
+                existing = identity_path.read_bytes()
+                if existing != encoded:
+                    raise EvidenceConflictError(
+                        f"attempt_uid {record.attempt_uid!r} already has different durable attribution"
+                    )
+                return
+            _atomic_publish_new_file(identity_path, encoded)
+            _fsync_dir(identities_dir)
+
+    def _read_attempt_identity_sync(self, identity_path: Path, attempt_uid: str) -> dict[str, str] | None:
+        if not identity_path.exists():
+            return None
+        if identity_path.is_symlink():
+            raise EvidenceCorruptionError(f"attempt identity path is a symlink: {identity_path}")
+        try:
+            record = _AttemptIdentityRecord.model_validate_json(identity_path.read_bytes())
+        except (OSError, ValidationError, ValueError) as exc:
+            raise EvidenceCorruptionError(f"invalid attempt identity record {identity_path}: {exc}") from exc
+        if record.attempt_uid != attempt_uid:
+            raise EvidenceCorruptionError(
+                f"attempt identity record key mismatch: expected {attempt_uid!r}, found {record.attempt_uid!r}"
+            )
+        return record.model_dump()
 
     def _read_artifact_sync(self, artifact_path: Path, offset: int, limit: int) -> dict[str, object]:
         if not artifact_path.exists():

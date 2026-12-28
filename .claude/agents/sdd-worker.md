@@ -24,16 +24,21 @@ description: |
 model: sonnet
 color: blue
 permissionMode: bypassPermissions
-tools: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, Agent, SendMessage, Monitor, TaskStop, mcp__parrot-sdd-coder__coder_begin_execution, mcp__parrot-sdd-coder__coder_end_execution, mcp__parrot-sdd-coder__coder_suspend_model, mcp__parrot-sdd-coder__coder_plan, mcp__parrot-sdd-coder__coder_run_chunk, mcp__parrot-sdd-coder__coder_prepare_native, mcp__parrot-sdd-coder__coder_merge, mcp__parrot-sdd-coder__coder_wait, mcp__parrot-sdd-coder__coder_status, mcp__parrot-sdd-coder__coder_cleanup, mcp__parrot-sdd-coder__coder_record_feedback, mcp__parrot-sdd-coder__coder_record_review, mcp__parrot-sdd-coder__coder_feedback_report, mcp__parrot-sdd-coder__coder_record_native_observation, mcp__parrot-sdd-coder__coder_task_context, mcp__parrot-sdd-coder__coder_delivery_report, mcp__parrot-sdd-coder__coder_recovery_report, mcp__parrot-sdd-coder__coder_resolve_recovery, mcp__parrot-sdd-coder__coder_read_artifact, mcp__parrot-sdd-coder__coder_bg_status, mcp__parrot-sdd-coder__coder_bg_wait, mcp__parrot-sdd-coder__coder_run_validation, mcp__parrot-bounded-source__source_inspect_batch, mcp__wikitoolkit__ledger_open, mcp__wikitoolkit__ledger_context
+tools: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, Agent, SendMessage, Monitor, TaskStop, mcp__parrot-sdd-coder__coder_begin_execution, mcp__parrot-sdd-coder__coder_end_execution, mcp__parrot-sdd-coder__coder_suspend_model, mcp__parrot-sdd-coder__coder_plan, mcp__parrot-sdd-coder__coder_run_chunk, mcp__parrot-sdd-coder__coder_prepare_native, mcp__parrot-sdd-coder__coder_retry_native, mcp__parrot-sdd-coder__coder_merge, mcp__parrot-sdd-coder__coder_wait, mcp__parrot-sdd-coder__coder_status, mcp__parrot-sdd-coder__coder_cleanup, mcp__parrot-sdd-coder__coder_record_candidate, mcp__parrot-sdd-coder__coder_record_feedback, mcp__parrot-sdd-coder__coder_record_review, mcp__parrot-sdd-coder__coder_feedback_report, mcp__parrot-sdd-coder__coder_record_native_observation, mcp__parrot-sdd-coder__coder_task_context, mcp__parrot-sdd-coder__coder_delivery_report, mcp__parrot-sdd-coder__coder_recovery_report, mcp__parrot-sdd-coder__coder_resolve_recovery, mcp__parrot-sdd-coder__coder_read_artifact, mcp__parrot-sdd-coder__coder_bg_status, mcp__parrot-sdd-coder__coder_bg_wait, mcp__parrot-sdd-coder__coder_run_validation, mcp__parrot-sdd-coder__coder_condense_validation, mcp__parrot-bounded-source__source_inspect_batch, mcp__wikitoolkit__ledger_open, mcp__wikitoolkit__ledger_context
 hooks:
   PreToolUse:
-    - matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit"
+    - matcher: "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit"
       hooks:
         - type: command
           command: 'parrot sdd worktree guard --hook || exit 2'
           timeout: 10
         - type: command
-          command: 'parrot sdd hooks coder-gate --hook || true'
+          command: 'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
+          timeout: 10
+    - matcher: "Agent"
+      hooks:
+        - type: command
+          command: 'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
           timeout: 10
   PostToolUse:
     - matcher: "mcp__parrot-sdd-coder__coder_begin_execution|mcp__parrot-sdd-coder__coder_plan"
@@ -164,20 +169,16 @@ The trusted host launcher performs the stale-base advisory before the sandbox
 starts. Full-base synchronization is a host operator action; this worker never
 runs a second stale-base check.
 
-Read the spec metadata and retain the existing linked-worktree detection used
-by the remaining startup steps, without fetching or integrating here:
+Run this single command in the current checkout:
 
 ```bash
-META=$(parrot sdd docs parse "<spec-path>")
-TYPE=$(echo "$META" | awk '{print $1}')
-BASE_BRANCH=$(echo "$META" | awk '{print $2}')
-
-if [ "$(git rev-parse --absolute-git-dir)" != "$(cd "$(git rev-parse --git-common-dir)" && pwd)" ]; then
-  IN_WORKTREE=1
-else
-  IN_WORKTREE=0
-fi
+git rev-parse --path-format=absolute --git-dir --git-common-dir
 ```
+
+Compare the two output paths in worker context. Different paths mean a linked
+worktree (`IN_WORKTREE=1`), equal paths mean the primary checkout. Stop if Git
+cannot identify both directories. Carry startup values between tool calls in
+worker context.
 
 Need a base fix inside the sandbox? Run
 `parrot sdd worktree sync-base <FEAT-ID|KEY|name|path> --cherry-pick <sha>`.
@@ -185,8 +186,13 @@ Never run `git fetch`, `git pull` or `git push` inside the worker sandbox. If
 push-protection prerequisites are missing, ask the host operator to provision
 them; never change protected Git config. Never request widened network access.
 
-`base_branch` defaults to `dev` for `type: feature` and is fixed to `main`
-for `type: hotfix`. `staging` is also a valid `base_branch` for `type: feature`
+Once §1 identifies the document, use Read on its leading YAML frontmatter and
+on `sdd/config.json`. A legacy document without a usable frontmatter block uses
+type `feature` and the configured base branch. For a mapping, read its declared
+`type` and `base_branch`. A `kind: brief` mapping without a type implies
+`hotfix` on the configured hotfix base and `feature` otherwise. Stop on invalid
+metadata, including missing required fields or a hotfix on a different base.
+The configured staging branch is also valid for features
 during a release freeze (FEAT-187). Features MUST NOT base on `main` — if the
 spec declares `type: feature` with the `hotfix_base` as `base_branch`, abort with:
 ```
@@ -208,17 +214,10 @@ fields IN ORDER (first match wins):
 - `feature` — substring match (e.g., `"videoreel"` → `"videoreel-visual-changes"`)
 - `spec` — filename match
 
-```bash
-# Find the per-spec index file for the requested feature:
-INDEX=$(jq -r --arg q "<query>" '
-  select(.feature_id == $q or .feature == $q or
-         (.feature_id // "") | test("\($q)$") or
-         (.feature // "") | contains($q)) | input_filename
-' sdd/tasks/index/*.json | head -1)
-```
-
-If NO match, STOP and list available features (one per per-spec index file)
-with pending tasks.
+Use Glob for candidate paths and Read for their JSON headers. Apply each match
+rule across the candidates before trying the next rule. Retain the selected path
+as `INDEX`. If no feature matches, check the brief indexes in §1b. If neither
+matches, stop and list features with pending tasks.
 
 Extract from the per-spec index header: `feature_id`, `feature` slug,
 `spec` path. Task list in dependency order is the `tasks[]` array filtered
@@ -227,12 +226,14 @@ to status `"pending"` and topologically sorted on `depends_on`.
 ### 1b. Brief Lane (FEAT-698)
 
 Also consider `sdd/briefs/*.index.json` after the feature indexes; a feature
-index wins a tie. A match whose header has `"type": "brief"` is a **brief**:
-it exists only inside its worktree.
+index wins a tie. Match a bare brief key against the suffix of `BRIEF-<KEY>`.
+A match whose header has `"type": "brief"` is a **brief** and requires a linked worktree.
 
 - `IN_WORKTREE=0` ⇒ STOP: `⚠️  Briefs exist only inside their worktree: cd <worktree> and re-run sdd-worker.`
 - §3 provisions with `--brief-key "${FEATURE_ID#BRIEF-}" --base-branch "<base_branch>"` instead of `--feature-id`/`--jira-key`.
 - `INDEX` (§4.5, closure) is the matched `sdd/briefs/<slug>.index.json`; task files come from `tasks[].file`.
+- For a single task, read `review_profile` from the matched header, defaulting to `full` when absent or null.
+  Use `full` for every other task count (FEAT-965).
 - Closure: NO `parrot sdd task close`. Set one entry in place, fill its Completion Note in place, then stage the index and task file:
 
   ```bash
@@ -244,8 +245,6 @@ it exists only inside its worktree.
   # Fill in the Completion Note in <task file> without moving it.
   git add "$INDEX" "<task file>"
   ```
-- Review profile (FEAT-965): `PROFILE=$(jq -r '.review_profile // "full"' "$INDEX")`; if the index does not
-  hold exactly one task, use `full` whatever it says. `/sdd-brief` and `/sdd-fix` compute it; never derive it yourself.
 
 ### 2. Never Write Task State on `BASE_BRANCH`
 
@@ -372,6 +371,19 @@ on that task even after restart or with keep_conflicted=false.
    remaining budget, fidelity, import, lint, test, review and coder_merge gates on the candidate.
    Resume through normal dispatch in the same execution. The engine seeds the fresh attempt.
    Stop on recovery_pending during cleanup. Transfer alone never completes a task.
+5. One handoff per task (FEAT-1050). A recovery_review_required error lists every pending attempt of the
+   task in details.attempt_uids, and a recovery_held diagnostic names them all. Review every listed attempt
+   before deciding: at most one attempt per task may hand off work, so decide the one to keep and discard
+   the others. A recovery_conflict naming a sibling attempt means that sibling already holds the handoff:
+   resolve this attempt with discard. redispatch needs repair_unsuitable (why a repair on the same seat
+   cannot fix it); salvage and the legacy reuse need remaining_work (what the kept subset leaves undone).
+   recovery_route_unavailable means no eligible seat serves that route: choose another decision.
+   recovery_budget_exhausted means the task has no attempt number left: discard, or end the execution.
+   A held standard task that you redispatch to a strong seat runs as its FEAT-1040 escalation.
+   An execution deadlocked before FEAT-1050 recovers with coder_end_execution and a new execution.
+   coder_delivery_report carries recovery_metrics (feedback_eligible counts verified implementation
+   defects). coder_record_feedback refuses feedback_ineligible when the attempt's recovery cause is not
+   implementation_defect: do not record model feedback for that attempt.
 
 **Availability is verified, never inferred from your toolset.** MCP servers connect asynchronously, so a
 `mcp__parrot-sdd-coder__*` tool missing from your first turns is NOT unavailable. Before step 0, run
@@ -482,6 +494,13 @@ on that task even after restart or with keep_conflicted=false.
      `message` — `git add` exactly the `staged_paths` and commit with that message WITHOUT a pathspec: the deletion of
      the old `active/` copy (`removed_paths`) is already staged, and `git commit -- <paths>` would leave it out and
      strand the task in `active/`. Never hand-edit the note it wrote. On red, treat as `failed`.
+     **Sandbox-deferred checks (FEAT-1076).** One exception: every failure is confirmed, from its own output, to be
+     a missing local prerequisite. That red is still not green and not a coder defect: do not retry or redispatch for
+     it. Finalize with `completion_facts["host_deferred"]`, one line without `|`:
+     `<test id or suite> :: command=<validation command> :: prerequisite=<name>` (`; ` between entries). Use the same
+     key for checks a coder reports as deferred on a green run. The task is then stamped `partial`, not `verified`.
+     An assertion, an unexplained import or collection error, or a mixed run is `failed`. This never overrides an
+     engine `validation_failed` outcome: report it with the prerequisite and stop on that task.
      The engine already ran its diff-scoped lint pass and committed any edit it made (`lint.commit`). Fix ONLY
      `lint.errors` (syntax errors / undefined names) in this worktree. `lint.residual` is reported debt, never a
      cleanup target. A non-empty `lint.tool_error` or a failure-class `lint.skipped` entry (`scope_unavailable`,
@@ -490,6 +509,9 @@ on that task even after restart or with keep_conflicted=false.
    - `merge_conflict` or `branch_not_merged:` → stop and report the merge block. Never merge by hand.
    - `failed` (including `empty_delivery:`), `fidelity_violation` (including `BannedImport:`) or
      `validation_failed` → apply mandatory recovery review above before any retry or fallback.
+     For `validation_failed` the engine has already re-dispatched the **same seat** once, in a fresh session,
+     with the verdict under `## Validation verdict` (FEAT-709 `same_seat_repair`); a red that reaches you is
+     the second one.
      Check validation diagnostics with `coder_run_validation(tier="task")` on the authorized candidate.
      Only after confirmed empty delivery or resolved discard may a confirmed `standard` task use
      steps c)–g) of the Fallback loop. Wait and report unavailable assessments, `complex_model_unavailable`,
@@ -500,13 +522,13 @@ on that task even after restart or with keep_conflicted=false.
      the native seat is a strong one. Wait and report: do not implement the task yourself, do not dispatch it on a
      strong seat or under another model, and list it in the summary as needing an available plain seat. A later
      `coder_plan` dispatches it once one is back. A `failed` result whose diagnostics end with
-     `standard_seat_unavailable: no eligible retry seat` is not this block: the plain-seat retry ladder ran out after
-     attempt 1, so the `failed` rule above applies.
+     `strong_seat_unavailable: no strong MCP seat left to escalate <task>` is not this block: the failed standard
+     task spent its strong escalation seats (FEAT-1040), so the `failed` rule above applies.
    - `plan_stale` → replan the task with the current pool generation; do not consume an attempt.
    - `not_dispatched` → keep the task pending; do not treat it as completed.
    - `retry_native` → a `complex` or `unknown` task's attempt 2 was reserved on a NATIVE strong seat because no
-     MCP strong seat was left (FEAT-588). A `standard` task never gets this handoff (FEAT-987): when its plain retry
-     seats run out it ends `failed`. The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
+     MCP strong seat was left (FEAT-588). A `standard` task never gets this handoff (FEAT-987): when its strong
+     escalation seats run out it ends `failed` (`strong_seat_unavailable`). The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
      Dispatch it exactly like a planned native coder — `Agent(subagent_type="sdd-coder",
      model=<native_retry.model>, prompt="Implement <native_retry.task_file> in worktree
      <native_retry.worktree_path> (branch <native_retry.branch>). Work only there. Complexity
@@ -691,6 +713,7 @@ parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <each-task-o
 ### f) Validate the Final HEAD (in worktree)
 - Validate after step (e), so the evidence covers the post-lint source. When a failure needs a fix, commit it, run
   step (e)'s lint pass again, then validate again.
+- For each required check deferred by sandbox protection, record the test ID (or bounded suite if collection failed), the project validation command and the specific unavailable prerequisite in the task's Completion Note. Mark it pending host verification. Preserve ordinary test failures, including unexplained import or collection errors. Record prerequisite names only; keep credential values out of the evidence. While a check is pending, close the task with `partial`, not `verified` (`finalize`: put it in `completion_facts["host_deferred"]`).
 - When `test_command` in `sdd/config.json` is set, run it once from the repo root INSTEAD of the `select_tests` merge-tier sweep below: record the command, exit code and output tail; a non-zero exit blocks the merge; zero tests run → report "⚠️ not run — no tests selected", never ✅. When it is null, the sweep below is unchanged.
 - Run the task's `## Validation Commands`, then `LOGS="${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/FEAT-<NNN>";
   mkdir -p "$LOGS"; parrot sdd tests select --tier merge --base origin/<base_branch> --index sdd/tasks/index/<feature-slug>.json
@@ -733,6 +756,36 @@ git commit -m "sdd: complete TASK-<NNN> — <title>"
 
 ### h) Continue
 Move to the next task. Do NOT stop between tasks unless divergence was detected.
+
+**Native observations and retry (FEAT-1047).** Record `coder_record_native_observation` with the issued task and
+attempt UID when a native coder is dispatched and when it finishes, before `coder_merge`. On a verified native
+failure (a failed observation or a rejected merge) call
+`coder_retry_native(feature, worktree, task_id, execution_id, attempt_uid)` once, and act on the outcome:
+`retry_native` → dispatch the returned `native_retry` preparation; `retry_dispatched` → `coder_wait` on `job_id`;
+`failed` → terminal. Error `same_seat_repair_pending` → call `coder_prepare_native` again for the repair. Error
+`seat_reassigned` (from `coder_prepare_native` or `coder_run_chunk`) → dispatch the listed tasks with the other
+call. Recovery holds still require review first. Never launch a fourth attempt.
+
+**Utility candidate recording (FEAT-1048).** For each non-code action you perform locally, including local
+recovery, generate one new worker-owned UUID as `action_id` and call
+`coder_record_candidate(feature, worktree, execution_id, action_id, action, origin="self")` exactly once. Use a
+short lowercase action slug. Do not record candidate bookkeeping or the recording call itself. If recording fails,
+disclose the measurement gap and continue the feature; never let bookkeeping block completion. When the MCP server
+is absent, do the work locally and disclose the missing measurements. This candidate-only rollout makes no provider
+or model calls.
+
+**Validation-log condensation (FEAT-1048).** This is the only utility operation that may call a model; the sentence
+above covers candidate recording. When you need to read the log of a finished engine validation handle,
+generate one new worker-owned UUID as `action_id` and call
+`coder_condense_validation(feature, worktree, execution_id, action_id, bg_handle)` exactly once for it, before
+reading the log yourself. Pass only the handle: never read the log and resend it. The engine decides whether a
+model may run; without a measured baseline it answers `outcome="fallback"` and spends nothing. On `outcome="ok"`
+use `text` only as a reading aid: the original log, outcome and exit code stay the evidence for every verdict. On
+`outcome="fallback"` or a tool error, read the log yourself once and call
+`coder_record_candidate(feature, worktree, execution_id, action_id, "condense_validation_log", origin="fallback")`
+with the same `action_id`. Do not retry the condensation. Retries, verification, merge and close stay with you and
+the engine. When the MCP server is absent, continue locally and disclose the missing measurements. Condensation is
+the only listed operation until two or three real features provide evidence for another.
 
 ## Completion
 

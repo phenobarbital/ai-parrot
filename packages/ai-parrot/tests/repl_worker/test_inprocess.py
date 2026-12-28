@@ -177,6 +177,64 @@ async def test_killed_handle_is_replaced(inprocess_tool):
     assert fresh is not handle and fresh.is_alive
 
 
+async def test_aclose_inprocess_is_idempotent_and_never_acquires(inprocess_tool):
+    """FEAT-1046 M1: in-process close drops the handle once; no pool appears."""
+    assert inprocess_tool._inprocess_handle is None
+
+    # Closing an unused tool must not create the InProcessHandle (no acquisition).
+    await inprocess_tool.aclose()
+    await inprocess_tool.aclose()
+    assert inprocess_tool._repl_closed is True
+    assert inprocess_tool._inprocess_handle is None
+    assert inprocess_tool._worker_pool is None
+
+    # A closed tool cannot reacquire, in either mode's entry point.
+    with pytest.raises(RuntimeError, match="closed"):
+        await inprocess_tool._get_worker_handle()
+
+    # A clone borrows the executor and never owns it: closing the clone
+    # leaves the root's executor usable.
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    source = PythonPandasTool(
+        dataframes={"sales": pd.DataFrame({"a": [1]})},
+        report_dir=inprocess_tool.output_dir,
+        execution_mode="inprocess",
+    )
+    try:
+        clone = source.create_session_clone()
+        assert clone._owns_repl_executor is False
+        assert clone._repl_turn_owned is False
+        await clone._execute("x = 1")
+        assert clone._inprocess_handle is not None
+        executor = clone._repl_executor
+        await clone.aclose()
+        assert clone._inprocess_handle is None
+        assert clone._repl_executor is executor
+        assert executor._shutdown is False
+        assert source._repl_executor._shutdown is False
+        await clone.aclose()
+    finally:
+        await source.aclose()
+
+
+async def test_aclose_after_inprocess_use_drops_handle(inprocess_tool):
+    """A close after use drops the handle and the root closes its executor."""
+    out = await inprocess_tool._execute("x = 40 + 2\nprint(x)")
+    assert out == "42\n"
+    handle = inprocess_tool._inprocess_handle
+    assert handle is not None
+    executor = inprocess_tool._repl_executor
+
+    await inprocess_tool.aclose()
+
+    assert inprocess_tool._inprocess_handle is None
+    assert handle.is_alive is True, "aclose drops the reference; InProcessHandle has no OS resource"
+    assert executor._shutdown is True
+    with pytest.raises(RuntimeError, match="closed"):
+        await inprocess_tool._get_worker_handle()
+
+
 async def test_pandas_clone_inherits_mode_and_seeds_dataframes(report_dir):
     df = pd.DataFrame({"a": [1, 2, 3]})
     source = PythonPandasTool(dataframes={"sales": df}, report_dir=report_dir, execution_mode="inprocess")
@@ -204,3 +262,14 @@ async def test_pandas_clone_helpers_are_rebound_to_the_clone(report_dir):
     assert clone.locals["k"] == 123
     assert "k" not in source.locals
     assert "k" not in source.locals["execution_results"]
+
+
+async def test_inprocess_ignores_lease_provider(inprocess_tool):
+    """FEAT-1046 M3: in-process selection never enters a session lease."""
+    entered = []
+    inprocess_tool._repl_lease_provider = lambda: entered.append(True)
+    handle = await inprocess_tool._get_worker_handle()
+    assert isinstance(handle, InProcessHandle)
+    await inprocess_tool._execute("x = 1")
+    await inprocess_tool.aclose()
+    assert entered == []

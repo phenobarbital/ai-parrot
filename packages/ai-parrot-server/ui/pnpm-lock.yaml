@@ -66,6 +66,9 @@ importers:
       '@types/geojson':
         specifier: ^7946.0.16
         version: 7946.0.16
+      acorn:
+        specifier: 8.18.0
+        version: 8.18.0
       axios:
         specifier: ^1.16.1
         version: 1.20.0

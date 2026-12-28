@@ -92,13 +92,14 @@ class TestHumanDecisionNodeExecution:
         assert "What should we do?" in interaction.question
 
     @pytest.mark.asyncio
-    async def test_ask_timeout_returns_none(self, mock_manager):
+    async def test_ask_timeout_returns_interaction_result(self, mock_manager):
+        timeout_result = InteractionResult(
+            interaction_id="test",
+            status=InteractionStatus.TIMEOUT,
+            timed_out=True,
+        )
         mock_manager.request_human_input = AsyncMock(
-            return_value=InteractionResult(
-                interaction_id="test",
-                status=InteractionStatus.TIMEOUT,
-                timed_out=True,
-            )
+            return_value=timeout_result
         )
         config = HumanInteraction(
             question="Approve?",
@@ -111,7 +112,9 @@ class TestHumanDecisionNodeExecution:
             interaction_config=config,
         )
         result = await node.ask()
-        assert result is None
+        assert result is timeout_result
+        assert result.status == InteractionStatus.TIMEOUT
+        assert result.timed_out is True
 
     @pytest.mark.asyncio
     async def test_ask_without_manager_raises(self):

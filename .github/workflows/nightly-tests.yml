@@ -86,7 +86,7 @@ jobs:
             parrot-formdesigner) EXTRAS+=(--extra test) ;;
             ai-parrot-embeddings) EXTRAS+=(--extra reranker-local) ;;
             ai-parrot-loaders) EXTRAS+=(--extra youtube --extra video --extra ocr) ;;
-            ai-parrot-server) EXTRAS+=(--extra a2ui --extra comm-center --extra flowtask) ;;
+            ai-parrot-server) EXTRAS+=(--extra a2ui --extra comm-center) ;;
             ai-parrot-integrations)
               EXTRAS+=(--extra msteams --extra msagentsdk --extra matrix --extra slack
                 --extra liveavatar --extra voice-local --extra voice-tts --extra voice-supertonic
@@ -94,7 +94,7 @@ jobs:
               ;;
             ai-parrot-tools)
               EXTRAS+=(--extra agents-lite --extra charts --extra plotly --extra scraping
-                --extra workday --extra bm25 --extra flowtask --extra notification)
+                --extra workday --extra bm25 --extra notification)
               ;;
           esac
           uv sync --locked --all-packages "${EXTRAS[@]}"

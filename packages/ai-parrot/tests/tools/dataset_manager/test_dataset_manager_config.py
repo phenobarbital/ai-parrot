@@ -4,10 +4,10 @@ from pydantic import ValidationError
 from parrot.tools.dataset_manager.config import DatasetManagerConfig, FileDatasource
 
 
-def test_schema_has_nine_kinds():
+def test_schema_has_ten_kinds():
     schema = DatasetManagerConfig.model_json_schema()
     items = schema["properties"]["datasources"]["items"]
-    assert len(items["oneOf"]) == 9
+    assert len(items["oneOf"]) == 10
     assert items["discriminator"]["propertyName"] == "kind"
 
 

@@ -83,7 +83,7 @@ async def test_bot_attach_noop_without_optin():
 
 def test_ask_and_ask_stream_attach_once():
     cls = _base_bot_cls()
-    for meth, pipeline in (("ask", 'method="ask")'), ("ask_stream", 'method="ask_stream")')):
+    for meth, pipeline in (("_ask_in_scope", 'method="ask")'), ("_ask_stream_in_scope", 'method="ask_stream")')):
         src = inspect.getsource(getattr(cls, meth))
         assert src.count("_attach_suggestions(") == 1
         assert src.index(pipeline) < src.index("_attach_suggestions(")

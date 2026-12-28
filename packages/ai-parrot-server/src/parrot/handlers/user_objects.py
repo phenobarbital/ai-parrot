@@ -717,6 +717,11 @@ class UserObjectsHandler:
         and failing descriptors are isolated and retried on subsequent calls. With an enabled
         public snapshot policy, the view's query slugs register unprotected through the trusted
         replay so the agent can seed them from shared snapshots (FEAT-1034).
+
+        Session catalog replay alone cannot detect model or policy reloads. After ordinary
+        synchronization, semantic aliases are rebound with the current request context,
+        revoked entries are cleared, and old frames are revalidated before the session is
+        exposed (FEAT-1049, AC5).
         """
         name = agent_name or getattr(agent, "name", None)
         agent_dm = getattr(agent, "_dataset_manager", None)
@@ -749,6 +754,13 @@ class UserObjectsHandler:
         if not isinstance(user_dm, DatasetManager):
             user_dm = self.new_session_dataset_manager(agent_dm)
         await self._sync_catalog_datasources(user_dm, descriptors, context_label, trusted_slugs=trusted_slugs)
+
+        # FEAT-1049, AC5: Rebind semantic aliases after per-session catalog sync.
+        # Copy trusted host references and validated declarations into the private manager,
+        # then rebind with the current request context. Clear revoked aliases and revalidate
+        # old frames before the session is exposed.
+        await self._reconcile_semantic_aliases(user_dm, agent_dm, caller)
+
         if request_session is not None:
             request_session[session_key] = user_dm
         return user_dm
@@ -815,6 +827,48 @@ class UserObjectsHandler:
             self.logger.debug("Catalog datasets registered for '%s': %s", context, registered)
         dataset_manager._catalog_applied = applied
         dataset_manager._pending_descriptors = failed
+
+    async def _reconcile_semantic_aliases(
+        self,
+        session_dm: DatasetManager,
+        agent_dm: Any,
+        caller: CallerScope,
+    ) -> None:
+        """Reconcile semantic aliases after per-session catalog sync (FEAT-1049, AC5).
+
+        Copies trusted host references and validated declarations into the private manager,
+        then rebinds with the current request context. Clears revoked aliases and revalidates
+        old frames before the session is exposed.
+
+        Args:
+            session_dm: The session DatasetManager to reconcile.
+            agent_dm: The agent's DatasetManager, or ``None``.
+            caller: The authenticated caller scope for live authorization checks.
+        """
+        if not isinstance(agent_dm, DatasetManager):
+            return
+
+        # Copy the host-owned toolkit and connection mapping from the agent manager.
+        # A reused session must also forget a toolkit the agent no longer has.
+        toolkit = agent_dm._semantic_toolkit
+        if toolkit is not None:
+            session_dm.set_semantic_toolkit(toolkit, connections=agent_dm._semantic_connections)
+        else:
+            session_dm._semantic_toolkit = None
+
+        # Mirror the agent's validated declarations exactly, so a removed one is also removed here.
+        declared = {
+            alias: session_dm._semantic_requirement_copy(requirement)
+            for alias, requirement in agent_dm._semantic_requirements.items()
+        }
+        session_dm._semantic_aliases.difference_update(set(session_dm._semantic_requirements) - set(declared))
+        session_dm._semantic_aliases.update(declared)
+        session_dm._semantic_requirements = declared
+
+        # Rebind with the current request caller, even when no physical descriptor changed: this
+        # drops revoked or undeclared aliases and never replaces a user or catalog dataset.
+        if declared or session_dm._semantic_bindings:
+            await session_dm._bind_semantic_datasets(caller)
 
     async def _configure_context_dataset_manager(
         self, request_session: Any, agent: "PandasAgent", agent_name: Optional[str], context: str

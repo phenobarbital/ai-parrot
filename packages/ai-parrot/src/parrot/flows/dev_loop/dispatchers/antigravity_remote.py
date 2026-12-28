@@ -22,6 +22,11 @@ from typing import Dict, List, Literal, Sequence
 from pydantic import BaseModel
 
 from parrot.flows.dev_loop.dispatchers._shared import DispatchExecutionError
+from parrot.flows.dev_loop.sdd_coder.fidelity import (
+    has_path_placeholder,
+    match_declared_paths,
+    validate_path_placeholder,
+)
 
 PROJECT_ROOT: str = "project"
 SCRATCH_ROOT: str = "scratch"  # sibling of PROJECT_ROOT; never overlaps it
@@ -133,6 +138,14 @@ def build_baseline(cwd: str, *, writable: Sequence[str], read_only: Sequence[str
         rel = _normalize(raw)
         if _is_scratch(rel):
             raise RemoteFidelityError("unsafe_path", f"declared path collides with the scratch root: {rel}")
+        placeholder_err = validate_path_placeholder(rel)
+        if placeholder_err is not None:
+            raise RemoteFidelityError("unsafe_path", f"invalid path placeholder in {rel!r}: {placeholder_err}")
+        if has_path_placeholder(rel):
+            if not is_writable:
+                raise RemoteFidelityError("unsafe_path", f"read-only path cannot use <NNN> placeholder: {rel}")
+            # A CREATE placeholder has no concrete path yet: never probe or hash it.
+            continue
         current = root
         for segment in rel.split("/"):
             current = current / segment
@@ -233,9 +246,10 @@ def validate_remote_diff(
         if path in read_only:
             raise RemoteFidelityError("readonly_deleted", f"read-only file deleted: {path}")
 
-    declared = set(writable)
-    for path in [*diff.added, *diff.modified]:
-        if path not in declared:
+    changed_writable = [*diff.added, *diff.modified]
+    matched = match_declared_paths(writable, changed_writable)
+    for path in changed_writable:
+        if path not in matched:
             raise RemoteFidelityError("undeclared_change", f"change to an undeclared file: {path}")
 
     if diff.deleted:

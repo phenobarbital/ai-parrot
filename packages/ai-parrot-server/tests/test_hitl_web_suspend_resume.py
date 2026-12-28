@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from fnmatch import fnmatch
 import pytest
+from aiohttp import web
 import pytest_asyncio
 from datetime import datetime, timezone
 from typing import Any
@@ -222,6 +223,10 @@ def view():
     class _FakeView:
         logger = MagicMock()
 
+        async def _session_identity(self) -> None:
+            """Default trusted-identity hook (FEAT-1058): no host override."""
+            return None
+
         def _format_response(
             self,
             ai_message,
@@ -313,58 +318,93 @@ def _make_suspended(interaction_id: str = "iid-1") -> SuspendedExecution:
 
 
 @pytest.mark.asyncio
-async def test_e2e_suspend_returns_paused(manager, sus_store, fake_redis):
-    """Drive a stub agent that raises HumanInteractionInterrupt (SUSPEND path).
+async def test_e2e_suspend_returns_paused(manager, sus_store, fake_redis, monkeypatch):
+    """Drive the real AgentTalk pause path under an active turn recorder.
 
     Asserts that:
+    - the HTTP 200 envelope is the unchanged PausedEnvelope (status "paused")
+    - the active recorder is finished exactly once, with status "paused"
     - SuspendedExecution is persisted at hitl:suspended:{id}
     - hitl:interaction:{id} exists (NOT deleted by the suspend catch)
-    - PausedEnvelope has turn_id, interaction_type, options
     """
-    # 1. Create and persist a rich interaction via manager.
-    from parrot.human.models import ChoiceOption
+    import logging
+    from types import SimpleNamespace
 
+    from aiohttp import web
+
+    import parrot.handlers.agent as agent_module
+    from parrot.core.exceptions import HumanInteractionInterrupt
+    from parrot.human.models import ChoiceOption
+    from parrot.observability.turn import capture_turn_performance
+
+    # 1. Create and persist a rich interaction via manager.
     interaction = _make_interaction(
         interaction_id="iid-suspend-1",
         interaction_type=InteractionType.SINGLE_CHOICE,
         options=[ChoiceOption(key="yes", label="Yes"), ChoiceOption(key="no", label="No")],
     )
-    ttl = manager._compute_ttl(interaction)
     await manager._persist_interaction(interaction)
 
-    # 2. Simulate what the suspend catch does when HumanInteractionInterrupt fires.
-    suspended = SuspendedExecution(
-        interaction_id="iid-suspend-1",
-        session_id="sess-1",
-        user_id="user-1",
-        agent_name="test-agent",
-        tool_call_id="tc-1",
-        messages=[{"role": "assistant", "content": [{"type": "tool_use", "id": "tc-1"}]}],
-    )
-    await sus_store.save(suspended, ttl=ttl)
+    # 2. Stub agent whose ask() raises the SUSPEND interrupt, as SuspendingWebHumanTool does.
+    agent = MagicMock()
+    agent.name = "test-agent"
+    agent.tool_manager = None
+    agent.enable_tools = False
 
-    # 3. Rehydrate the interaction (as AgentTalk.post does).
-    rehydrated = await manager._load_interaction("iid-suspend-1")
-    assert rehydrated is not None
+    class _Session:
+        async def __aenter__(self):
+            return agent
 
-    # 4. Build the PausedEnvelope.
-    options_data = [o.model_dump() for o in rehydrated.options]
-    paused = PausedEnvelope(
-        turn_id="iid-suspend-1",
-        interaction_id="iid-suspend-1",
-        interaction_type=rehydrated.interaction_type.value,
-        question=rehydrated.question,
-        options=options_data,
-    )
+        async def __aexit__(self, *exc):
+            return False
 
-    # 5. Assert envelope shape.
-    d = paused.model_dump()
+    agent.session = MagicMock(return_value=_Session())
+    interrupt = HumanInteractionInterrupt(prompt="approve?", interaction_id="iid-suspend-1")
+    interrupt.tool_call_id = "tc-1"
+    interrupt.agent_name = "test-agent"
+    interrupt.messages = [{"role": "assistant", "content": [{"type": "tool_use", "id": "tc-1"}]}]
+    agent.ask = AsyncMock(side_effect=interrupt)
+
+    # 3. Minimal AgentTalk POST surface (same shape as the handler test doubles).
+    talk = AgentTalk.__new__(AgentTalk)
+    talk.logger = logging.getLogger("test.hitl.suspend")
+    talk._request = SimpleNamespace(headers={}, app={})
+    talk._get_output_format = lambda *_: "json"
+    talk._filter_datasets_for_user = AsyncMock()
+    talk._speak_text_to_avatar = AsyncMock()
+    talk._turn_auth_requirement = MagicMock(return_value=None)
+    talk._format_response = MagicMock(return_value=web.json_response({"status": "success"}))
+    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+
+    # 4. Run the pause path under an active recorder, as _run_agent_request does.
+    with capture_turn_performance(boundary="agent_talk", streaming=False) as recorder:
+        response = await talk._post_with_agent(
+            agent,
+            data={"query": "needs approval"},
+            attachments={},
+            qs={},
+            method_name=None,
+            user_id="user-1",
+            user_session="sess-1",
+            request_session=None,
+            is_user_bot=True,
+        )
+        # The pause path finished the recorder as paused; the outer finish is an idempotent no-op.
+        recorder.finish("failed" if response.status >= 500 or response.status == 429 else "success")
+
+    # 5. One paused summary — never reclassified as success by the outer finish.
+    assert recorder.summary is not None
+    assert recorder.summary.status == "paused"
+
+    # 6. The HTTP 200 envelope is the unchanged PausedEnvelope.
+    assert response.status == 200
+    d = json.loads(response.body)
     assert d["status"] == "paused"
     assert d["turn_id"] == "iid-suspend-1"
     assert d["interaction_type"] == "single_choice"
     assert d["options"] is not None and len(d["options"]) == 2
 
-    # 6. Assert Redis keys exist.
+    # 7. Assert Redis keys exist.
     assert await fake_redis.get("hitl:suspended:iid-suspend-1") is not None
     assert await fake_redis.get("hitl:interaction:iid-suspend-1") is not None  # NOT deleted
 
@@ -431,6 +471,86 @@ async def test_e2e_resume_to_success(manager, sus_store, fake_redis, view):
     assert observed_context[0].correlation_id == "correlation-original"
     assert observed_context[0].source_message_id == "message-original"
     assert observed_context[0].session_id == "sess-original"
+
+
+@pytest.mark.asyncio
+async def test_failed_identity_hook_allows_a_retry(manager, sus_store, fake_redis, view):
+    """A hook failure records nothing, so the same submission can resume later (FEAT-1058)."""
+    interaction = _make_interaction(interaction_id="iid-hook-retry")
+    ttl = manager._compute_ttl(interaction)
+    await manager._persist_interaction(interaction)
+    await sus_store.save(_make_suspended("iid-hook-retry"), ttl=ttl)
+    await _record_delivery(fake_redis, interaction_id="iid-hook-retry", delivery_id="delivery-hook-retry")
+
+    bot_mock = MagicMock()
+    bot_mock.resume = AsyncMock(return_value="final answer")
+    session_ctx = MagicMock()
+    session_ctx.__aenter__ = AsyncMock(return_value=bot_mock)
+    session_ctx.__aexit__ = AsyncMock(return_value=False)
+    agent = MagicMock()
+    agent.name = "test-agent"
+    agent.session = MagicMock(return_value=session_ctx)
+    view._session_identity = AsyncMock(side_effect=[RuntimeError("hook exploded"), None])
+    submission = {
+        "hitl_response": {
+            "turn_id": "iid-hook-retry",
+            "value": "yes",
+            "delivery_id": "delivery-hook-retry",
+            "response_id": "response-hook-retry",
+        },
+        "agent": agent,
+        "session_id": "sess-1",
+        "user_id": "user-1",
+        "request_session": {"user_id": "user-1"},
+    }
+
+    with patch("parrot.human.get_default_human_manager", return_value=manager):
+        with pytest.raises(RuntimeError, match="hook exploded"):
+            await view._handle_hitl_resume(**submission)
+        assert await fake_redis.get("hitl:result:iid-hook-retry") is None
+        response = await view._handle_hitl_resume(**submission)
+
+    assert response.status == 200
+    bot_mock.resume.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_denied_identity_leaves_the_turn_resumable(manager, sus_store, fake_redis, view):
+    """A trusted identity is evaluated with the request, and a denial consumes nothing (FEAT-1058)."""
+    interaction = _make_interaction(interaction_id="iid-denied")
+    await manager._persist_interaction(interaction)
+    await sus_store.save(_make_suspended("iid-denied"), ttl=manager._compute_ttl(interaction))
+    await _record_delivery(fake_redis, interaction_id="iid-denied", delivery_id="delivery-denied")
+
+    session_ctx = MagicMock()
+    session_ctx.__aenter__ = AsyncMock(side_effect=web.HTTPUnauthorized(reason="denied"))
+    session_ctx.__aexit__ = AsyncMock(return_value=False)
+    agent = MagicMock()
+    agent.session = MagicMock(return_value=session_ctx)
+    identity, request = MagicMock(), MagicMock()
+    view._session_identity = AsyncMock(return_value=identity)
+    view.request = request
+
+    with patch("parrot.human.get_default_human_manager", return_value=manager):
+        with pytest.raises(web.HTTPUnauthorized):
+            await view._handle_hitl_resume(
+                hitl_response={
+                    "turn_id": "iid-denied",
+                    "value": "yes",
+                    "delivery_id": "delivery-denied",
+                    "response_id": "response-denied",
+                },
+                agent=agent,
+                session_id="sess-1",
+                user_id="user-1",
+                request_session={"user_id": "user-1"},
+            )
+
+    agent.session.assert_called_once()
+    assert agent.session.call_args.kwargs["authorized_identity"] is identity
+    assert agent.session.call_args.kwargs["request"] is request
+    assert await fake_redis.get("hitl:result:iid-denied") is None
+    assert await sus_store.load("iid-denied") is not None
 
 
 @pytest.mark.asyncio

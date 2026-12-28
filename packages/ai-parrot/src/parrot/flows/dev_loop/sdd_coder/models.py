@@ -7,7 +7,7 @@ import re
 import sys
 import warnings
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -27,6 +27,7 @@ from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityBlock,
     ComplexityPolicy,
 )
+from parrot.flows.dev_loop.sdd_coder.evidence import ATTEMPT_UID_PATTERN
 from parrot.flows.dev_loop.sdd_coder.optimization_models import EvidenceRef
 
 SeatKind = Literal["mcp", "native"]
@@ -39,6 +40,7 @@ TaskOutcome = Literal[
     "failed",
     "fidelity_violation",
     "retry_native",
+    "retry_dispatched",
     "not_dispatched",
     "validation_failed",
 ]
@@ -105,6 +107,8 @@ ERROR_CODES: frozenset[str] = frozenset(
         "background_status_unavailable",
         "validation_request_conflict",
         "validation_scope_invalid",
+        # No pytest launcher starts on this host: refused before any seat is launched (issue:67ce408b3a5f).
+        "validation_runner_unavailable",
         # FEAT-1039: an invalid task contract is refused before any seat is reserved; a rejected attempt
         # whose private snapshot could not be stored keeps its original work (never deleted).
         "invalid_task_contract",
@@ -115,6 +119,10 @@ ERROR_CODES: frozenset[str] = frozenset(
         "recovery_scope_mismatch",
         "recovery_review_required",
         "recovery_pending",
+        "recovery_route_unavailable",
+        "recovery_budget_exhausted",
+        # FEAT-1050 M3: coder_record_feedback for an attempt held with a recovery cause other than implementation_defect.
+        "feedback_ineligible",
     }
     # Complexity routing error codes (FEAT-561 spec §2) are owned by
     # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
@@ -170,6 +178,13 @@ class RosterSeat(BaseModel):
 
     `backend` is required for `kind == "mcp"` and must be omitted for
     `kind == "native"` (the Haiku seat, a native Claude Code sub-agent).
+
+    `weight` is the seat's relative share of admitted attempts inside its
+    reservation ring (strong or standard): with weights 3 and 1 and both seats
+    healthy and free, the first takes three attempts for each one of the second.
+    A `weight` of 0 makes the seat a last resort, used only when no healthy
+    eligible seat of positive weight remains. A busy positive seat does remain:
+    the work waits or is deferred instead of spilling onto a zero-weight seat.
     """
 
     label: str = Field(..., min_length=1, max_length=32)
@@ -178,6 +193,7 @@ class RosterSeat(BaseModel):
     model: str = ""
     fallback_model: str = ""
     effort: Optional[SeatEffort] = None
+    weight: int = Field(1, ge=0, strict=True)
 
     @model_validator(mode="after")
     def _backend_required_for_mcp(self) -> "RosterSeat":
@@ -360,10 +376,6 @@ class RosterConfig(BaseModel):
     suspension_policy: SuspensionPolicy = Field(default_factory=SuspensionPolicy)
     runners: RunnerConfig = Field(default_factory=RunnerConfig)
     """FEAT-559: cooldown/summary-budget policy shared by every execution pool for this roster."""
-    expert_tier_seats: Dict[str, Literal["complex", "standard", "cheap"]] = Field(
-        default_factory=lambda: {"judgment": "complex", "balanced": "standard", "templated": "cheap"}
-    )
-    """FEAT-890: expert tier name -> seat hint class consumed by `eligible_seats_for_tier`."""
 
 
 class SeatProbeResult(BaseModel):
@@ -387,6 +399,8 @@ class SeatProbeResult(BaseModel):
     probe_observed_at: str = ""
     probe_duration_s: float = 0.0
     probe_exception_class: str = ""
+    weight: int = 1
+    """The seat's effective scheduling weight (`RosterSeat.weight`)."""
 
 
 class PlannedTask(BaseModel):
@@ -400,6 +414,7 @@ class PlannedTask(BaseModel):
     backend: Optional[str] = None
     model: str = ""
     assessment_id: str = ""
+    routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
 
 
 class PlanChunk(BaseModel):
@@ -503,6 +518,18 @@ class AttemptRecord(BaseModel):
     """FEAT-709: task-tier validation verdict status for this attempt; empty when no gate ran."""
     escalated_from: str = ""
     """FEAT-1040: label of the plain seat whose failure sent this standard task to a strong seat; empty otherwise."""
+    routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
+    """FEAT-1047: routing band at reservation; None when unset or on historical records."""
+    classification: Literal["standard", "complex", "unknown"] | None = None
+    """FEAT-1047: assessment classification; None means not recorded."""
+    total_points: int | None = Field(default=None, ge=0)
+    """FEAT-1047: assessment score; None means unmeasured, which differs from a measured zero."""
+    component_points: dict[str, Annotated[int, Field(ge=0, le=2)]] | None = None
+    """FEAT-1047: per-metric points (0-2); None means unmeasured."""
+    seat_tier: Literal["cheap", "plain", "strong"] | None = None
+    """FEAT-1047: tier of the seat that ran the attempt; None on historical records."""
+    dispatch_ordinal: int | None = Field(default=None, ge=1)
+    """FEAT-1047: one-based actual dispatch count per execution and task; never a branch number."""
 
 
 RecoveryState = Literal["empty", "captured", "capture_failed"]
@@ -580,6 +607,10 @@ class RecoveryResolution(BaseModel):
     reason: str = Field(..., min_length=3, max_length=2000)
     review_evidence: str = Field(..., min_length=3, max_length=4000)
     paths: List[RecoveryPathDisposition] = Field(..., min_length=1, max_length=2000)
+    repair_unsuitable: str = Field("", max_length=2000)
+    """FEAT-1050: why a repair on the original seat cannot fix this; required for `redispatch`."""
+    remaining_work: str = Field("", max_length=4000)
+    """FEAT-1050: what the salvaged subset leaves undone; required for `salvage` and the legacy `reuse`."""
 
 
 class RecoveryReceipt(BaseModel):
@@ -616,6 +647,8 @@ class TaskResult(BaseModel):
     lint: Optional[LintReport] = None
     native_retry: Optional["NativePrep"] = None
     """FEAT-588: native attempt-2 reservation for `retry_native` outcomes only."""
+    job_id: str = ""
+    """FEAT-1047: job running the MCP continuation, for `retry_dispatched` outcomes only."""
     validation: Optional[ValidationVerdictModel] = None
     """FEAT-709: engine task-tier validation verdict, when the gate ran."""
     recovery_state: Optional[RecoveryState] = None
@@ -721,6 +754,8 @@ class PoolSeatView(BaseModel):
     """FEAT-599: task id (or probe uid) whose attempt caused the suspension; empty when unattributed."""
     source_execution_id: str = ""
     """FEAT-599: execution that recorded the suspension."""
+    weight: int = 1
+    """The seat's effective scheduling weight (`RosterSeat.weight`)."""
 
 
 class ExecutionPoolView(BaseModel):
@@ -771,6 +806,10 @@ class ExecutionSnapshot(BaseModel):
     feature_id: str = Field(..., min_length=1)
     worktree_path: str = Field(..., min_length=1)
     roster_fingerprint: str = Field(..., min_length=1)
+    rotation_anchors: List[str] = Field(default_factory=list)
+    """Seat preceding the next turn in each nonempty reservation ring."""
+    rotation_phase: Optional[Dict[str, int]] = None
+    """label -> turns consumed in its ring's current weighted cycle; ``None`` in label-only snapshots."""
     admitted_attempts: Dict[str, str] = Field(default_factory=dict)
     """attempt_uid -> task_id."""
     native_reservations: Dict[str, str] = Field(default_factory=dict)
@@ -915,15 +954,42 @@ class CoderDeliveryReportArgs(CoderPrepareNativeArgs):
 class CoderRecoveryReportArgs(CoderPrepareNativeArgs):
     """`coder_recovery_report`: one page of the authorized snapshot of ``attempt_uid`` (read-only)."""
 
-    attempt_uid: str = Field(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    attempt_uid: str = Field(..., pattern=ATTEMPT_UID_PATTERN)
     cursor: Optional[str] = Field(default=None, max_length=256)
 
 
 class CoderResolveRecoveryArgs(CoderPrepareNativeArgs):
     """`coder_resolve_recovery`: record a reviewed decision for ``attempt_uid``."""
 
-    attempt_uid: str = Field(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    attempt_uid: str = Field(..., pattern=ATTEMPT_UID_PATTERN)
     resolution: RecoveryResolution
+
+
+class CoderRecordCandidateArgs(CoderPlanArgs):
+    """Record a scoped local worker action."""
+
+    action_id: str
+    action: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
+    origin: Literal["self", "fallback"]
+
+    @field_validator("action_id")
+    @classmethod
+    def _action_uuid(cls, value: str) -> str:
+        """Normalize the action identifier for replay."""
+        return str(UUID(value))
+
+
+class CoderCondenseValidationArgs(CoderPlanArgs):
+    """Request condensation for a registered validation handle."""
+
+    action_id: str
+    bg_handle: str = Field(min_length=1)
+
+    @field_validator("action_id")
+    @classmethod
+    def _action_uuid(cls, value: str) -> str:
+        """Normalize the action identifier for replay."""
+        return str(UUID(value))
 
 
 class CoderRecordFeedbackArgs(CoderPlanArgs):

@@ -318,7 +318,9 @@ persistence = await create_graph_persistence("postgres", dsn=dsn, tenant_id="acm
   Make the pool with `create_pg_pool`, which registers the pgvector codec.
 - **Existing data.** The shared schema keeps what it has. Data already overwritten in it cannot be copied into a tenant
   schema, so a tenant that switches is ingested again.
-- **Cost.** The first use of a tenant creates its tables.
+- **Cost.** The first use of a tenant creates its tables. First uses that overlap, of one tenant or of several, are
+  safe: the extensions `vector`, `btree_gist` and `pg_trgm` are created under one lock for the whole database and each
+  schema's tables under a lock of their own. An extension that cannot be created raises `RuntimeError` naming it.
 ### Audited writes
 
 Agent writes do not go straight to the backend. `GraphPublisher` takes a

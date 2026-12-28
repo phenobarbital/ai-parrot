@@ -18,6 +18,7 @@ from parrot.sdd.installer import install_sdd_integration
 from parrot.sdd.scripts import worktree_sync
 
 _REAL_PREFLIGHT = launcher._preflight_sandbox
+_REAL_DEFER_SIGNING = launcher._defer_commit_signing
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +28,12 @@ def _restore_sandbox_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     # would leave whatever launch() wrote; setenv records the original (possibly unset) state.
     monkeypatch.setenv(launcher.native_claude_sandbox.MODE_ENV, "required")
     monkeypatch.delenv(launcher.native_claude_sandbox.MODE_ENV)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_commit_signing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Launch tests never read the operator's Git config; the signing tests restore the real helper."""
+    monkeypatch.setattr(launcher, "_defer_commit_signing", lambda worktree: None)
 
 
 # The package under test, pinned for child interpreters. A subprocess started from a linked worktree
@@ -657,7 +664,8 @@ def test_prepare_upstream_pushes_when_remote_branch_is_absent(tmp_path: Path, mo
     calls: list[list[str]] = []
     monkeypatch.setattr(launcher, "_run", _upstream_runner(calls, remote=""))
     assert "pushed" in launcher.prepare_upstream(tmp_path)
-    assert ["git", "push", "-u", "origin", "feature"] in calls
+    assert ["git", "push", "origin", "feature"] in calls
+    assert ["git", "branch", "--set-upstream-to", "origin/feature", "feature"] in calls
     assert "fetch" not in _git_verbs(calls) and "merge" not in _git_verbs(calls)
 
 
@@ -696,6 +704,95 @@ def test_prepare_upstream_git_failure_is_exit_one(tmp_path: Path, monkeypatch: p
     with pytest.raises(launcher.LaunchError) as exc:
         launcher.prepare_upstream(tmp_path)
     assert exc.value.exit_code == 1 and "could not resolve host" in str(exc.value)
+
+
+def _real_git(*args: str, cwd: Path) -> str:
+    """Run real Git and return its stripped stdout."""
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def feature_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A real clone on ``feature``, pushed to origin without tracking; retries do not sleep."""
+    monkeypatch.setattr(launcher.time, "sleep", lambda seconds: None)
+    origin, clone = tmp_path / "origin.git", tmp_path / "clone"
+    _real_git("init", "--bare", str(origin), cwd=tmp_path)
+    _real_git("clone", str(origin), str(clone), cwd=tmp_path)
+    _real_git("checkout", "-b", "feature", cwd=clone)
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+    _real_git(*identity, "commit", "--allow-empty", "-m", "init", cwd=clone)
+    _real_git("push", "origin", "feature", cwd=clone)
+    return clone
+
+
+def _lock(clone: Path, mode: int) -> Path:
+    """Create an empty ``.git/config.lock``; 0o444 is the sandbox stub, 0o644 a lock Git may own."""
+    lock = clone / ".git" / "config.lock"
+    lock.touch()
+    lock.chmod(mode)
+    return lock
+
+
+def test_prepare_upstream_clears_sandbox_config_lock_stub(feature_clone: Path) -> None:
+    """The read-only stub no longer aborts the launch."""
+    lock = _lock(feature_clone, 0o444)
+    assert "up to date" in launcher.prepare_upstream(feature_clone)
+    assert _real_git("rev-parse", "--abbrev-ref", "feature@{upstream}", cwd=feature_clone) == "origin/feature"
+    assert not lock.exists()
+
+
+def test_prepare_upstream_first_push_survives_sandbox_config_lock_stub(feature_clone: Path) -> None:
+    """A branch absent from origin is pushed and tracked despite the stub."""
+    _real_git("push", "origin", "--delete", "feature", cwd=feature_clone)
+    _lock(feature_clone, 0o444)
+    assert "pushed" in launcher.prepare_upstream(feature_clone)
+    assert _real_git("rev-parse", "--abbrev-ref", "feature@{upstream}", cwd=feature_clone) == "origin/feature"
+
+
+def test_prepare_upstream_waits_for_a_real_lock_released_meanwhile(
+    feature_clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lock another Git process holds is waited for, not removed."""
+    lock = _lock(feature_clone, 0o644)
+    waits: list[float] = []
+
+    def release_on_second_wait(seconds: float) -> None:
+        assert lock.exists()
+        waits.append(seconds)
+        if len(waits) == 2:
+            lock.unlink()
+
+    monkeypatch.setattr(launcher.time, "sleep", release_on_second_wait)
+    assert "up to date" in launcher.prepare_upstream(feature_clone)
+    assert len(waits) == 2
+
+
+def test_prepare_upstream_reports_a_held_real_lock(feature_clone: Path) -> None:
+    """A real lock that is never released is reported and left in place."""
+    lock = _lock(feature_clone, 0o644)
+    with pytest.raises(launcher.LaunchError) as exc:
+        launcher.prepare_upstream(feature_clone)
+    assert exc.value.exit_code == 1 and ".git/config" in str(exc.value)
+    assert lock.exists()
+
+
+def test_prepare_upstream_skips_the_write_when_already_tracking(feature_clone: Path) -> None:
+    """A correct upstream needs no config write, so even a held lock is irrelevant."""
+    _real_git("branch", "--set-upstream-to", "origin/feature", "feature", cwd=feature_clone)
+    lock = _lock(feature_clone, 0o644)
+    assert "up to date" in launcher.prepare_upstream(feature_clone)
+    assert lock.exists()
+
+
+def test_set_upstream_does_not_retry_other_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a config write failure is retried."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        launcher, "_run", lambda argv, *, cwd: calls.append(argv) or _result(argv, 128, stderr="no such branch")
+    )
+    with pytest.raises(launcher.LaunchError):
+        launcher._set_upstream(tmp_path, "feature")
+    assert _git_verbs(calls) == ["rev-parse", "branch"]
 
 
 def test_ensure_feature_worktree_uses_json_runner_and_surfaces_failure(
@@ -1124,6 +1221,8 @@ def test_live_worker_sessions_filters_repo_and_dead(tmp_path: Path, monkeypatch:
         calls.append(argv)
         if argv[:2] == ["tmux", "list-sessions"]:
             return _result(argv, stdout="sdd-worker-b\nsdd-dead\nsdd-foreign\nother\nsdd-worker-a\n")
+        if argv[:3] == ["git", "worktree", "list"]:
+            return _result(argv, stdout=f"worktree {primary}\n")
         name = argv[argv.index("-t") + 1][1:-1]
         if argv[-1] == "#{session_path}":
             path = paths.get(name)
@@ -1149,6 +1248,65 @@ def test_live_worker_sessions_filters_repo_and_dead(tmp_path: Path, monkeypatch:
         lambda argv, *, cwd: (_ for _ in ()).throw(launcher.LaunchError(1, "tmux unavailable")),
     )
     assert launcher.live_worker_sessions(primary) == []
+
+
+def test_live_worker_sessions_counts_registered_worktrees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A live session in a registered worktree outside the primary checkout takes a slot (issue:4a3a57172fee)."""
+    primary = tmp_path / "primary"
+    outside = tmp_path / "worktrees" / "feat-FEAT-1-x"
+    foreign = tmp_path / "foreign"
+    for path in (primary, outside, foreign):
+        path.mkdir(parents=True)
+    paths = {
+        "sdd-out": outside,
+        "sdd-dead": outside,
+        "sdd-foreign": foreign,
+    }
+
+    def fake_run(argv: list[str], *, cwd: Path, env=None) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["tmux", "list-sessions"]:
+            return _result(argv, stdout="sdd-out\nsdd-dead\nsdd-foreign\n")
+        if argv[:3] == ["git", "worktree", "list"]:
+            return _result(argv, stdout=f"worktree {primary}\nworktree {outside}\n")
+        name = argv[argv.index("-t") + 1][1:-1]
+        if argv[-1] == "#{session_path}":
+            path = paths.get(name)
+            return _result(argv, 1) if path is None else _result(argv, stdout=f"{path}\n")
+        if argv[-1].startswith("#{pane_dead}"):
+            return _result(argv, stdout="1|2||python\n" if name == "sdd-dead" else "0|||claude\n")
+        raise AssertionError(f"unexpected command: {argv}")
+
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: "/usr/bin/tmux" if name == "tmux" else None)
+    monkeypatch.setattr(launcher, "_run", fake_run)
+
+    assert launcher.live_worker_sessions(primary) == ["sdd-out"]
+
+
+def test_existing_session_reuses_legacy_session_in_registered_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live legacy sdd-FEAT-768 session rooted in a registered outside worktree is reused."""
+    primary = _primary(tmp_path)
+    outside = tmp_path / "worktrees" / "feat-FEAT-768-x"
+    outside.mkdir(parents=True)
+    monkeypatch.chdir(primary)
+    monkeypatch.setenv("PWD", str(primary))
+
+    monkeypatch.setattr(launcher, "tmux_session_exists", lambda name: name == "sdd-FEAT-768")
+
+    def fake_run(argv: list[str], *, cwd: Path, env=None) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["git", "worktree", "list"]:
+            return _result(argv, stdout=f"worktree {primary}\nworktree {outside}\n")
+        if argv[:2] == ["tmux", "display-message"] and argv[-1] == "#{session_path}":
+            return _result(argv, stdout=f"{outside}\n")
+        return _result(argv)
+
+    monkeypatch.setattr(launcher, "_run", fake_run)
+
+    ref = launcher.FeatureRef(
+        feature_id="FEAT-768", slug="sandbox", spec="sdd/specs/sandbox.md", index="sdd/tasks/index/sandbox.json"
+    )
+    assert launcher._existing_session(primary, ref) == "sdd-FEAT-768"
 
 
 def test_launch_workers_json_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1563,6 +1721,50 @@ def test_launch_push_protection_refusal_is_not_fatal(
     _advisory_launch(tmp_path, monkeypatch, events, lambda wt, base=None: "unused", no_upstream=True)
     assert events == ["worker"]
     assert "push protection skipped: common core.bare=true" in capsys.readouterr().err
+
+
+def test_launch_defers_commit_signing_before_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """issue:debd8a961b52: signing is deferred after the push guard and before the worker; the line is printed."""
+    from parrot.sdd.scripts import worktree_push_protection, worktree_signing
+
+    monkeypatch.setattr(launcher, "_defer_commit_signing", _REAL_DEFER_SIGNING)
+    events: list[str] = []
+    monkeypatch.setattr(
+        worktree_push_protection, "enable", lambda wt: events.append("protect") or "push protection enabled"
+    )
+    monkeypatch.setattr(
+        worktree_signing,
+        "defer_signing",
+        lambda wt: events.append("signing") or "commit signing deferred",
+    )
+
+    def summary(wt: Path, base: str | None = None) -> str:
+        events.append("summary")
+        return "base dev: up to date"
+
+    _advisory_launch(tmp_path, monkeypatch, events, summary)
+    assert events == ["upstream", "summary", "protect", "signing", "worker"]
+    assert "launch-worker: commit.gpgsign=true: signing deferred in this worktree" in capsys.readouterr().err
+
+
+def test_launch_refuses_worker_when_signing_cannot_be_deferred(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A required but failed deferral exits 2 and starts no worker."""
+    from parrot.sdd.scripts import worktree_signing
+
+    monkeypatch.setattr(launcher, "_defer_commit_signing", _REAL_DEFER_SIGNING)
+
+    def refuse(wt: Path) -> str:
+        raise worktree_sync.SyncError(worktree_sync.EXIT_TARGET, "boom")
+
+    monkeypatch.setattr(worktree_signing, "defer_signing", refuse)
+    events: list[str] = []
+    with pytest.raises(launcher.LaunchError) as error:
+        _advisory_launch(tmp_path, monkeypatch, events, lambda wt, base=None: "unused")
+    assert error.value.exit_code == 2
+    assert "boom" in str(error.value)
+    assert "worker" not in events
 
 
 def test_tmux_launch_enables_push_protection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

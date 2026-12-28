@@ -793,6 +793,7 @@ class TelegramAgentWrapper(OperatorCommandsMixin):
         return PermissionContext(
             session=user_session,
             channel="telegram",
+            channel_user_id=str(session.telegram_id),
             extra={"telegram_id": session.telegram_id},
         )
 

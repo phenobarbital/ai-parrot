@@ -9,12 +9,13 @@ timings ONLY — never prompt text, tool arguments or exception messages
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -54,7 +55,7 @@ class AttemptUsageRow(BaseModel):
     backend: str = Field("", max_length=32)
     configured_model: str = Field("", max_length=200)
     resolved_model: str = Field("", max_length=200)
-    duration_s: float = 0.0
+    duration_s: Optional[float] = None  # None: no observed span
     turns: int = 0
     terminal: str = Field("completed", max_length=16)
     error_class: str = Field("", max_length=120)
@@ -79,6 +80,13 @@ class AttemptUsageRow(BaseModel):
     total_cost_usd: Optional[float] = None
     cost_source: str = Field("unavailable", max_length=32)
     cost_coverage: str = Field("unknown", max_length=32)
+    routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
+    classification: Literal["standard", "complex", "unknown"] | None = None
+    total_points: int | None = Field(default=None, ge=0)
+    component_points: dict[str, Annotated[int, Field(ge=0, le=2)]] | None = None
+    seat_tier: Literal["cheap", "plain", "strong"] | None = None
+    dispatch_ordinal: int | None = Field(default=None, ge=1)
+    escalated_from: str = Field("", max_length=32)
 
 
 class OutcomeRow(BaseModel):
@@ -110,6 +118,94 @@ def feature_file_name(feature_id: str) -> str:
     return f"{feature_id}.jsonl"
 
 
+def read_attempt_usage(root: str | Path, feature_id: str, attempt_uid: str) -> AttemptUsageRow | None:
+    """Read one unambiguous typed attempt row from a feature telemetry file.
+
+    The caller runs this blocking, streaming lookup through ``asyncio.to_thread``.
+    Duplicate identical rows are tolerated. A bad row (torn, oversized, invalid,
+    conflicting or of another feature) fails closed only when it concerns
+    *attempt_uid*; unrelated damage does not disable the lookup.
+
+    Args:
+        root: Durable telemetry root.
+        feature_id: Feature whose telemetry file is read.
+        attempt_uid: Attempt to look up.
+
+    Returns:
+        The matching row, or ``None`` when the file or the attempt is absent.
+
+    Raises:
+        ValueError: *attempt_uid* is invalid, or a row concerning it cannot be trusted.
+    """
+    if not isinstance(attempt_uid, str) or not (8 <= len(attempt_uid) <= 64):
+        raise ValueError(f"invalid attempt_uid for telemetry lookup: {attempt_uid!r}")
+    path = Path(root) / feature_file_name(feature_id)
+    if not path.exists():
+        return None
+
+    needle = attempt_uid.encode("utf-8")
+    match: AttemptUsageRow | None = None
+    with path.open("rb") as stream:
+        for line_number, raw_line in enumerate(stream, start=1):
+            # Cheap and damage-proof: a row that never names the UID cannot concern it.
+            if needle not in raw_line:
+                continue
+            if len(raw_line) > MAX_LINE_BYTES:
+                raise ValueError(f"oversized telemetry row at {path}:{line_number}")
+            try:
+                payload = json.loads(raw_line)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"invalid telemetry JSON at {path}:{line_number}: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise ValueError(f"telemetry row at {path}:{line_number} is not an object")
+            if payload.get("kind") != "attempt" or payload.get("attempt_uid") != attempt_uid:
+                continue
+            try:
+                row = AttemptUsageRow.model_validate(payload)
+            except ValueError as exc:
+                raise ValueError(f"invalid attempt telemetry at {path}:{line_number}: {exc}") from exc
+            if row.feature_id != feature_id:
+                raise ValueError(
+                    f"telemetry feature mismatch at {path}:{line_number}: {row.feature_id!r} != {feature_id!r}"
+                )
+            if match is not None and row != match:
+                raise ValueError(f"conflicting telemetry rows for attempt_uid {attempt_uid!r}")
+            match = row
+    return match
+
+
+def resolve_main_checkout(worktree_base_path: str) -> Path:
+    """Return the main checkout root, also when the caller sits inside a linked worktree.
+
+    Git is asked from *worktree_base_path* first, NOT only from the process cwd: importing
+    navconfig does `os.chdir(BASE_DIR)`, so an MCP server launched from another repo's venv
+    (querysource served by ai-parrot's `parrot`) has its cwd moved to the venv's project and
+    would resolve that repo's files under the wrong checkout -- where FEAT ids collide.
+
+    Raises:
+        ValueError: neither anchor is inside a git checkout.
+    """
+    anchor = Path(worktree_base_path)
+    while not anchor.exists() and anchor != anchor.parent:
+        anchor = anchor.parent
+    errors: List[str] = []
+    for cwd in (str(anchor), None):
+        try:
+            res = subprocess.run(
+                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                capture_output=True,
+                text=True,
+                check=True,
+                cwd=cwd,
+            )
+        except Exception as e:  # noqa: BLE001 - try the next anchor, report all at the end
+            errors.append(f"{cwd or os.getcwd()}: {e}")
+            continue
+        # git_common_dir is usually /path/to/main/.git; its parent is the main checkout root.
+        return Path(res.stdout.strip()).resolve().parent
+    raise ValueError(f"Failed to resolve main checkout via git: {'; '.join(errors)}")
+
+
 def resolve_durable_root(configured: Optional[str], *, worktree_base_path: str) -> Path:
     """Resolve and validate the telemetry root, or raise ValueError.
 
@@ -126,34 +222,7 @@ def resolve_durable_root(configured: Optional[str], *, worktree_base_path: str) 
             raise ValueError(f"Configured telemetry path must be absolute: {configured!r}")
         resolved = path.resolve()
     else:
-        # Ask git from *worktree_base_path* first, NOT only the process cwd: importing
-        # navconfig does `os.chdir(BASE_DIR)`, so an MCP server launched from another
-        # repo's venv (querysource served by ai-parrot's `parrot`) has its cwd moved to
-        # the venv's project and would file that repo's telemetry under the wrong
-        # checkout — where FEAT ids collide. The process cwd stays as the fallback.
-        anchor = Path(worktree_base_path)
-        while not anchor.exists() and anchor != anchor.parent:
-            anchor = anchor.parent
-        errors: List[str] = []
-        resolved = None
-        for cwd in (str(anchor), None):
-            try:
-                res = subprocess.run(
-                    ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                    cwd=cwd,
-                )
-            except Exception as e:  # noqa: BLE001 - try the next anchor, report all at the end
-                errors.append(f"{cwd or os.getcwd()}: {e}")
-                continue
-            # git_common_dir is usually /path/to/main/.git; its parent is the main checkout root.
-            main_checkout = Path(res.stdout.strip()).resolve().parent
-            resolved = (main_checkout / "artifacts" / "logs" / "sdd-coder-usage").resolve()
-            break
-        if resolved is None:
-            raise ValueError(f"Failed to resolve main checkout via git: {'; '.join(errors)}")
+        resolved = (resolve_main_checkout(worktree_base_path) / "artifacts" / "logs" / "sdd-coder-usage").resolve()
 
     wt_base = Path(worktree_base_path).resolve()
     # Reject when the resolved path == worktree_base_path or is under it
@@ -241,7 +310,8 @@ def build_attempt_row(
         backend=record.backend,
         configured_model=record.model,  # configured_model maps to record.model
         resolved_model=getattr(record, "resolved_model", record.model),
-        duration_s=record.duration_s,
+        # An empty `ended_at` means the span was never observed: unknown, not zero.
+        duration_s=record.duration_s or (None if getattr(record, "ended_at", None) == "" else 0.0),
         turns=getattr(record, "turns", 0),
         terminal=getattr(record, "terminal", "completed"),
         error_class=getattr(record, "error_class", ""),
@@ -265,6 +335,13 @@ def build_attempt_row(
         total_cost_usd=total_cost_usd,
         cost_source=cost_source,
         cost_coverage=cost_coverage,
+        routing_band=getattr(record, "routing_band", None),
+        classification=getattr(record, "classification", None),
+        total_points=getattr(record, "total_points", None),
+        component_points=getattr(record, "component_points", None),
+        seat_tier=getattr(record, "seat_tier", None),
+        dispatch_ordinal=getattr(record, "dispatch_ordinal", None),
+        escalated_from=getattr(record, "escalated_from", ""),
     )
 
 

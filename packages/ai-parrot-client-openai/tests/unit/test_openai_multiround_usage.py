@@ -223,6 +223,8 @@ async def _make_responses_client(raw_responses):
     mock_client_instance = MagicMock()
     mock_client_instance.responses.create = AsyncMock(side_effect=raw_responses)
     client.get_client = AsyncMock(return_value=mock_client_instance)
+    # Pin Responses routing explicitly: the Responses-only model list changes over time (TASK-4589 removed o3).
+    client._is_responses_model = lambda model: True
     await client._ensure_client()
     return client
 
@@ -238,7 +240,7 @@ class TestOpenAIResponsesPathAccumulation:
         client = await _make_responses_client(raw_responses)
         round_events = _capture(client, ClientRoundEvent)
 
-        # "o3" is in RESPONSES_ONLY_MODELS, routing ask() through _responses_completion.
+        # Routing is pinned by _make_responses_client; the model id is incidental.
         msg = await client.ask("weather?", model="o3", use_tools=True)
         await asyncio.sleep(0)
 

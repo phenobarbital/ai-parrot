@@ -1,0 +1,36 @@
+### 2.2 Constraints Discovered
+
+- **The server accepts invalid rows** (*reproduced*, 3.0.2 and 3.1.2). An empty row, a missing required child, text in a number and a value below the minimum all pass. A count of 3 with one row also passes. *Implication*: the web app cannot be the only check. *Evidence*: F003
+- **No condition runs per row** (*reproduced* in the web app). *Implication*: both engines need the same scope rule: own entry first, then the form. *Evidence*: F004
+- **A row error does not stop the submit** (*reproduced*). `handleSubmit` drops errors whose id is not a visible field id, and row errors are named `names[0]`. *Implication*: this affects `Array` fields already in use, and is repaired in this feature: row errors must block the submit, and the screen must scroll to the entry. *Evidence*: F006
+- **A group inside a row leaks into the form** (*reproduced*). Its children write their answers to the form root as well, so the entries overwrite each other there. *Implication*: only a group **inside a row** may stop doing this. For an ordinary group, root answers are the contract that the server validator and the FieldSync photo code rely on. *Evidence*: F003, F006, F009
+- **`FormField` forbids unknown keys.** *Implication*: a formdesigner without `RepeatConfig` rejects a form that has it. FieldSync must run the new release before the designer can save a Loop. *Evidence*: F002
+- **`form_data` accepts several rows per question.** Its key is `(submission_id, column_name, column_id)` in the shape FieldSync creates. *Implication*: `column_id` must stay unique and deterministic once rows multiply, and adopted tenants need a catalog check. *Evidence*: F007
+- **Photos in a row are only half supported** (*reproduced*). They are not counted and have no usable download link, because the link holds one field id and one index. On a revision the file is kept only if the photo comes back with its `photo_uuid`. *Evidence*: F009
+
+### Resolved (Juan, 2026-12-22)
+
+- [x] **Question type or new condition?** — *Resolved*: Neither a single question nor a condition: a container of questions that repeats.
+  *Resolves claims*: C1
+- [x] **The rep lowers the number and entries already have answers. Which are removed?** — *Resolved*: The rep chooses which entries to delete. Empty entries are removed without asking.
+  *Resolves claims*: C6
+- [x] **How are the answers stored in form_data?** — *Resolved*: One row per question and per repetition, with a new entry_number column. Normal questions leave it empty.
+  *Resolves claims*: C4
+- [x] **How does the report look?** — *Resolved*: One table, the same in Excel and CSV, with one row per entry. No extra sheet and no ZIP. Submission data (id, rep, store, dates) is repeated in every row; answers outside the Loop appear only in the first row of the submission, so totals are not inflated. This replaces the separate sheet chosen earlier the same day.
+  *Resolves claims*: C5
+- [x] **Import Network Ninja survey blocks?** — *Resolved*: Out of scope for now.
+  *Resolves claims*: C8
+- [x] **A Loop inside a Loop?** — *Resolved*: Not for now.
+  *Resolves claims*: C1
+- [x] **Do photo questions inside a Loop ship in the first version?** — *Resolved*: Yes. A photo in any entry must be shown, counted and downloadable, and must survive a revision.
+  *Resolves claims*: C7
+- [x] **The Array submit defect: separate hotfix or here?** — *Resolved*: Here. It is repaired completely as part of this feature, with no separate hotfix.
+  *Resolves claims*: C6
+- [x] **What does the server check in each entry?** — *Resolved*: The same as in the rest of the form: required, type, minimum and maximum, skipping questions hidden in that entry. It rejects a number that does not match the entries, and each error names its entry. Forms that already use Array are listed before the release.
+  *Resolves claims*: C2
+- [x] **How are entries kept apart?** — *Resolved*: Each entry holds its own answers, errors and conditions. Ordinary groups outside a Loop keep working as today.
+  *Resolves claims*: C6
+- [x] **Two additions shown in the mock** — *Resolved*: Approved: a configurable maximum of entries, and Remove also lowers the number when the loop is driven by a number.
+  *Resolves claims*: C6
+- [x] **Is `RepeatConfig` on `FormField` acceptable, or should the block live elsewhere?** — *Resolved*: a typed, optional key on `FormField`. The formdesigner maintainer reviews it in the feature PR and can ask for changes there.
+  *Resolves claims*: C9

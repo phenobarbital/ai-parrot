@@ -22,6 +22,17 @@ logger = logging.getLogger(__name__)
 Guard = Callable[[dict[str, Any]], None]
 """Raises PermissionError to deny a call, ValueError for a malformed argument."""
 
+ResultGuard = Callable[[dict[str, Any], Any], None]
+"""Check one call's guarded kwargs and the inner tool's raw result; raise PermissionError to withhold it."""
+
+
+@dataclass(frozen=True)
+class NamedGuard:
+    """What a GuardFactory may return when its guard also (or only) checks results."""
+
+    arguments: Guard | None = None
+    result: ResultGuard | None = None
+
 
 class SourceUnavailable(RuntimeError):
     """Raised by a toolkit factory; ``str(exc)`` is a safe, user-visible reason."""
@@ -30,7 +41,14 @@ class SourceUnavailable(RuntimeError):
 class PolicyGuardedTool(AbstractTool):
     """Wrap a local read-only tool; run ontology guards before it; keep its framework gates."""
 
-    def __init__(self, inner: AbstractTool, guards: Sequence[Guard] = (), *, policy_note: str | None = None) -> None:
+    def __init__(
+        self,
+        inner: AbstractTool,
+        guards: Sequence[Guard] = (),
+        *,
+        result_guards: Sequence[ResultGuard] = (),
+        policy_note: str | None = None,
+    ) -> None:
         """Copy the inner tool's identity and gate metadata; append ``Ontology policy: <note>``.
 
         Raises:
@@ -52,6 +70,7 @@ class PolicyGuardedTool(AbstractTool):
 
         self._inner = inner
         self._guards = tuple(guards)
+        self._result_guards = tuple(result_guards)
         self.args_schema = inner.args_schema
         self.studio_hidden_args = inner.studio_hidden_args
         if hasattr(inner, "input_schema"):
@@ -80,7 +99,7 @@ class PolicyGuardedTool(AbstractTool):
         return route
 
     async def _execute(self, **kwargs: Any) -> Any:
-        """Run every guard, then the inner tool with this call's permission context."""
+        """Run every argument guard, the inner tool with this call's permission context, then every result guard."""
         for guard in self._guards:
             guard(kwargs)
         # _execute() is called directly below, so open the inner tool's lazy resources here.
@@ -88,9 +107,12 @@ class PolicyGuardedTool(AbstractTool):
             await self._inner._ensure_open()
         self._inner._current_pctx = self._current_pctx
         try:
-            return await self._inner._execute(**kwargs)
+            result = await self._inner._execute(**kwargs)
         finally:
             self._inner._current_pctx = None
+        for result_guard in self._result_guards:
+            result_guard(kwargs, result)
+        return result
 
 
 @dataclass
@@ -155,8 +177,8 @@ class ToolBuildRequest:
 ToolkitFactory = Callable[[ToolBuildRequest], Awaitable[AbstractToolkit]]
 """Return a request-owned toolkit and register resource ownership before fallible setup awaits."""
 
-GuardFactory = Callable[[ToolGrant, Sequence[GraphPolicy], Principal], Guard]
-"""Build a named guard from one compatible grant and the policies granting its exact tool."""
+GuardFactory = Callable[[ToolGrant, Sequence[GraphPolicy], Principal], Guard | NamedGuard]
+"""Build a named guard (an argument Guard, or a NamedGuard with argument and/or result checks) from one grant."""
 
 _GENERIC_UNAVAILABLE = "unavailable: source is currently unavailable."
 
@@ -312,8 +334,8 @@ class OntologyToolBuilder:
                     granting_policies = tuple(
                         sorted(policies_by_pair[pair].values(), key=lambda policy: policy.policy_id)
                     )
-                    guards, policy_note = self._guards_for(grant, granting_policies, principal)
-                    wrapped = PolicyGuardedTool(original, guards, policy_note=policy_note)
+                    guards, result_guards, policy_note = self._guards_for(grant, granting_policies, principal)
+                    wrapped = PolicyGuardedTool(original, guards, result_guards=result_guards, policy_note=policy_note)
                     if wrapped.name in exposed_names:
                         raise ValueError(f"Duplicate exposed ontology tool name {wrapped.name!r}")
                     exposed_names.add(wrapped.name)
@@ -388,8 +410,8 @@ class OntologyToolBuilder:
 
     def _guards_for(
         self, grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal
-    ) -> tuple[list[Guard], str]:
-        """Return declarative guards in fixed order and a human-readable policy note."""
+    ) -> tuple[list[Guard], list[ResultGuard], str]:
+        """Return argument and result guards in fixed order plus a human-readable policy note."""
         guards: list[Guard] = []
         notes: list[str] = []
 
@@ -417,11 +439,19 @@ class OntologyToolBuilder:
             guards.append(self._max_rows_guard(grant.max_rows_argument, max_rows))
             notes.append(f"{grant.max_rows_argument} must be an integer no greater than {max_rows}")
 
+        result_guards: list[ResultGuard] = []
         for guard_name in grant.guards:
-            guards.append(self._guard_factories[guard_name](grant, policies, principal))
+            built = self._guard_factories[guard_name](grant, policies, principal)
+            if isinstance(built, NamedGuard):
+                if built.arguments is not None:
+                    guards.append(built.arguments)
+                if built.result is not None:
+                    result_guards.append(built.result)
+            else:
+                guards.append(built)
             notes.append(f"named guard {guard_name!r} applies")
 
-        return guards, "; ".join(notes) or "authorized by an ontology operation"
+        return guards, result_guards, "; ".join(notes) or "authorized by an ontology operation"
 
     @staticmethod
     def _allowed_from_guard(allowed_by_argument: Mapping[str, Sequence[str]]) -> Guard:

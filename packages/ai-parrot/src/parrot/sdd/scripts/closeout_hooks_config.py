@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import shlex
+import sys
 import tomllib
 from enum import Enum
 from pathlib import Path
@@ -14,6 +16,7 @@ CONFIG_PATH: str = ".parrot/sdd_hooks.toml"
 EVENTS: tuple[str, ...] = ("pre_pr", "post_pr", "on_failure")
 NON_BLOCKING_EVENTS: frozenset[str] = frozenset({"post_pr", "on_failure"})
 KNOWN_BUILTINS: frozenset[str] = frozenset({"jira.transition", "telegram.send", "push.send", "webhook.post"})
+SECRET_CHECK_NAME: str = "secret-leaks"
 PUSH_PROVIDERS: frozenset[str] = frozenset({"ntfy", "gotify"})
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _FEAT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -153,3 +156,28 @@ def load_hooks(root: Path) -> HooksConfig:
             names.add(hook.name)
             _validate_hook(event, hook)
     return config
+
+
+def with_default_hooks(config: HooksConfig) -> HooksConfig:
+    """Return ``config`` with the secret-leak check first in ``pre_pr``.
+
+    The check is a default, not a seeded file: ``.parrot/`` is git-ignored, so a file would be missing from worktrees
+    and the check would silently not run. A ``pre_pr`` hook of the same name, enabled or not, replaces it.
+
+    Args:
+        config: The repository's declared hooks.
+
+    Returns:
+        The hooks to dispatch.
+    """
+    if any(hook.name == SECRET_CHECK_NAME for hook in config.pre_pr):
+        return config
+    # This interpreter, not ``parrot`` from PATH: the check must be the dispatcher's own version. -P keeps the
+    # worktree (the hook's cwd) from shadowing the installed package.
+    check = HookSpec(
+        name=SECRET_CHECK_NAME,
+        kind=HookKind.COMMAND,
+        run=f"{shlex.quote(sys.executable)} -P -m parrot.sdd.scripts.check_secret_leaks",
+        blocking=True,
+    )
+    return config.model_copy(update={"pre_pr": [check, *config.pre_pr]})

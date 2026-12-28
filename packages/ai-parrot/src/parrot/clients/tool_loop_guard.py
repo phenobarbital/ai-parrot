@@ -173,6 +173,11 @@ class ToolLoopGuard:
         return self._config.enabled and not self._suspended
 
     @property
+    def has_efficiency(self) -> bool:
+        """Return ``True`` when request-local efficiency state is attached (whatever ``enabled`` says)."""
+        return self._efficiency is not None
+
+    @property
     def config(self) -> ToolLoopGuardConfig:
         """Return the active ``ToolLoopGuardConfig``."""
         return self._config
@@ -276,7 +281,7 @@ class ToolLoopGuard:
             and all(d.duplicate_blocked or d.exhausted for d in round_decisions)
         )
 
-    def _attach_efficiency(
+    def attach_efficiency(
         self,
         policy: ToolEfficiencyPolicy,
         *,
@@ -286,7 +291,7 @@ class ToolLoopGuard:
         """Attach request-local efficiency state; ``max_rounds`` is already the minimum of every ceiling."""
         self._efficiency = _EfficiencyState(policy=policy, max_rounds=max(1, max_rounds), coverage=coverage)
 
-    def _memo_get(self, key: str) -> Optional[ToolResult]:
+    def memo_get(self, key: str) -> Optional[ToolResult]:
         """Return a deep copy of a stored successful read, or ``None`` (no state, disabled, or miss)."""
         if not self.enabled or self._efficiency is None:
             return None
@@ -295,7 +300,7 @@ class ToolLoopGuard:
             return None
         return stored.model_copy(deep=True)
 
-    def _memo_put(self, key: str, result: ToolResult) -> bool:
+    def memo_put(self, key: str, result: ToolResult) -> bool:
         """Store a qualifying result; return ``False`` when it is not stored (unsafe, oversized or unserializable)."""
         if not self.enabled or self._efficiency is None:
             return False
@@ -320,17 +325,17 @@ class ToolLoopGuard:
             memo.popitem(last=False)
         return True
 
-    def _memo_invalidate(self) -> None:
+    def memo_invalidate(self) -> None:
         """Drop every stored read (a mutation, manifest or scope change happened)."""
         if self._efficiency is not None:
             self._efficiency.memo.clear()
 
-    def _record_round_result(self, tool: Any, result: Any) -> None:
+    def record_round_result(self, tool: Any, result: Any) -> None:
         """Record one dispatch of the current round; a non-ToolResult is recorded as untrusted (``None``)."""
         if self._efficiency is not None:
             self._efficiency.round_records.append((tool, result if isinstance(result, ToolResult) else None))
 
-    def _close_efficiency_round(self, expected: Optional[int] = None) -> Tuple[bool, bool]:
+    def close_efficiency_round(self, expected: Optional[int] = None) -> Tuple[bool, bool]:
         """Return ``(complete, pending_required)`` for the round just executed and start a new round.
 
         ``expected`` is the number of calls the model requested this round. A call that never reached the
@@ -344,12 +349,12 @@ class ToolLoopGuard:
         self._efficiency.last_verdict = verdict
         return verdict
 
-    def _final_round_verdict(self) -> Tuple[bool, bool]:
+    def final_round_verdict(self) -> Tuple[bool, bool]:
         """Verdict for the request's last round: close pending records, else reuse the last closed verdict."""
         if self._efficiency is None:
             return False, False
         if self._efficiency.round_records:
-            return self._close_efficiency_round()
+            return self.close_efficiency_round()
         return self._efficiency.last_verdict
 
     def _judge_round(
@@ -490,12 +495,12 @@ _ACTIVE_EFFICIENCY_GUARD: ContextVar[Optional["ToolLoopGuard"]] = ContextVar(
 )
 
 
-def _bind_active_guard(guard: Optional[ToolLoopGuard]) -> Token:
+def bind_active_guard(guard: Optional[ToolLoopGuard]) -> Token:
     """Expose ``guard`` to ToolManager for one dispatch; return the reset token."""
     return _ACTIVE_EFFICIENCY_GUARD.set(guard)
 
 
-def _reset_active_guard(token: Token) -> None:
+def reset_active_guard(token: Token) -> None:
     """Restore the previous active guard; tolerate a token from another context."""
     try:
         _ACTIVE_EFFICIENCY_GUARD.reset(token)
@@ -506,7 +511,7 @@ def _reset_active_guard(token: Token) -> None:
         _ACTIVE_EFFICIENCY_GUARD.set(None if previous is Token.MISSING else previous)
 
 
-def _active_efficiency_guard() -> Optional[ToolLoopGuard]:
+def active_efficiency_guard() -> Optional[ToolLoopGuard]:
     """Return the guard of the current dispatch only when it carries enabled efficiency state."""
     guard = _ACTIVE_EFFICIENCY_GUARD.get()
     if guard is None or not guard.enabled or guard._efficiency is None:

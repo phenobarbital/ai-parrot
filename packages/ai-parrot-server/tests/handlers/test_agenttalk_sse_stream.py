@@ -1004,6 +1004,13 @@ def _chunked_message(recorder: _Recorder) -> dict[str, Any]:
     return json.loads(recorder.body.split(b"\n\x00", maxsplit=1)[1])
 
 
+def _final_message(recorder: _Recorder, sse: bool) -> dict[str, Any]:
+    """Return the final envelope of a stream in either framing."""
+    if sse:
+        return next(data for event, data in _frames(recorder) if event == "message")
+    return _chunked_message(recorder)
+
+
 async def test_stream_message_carries_data(monkeypatch: pytest.MonkeyPatch) -> None:
     """A final message with data delivers it under ``data`` in the SSE message event (AC1)."""
     recorder = await _stream(monkeypatch, _Bot(_message({"rows": [1, 2]})), sse=True)
@@ -1024,14 +1031,36 @@ async def test_stream_data_parity_between_framings(monkeypatch: pytest.MonkeyPat
     assert sse_message == chunked_message
 
 
-async def test_stream_data_dataframe_becomes_records(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A DataFrame arrives as a list of row dicts (AC3)."""
+@pytest.mark.parametrize("sse", [True, False])
+async def test_stream_data_dataframe_becomes_records(monkeypatch: pytest.MonkeyPatch, sse: bool) -> None:
+    """A DataFrame arrives as a list of row dicts (AC3).
+
+    Covers string labels, integer labels, and mixed-type labels that normalize
+    to unique strings without collision.
+    """
     import pandas as pd
 
+    # String labels (original case)
     frame = pd.DataFrame({"a": [1, 2], "b": ["x", "y"]})
-    recorder = await _stream(monkeypatch, _Bot(_message(frame)), sse=True)
-    message = next(data for event, data in _frames(recorder) if event == "message")
+    recorder = await _stream(monkeypatch, _Bot(_message(frame)), sse=sse)
+    message = _final_message(recorder, sse)
     assert message["data"] == [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
+
+    # Integer labels (normalized to strings)
+    frame_int = pd.DataFrame({0: [1, 2], 1: ["x", "y"]})
+    recorder_int = await _stream(monkeypatch, _Bot(_message(frame_int)), sse=sse)
+    message_int = _final_message(recorder_int, sse)
+    assert message_int["data"] == [{"0": 1, "1": "x"}, {"0": 2, "1": "y"}]
+
+    # Mixed labels (normalized to unique strings)
+    frame_mixed = pd.DataFrame({"a": [1, 2], 1: ["x", "y"]})
+    recorder_mixed = await _stream(monkeypatch, _Bot(_message(frame_mixed)), sse=sse)
+    message_mixed = _final_message(recorder_mixed, sse)
+    assert message_mixed["data"] == [{"a": 1, "1": "x"}, {"a": 2, "1": "y"}]
+
+    # Original frame immutability: verify original columns unchanged
+    assert list(frame_int.columns) == [0, 1]
+    assert list(frame_mixed.columns) == ["a", 1]
 
 
 async def test_stream_data_model_becomes_json(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1062,7 +1091,12 @@ async def test_stream_without_data_has_no_data_key(monkeypatch: pytest.MonkeyPat
 
 
 async def test_stream_unserializable_data_is_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unencodable value is omitted with a marker; the stream still completes (AC5, AC6)."""
+    """An unencodable value is omitted with a marker; the stream still completes (AC5, AC6).
+
+    Covers unsupported values, colliding column labels (e.g., integer 1 and string "1"),
+    and verifies original DataFrame immutability.
+    """
+    import pandas as pd
 
     class Secret:
         def __repr__(self) -> str:
@@ -1076,8 +1110,9 @@ async def test_stream_unserializable_data_is_omitted(monkeypatch: pytest.MonkeyP
     real_encoder = agent_module.json_encoder
     monkeypatch.setattr(agent_module, "json_encoder", _reject)
     logger = MagicMock()
-    recorder = await _stream(monkeypatch, _Bot(_message({"k": Secret()})), sse=True, logger=logger)
 
+    # Unsupported value case
+    recorder = await _stream(monkeypatch, _Bot(_message({"k": Secret()})), sse=True, logger=logger)
     frames = _frames(recorder)
     assert [event for event, _ in frames] == ["chunk", "chunk", "message", "done"]
     message = frames[2][1]
@@ -1087,3 +1122,14 @@ async def test_stream_unserializable_data_is_omitted(monkeypatch: pytest.MonkeyP
     logged = logger.warning.call_args.args[0] % logger.warning.call_args.args[1:]
     assert "dict" in logged
     assert "SECRET-VALUE" not in logged
+
+    # Colliding column labels: integer 1 and string "1" both normalize to "1"
+    frame_collision = pd.DataFrame({1: [1, 2], "1": ["x", "y"]})
+    original_columns = list(frame_collision.columns)
+    for sse in (True, False):
+        recorder_collision = await _stream(monkeypatch, _Bot(_message(frame_collision)), sse=sse)
+        message_collision = _final_message(recorder_collision, sse)
+        assert "data" not in message_collision
+        assert message_collision["data_omitted"] == "not_serializable"
+    # Original frame must be unchanged
+    assert list(frame_collision.columns) == original_columns

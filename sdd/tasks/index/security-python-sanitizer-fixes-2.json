@@ -1,0 +1,93 @@
+{
+  "feature": "security-python-sanitizer-fixes-2",
+  "feature_id": "FEAT-1066",
+  "spec": "sdd/specs/security-python-sanitizer-fixes-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-20T10:59:01.958063+00:00",
+  "completed_at": "2026-12-20T16:00:40+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/test_pythonrepl_security.py",
+          "packages/ai-parrot/tests/repl_worker/test_e2e.py",
+          "packages/ai-parrot/tests/repl_worker/test_fs_isolation.py",
+          "packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:744abfe507e50328fa938bd9b65436ffd014649029d27c26f98c4acbad78535b"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6699",
+      "slug": "repl-io-gate",
+      "title": "Extend categorical REPL I/O denial",
+      "feature_id": "FEAT-1066",
+      "feature": "security-python-sanitizer-fixes-2",
+      "spec": "sdd/specs/security-python-sanitizer-fixes-2.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "M1: categorical gate: modifies its own source and regression test files independently.",
+      "assigned_to": null,
+      "started_at": "2026-12-20T16:41:00+00:00",
+      "completed_at": "2026-12-20T16:00:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6699-repl-io-gate.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6700",
+      "slug": "private-repl-confinement",
+      "title": "Confine private REPL worker filesystem",
+      "feature_id": "FEAT-1066",
+      "feature": "security-python-sanitizer-fixes-2",
+      "spec": "sdd/specs/security-python-sanitizer-fixes-2.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "M2: private worker confinement: modifies its own source and regression test files independently.",
+      "assigned_to": null,
+      "started_at": "2026-12-20T16:41:00+00:00",
+      "completed_at": "2026-12-20T16:00:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6700-private-repl-confinement.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6701",
+      "slug": "repl-report-csp",
+      "title": "Sandbox served REPL report HTML",
+      "feature_id": "FEAT-1066",
+      "feature": "security-python-sanitizer-fixes-2",
+      "spec": "sdd/specs/security-python-sanitizer-fixes-2.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "M3: report response sandbox: modifies its own source and regression test files independently.",
+      "assigned_to": null,
+      "started_at": "2026-12-20T16:41:00+00:00",
+      "completed_at": "2026-12-20T16:00:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6701-repl-report-csp.md",
+      "verification": "verified"
+    }
+  ]
+}

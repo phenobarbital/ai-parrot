@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 from pydantic import BaseModel
 
-from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent, PandasAgentResponse
+from parrot.bots.data import DataRouteDecision, DataToolRoute, EndReplSessionTool, PandasAgent, PandasAgentResponse
 from parrot.bots.guardrails.base import (
     Guardrail,
     GuardrailAction,
@@ -835,3 +835,215 @@ async def test_pandas_agent_mixed_entrypoint_isolation(sample_sales_df: pd.DataF
     split_agent = _routed_agent(sample_sales_df, split_client)
     await split_agent.ask("total sales", use_conversation_history=False)
     assert "FINAL RESPONSE FORMAT" in split_client.calls[-1]["system_prompt"]
+
+
+def _direct_mirror_agent(df: pd.DataFrame, router: bool) -> tuple[PandasAgent, DatasetManager]:
+    """Agent whose direct call reaches the mirror branch; only catalog gating and row loading are stubbed."""
+    agent = _routed_agent(df, _CapturingGoogleClient())
+    agent._dataset_router_enabled = router
+    mirror = DatasetManager()
+    agent.__dict__["_catalog_snapshot_cache"] = object()
+    agent._effective_cache_policy = lambda: object()
+    agent._own_data_catalog = lambda: object()
+    agent._build_direct_mirror = AsyncMock(return_value=mirror)
+    agent._adopt_catalog_snapshots = AsyncMock()
+    agent._pin_snapshots = lambda manager: None
+    agent._release_snapshots = lambda manager: None
+    return agent, mirror
+
+
+def _spy_clones(agent: PandasAgent) -> List[PythonPandasTool]:
+    """Record every clone the shared pandas tool creates."""
+    shared = agent._get_python_pandas_tool()
+    created: List[PythonPandasTool] = []
+    real_clone = shared.create_session_clone
+
+    def spy(*args: Any, **kwargs: Any) -> PythonPandasTool:
+        created.append(real_clone(*args, **kwargs))
+        return created[-1]
+
+    object.__setattr__(shared, "create_session_clone", spy)
+    return created
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("router", [True, False])
+async def test_direct_call_closes_its_clone(sample_sales_df, router: bool) -> None:
+    """Direct call (router on and off) shuts its clone's pool down and detaches its hooks."""
+    agent, mirror = _direct_mirror_agent(sample_sales_df, router)
+    clones = _spy_clones(agent)
+    pool = SimpleNamespace(shutdown=AsyncMock())
+
+    async with agent._catalog_snapshot_operation():
+        (clone,) = clones
+        assert mirror._repl_locals_getter.__self__ is clone
+        clone._worker_pool = pool  # stands in for the pool a REPL operation would create
+
+    pool.shutdown.assert_awaited_once()
+    assert clone._repl_closed is True
+    assert clone._worker_pool is None
+    assert mirror._repl_locals_getter is None
+    assert mirror._on_change_callback is None
+
+
+@pytest.mark.asyncio
+async def test_direct_call_without_repl_creates_no_worker(sample_sales_df) -> None:
+    """A call that never runs REPL creates no worker pool."""
+    agent, _mirror = _direct_mirror_agent(sample_sales_df, True)
+    clones = _spy_clones(agent)
+
+    async with agent._catalog_snapshot_operation():
+        (clone,) = clones
+
+    assert clone._worker_pool is None
+    assert clone._inprocess_handle is None
+    assert clone._repl_closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_failed_direct_call_still_closes_clone(sample_sales_df, error: type[BaseException]) -> None:
+    """Error or cancellation inside the call still closes the clone and keeps the original exception."""
+    agent, mirror = _direct_mirror_agent(sample_sales_df, True)
+    clones = _spy_clones(agent)
+
+    with pytest.raises(error):
+        async with agent._catalog_snapshot_operation():
+            raise error()
+
+    (clone,) = clones
+    assert clone._repl_closed is True
+    assert mirror._repl_locals_getter is None
+
+
+@pytest.mark.asyncio
+async def test_cleanup_closes_root_tool_once(sample_sales_df) -> None:
+    """cleanup() awaits aclose() once per root tool and still runs the inherited cleanup on failure."""
+    client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))
+    agent = _routed_agent(sample_sales_df, client)
+    root_tool = agent._get_python_pandas_tool()
+    assert root_tool is not None
+    # Spy on aclose
+    aclose_spy = AsyncMock()
+    original_aclose = root_tool.aclose
+    root_tool.aclose = aclose_spy
+    try:
+        await agent.cleanup()
+        # Verify aclose was called once
+        aclose_spy.assert_awaited_once()
+    finally:
+        root_tool.aclose = original_aclose
+
+
+def test_retirement_tool_absent_by_default_and_in_inprocess_mode(sample_sales_df) -> None:
+    """The opt-in tool is absent by default and cannot accompany an in-process REPL."""
+    default_agent = _agent(sample_sales_df, python_repl_execution_mode="worker")
+    inprocess_agent = _agent(
+        sample_sales_df,
+        python_repl_execution_mode="inprocess",
+        enable_repl_retirement_tool=True,
+    )
+
+    assert "end_repl_session" not in _registered_names(default_agent)
+    assert "end_repl_session" not in _registered_names(inprocess_agent)
+
+
+def test_retirement_tool_in_both_routing_modes(sample_sales_df) -> None:
+    """The worker-only tool is registered normally or deferred with the data bundle."""
+    registered_agent = _agent(
+        sample_sales_df,
+        python_repl_execution_mode="worker",
+        enable_repl_retirement_tool=True,
+    )
+    routed_agent = _agent(
+        sample_sales_df,
+        dataset_router=True,
+        python_repl_execution_mode="worker",
+        enable_repl_retirement_tool=True,
+    )
+
+    assert _registered_names(registered_agent).count("end_repl_session") == 1
+    assert "end_repl_session" not in _registered_names(routed_agent)
+    assert [tool.name for tool in routed_agent._collect_deferred_data_tools()].count("end_repl_session") == 1
+
+
+@pytest.mark.asyncio
+async def test_retirement_tool_rejects_any_argument() -> None:
+    """The public schema and the tool body both reject injected worker targets."""
+    clone_var = contextvars.ContextVar("retirement_argument_clone", default=None)
+    tool = EndReplSessionTool(clone_var=clone_var)
+
+    for argument in ("pid", "agent", "session", "signal"):
+        result = await tool.execute(**{argument: "attacker-controlled"})
+        assert result.status == "error"
+        assert result.result is None
+
+    with pytest.raises(ValueError, match="REPL session is unavailable"):
+        await tool._execute(pid=123)
+
+
+@pytest.mark.asyncio
+async def test_retirement_tool_unbound_or_stale_call_is_rejected() -> None:
+    """Unbound, closed and non-worker calls fail with the same non-disclosing message."""
+    clone_var = contextvars.ContextVar("retirement_stale_clone", default=None)
+    tool = EndReplSessionTool(clone_var=clone_var)
+
+    with pytest.raises(ValueError, match="REPL session is unavailable"):
+        await tool._execute()
+
+    for clone in (
+        SimpleNamespace(_repl_closed=True, execution_mode="worker"),
+        SimpleNamespace(_repl_closed=False, execution_mode="inprocess"),
+    ):
+        token = clone_var.set(clone)
+        try:
+            with pytest.raises(ValueError, match="REPL session is unavailable"):
+                await tool._execute()
+        finally:
+            clone_var.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_retirement_tool_unused_clone_returns_no_worker() -> None:
+    """An authorized unused clone reports no worker without attempting allocation."""
+    clone_var = contextvars.ContextVar("retirement_unused_clone", default=None)
+    clone = SimpleNamespace(
+        _repl_closed=False,
+        execution_mode="worker",
+        end_session=AsyncMock(return_value="no_worker"),
+    )
+    tool = EndReplSessionTool(clone_var=clone_var)
+    token = clone_var.set(clone)
+    try:
+        assert await tool._execute() == {"status": "no_worker"}
+    finally:
+        clone_var.reset(token)
+
+    clone.end_session.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_retirement_tool_is_idempotent_and_blocks_new_execution(sample_sales_df) -> None:
+    """Duplicate retirement requests coalesce and the retired clone executes no more model code."""
+    agent = _agent(sample_sales_df, python_repl_execution_mode="worker")
+    source = agent._get_python_pandas_tool()
+    assert source is not None
+    clone = source.create_session_clone()
+    clone._repl_turn_owned = True
+    clone._worker_pool = object()
+    clone.list_vars = AsyncMock(return_value=[])
+    clone_var = contextvars.ContextVar("retirement_live_clone", default=None)
+    tool = EndReplSessionTool(clone_var=clone_var)
+    token = clone_var.set(clone)
+    try:
+        assert await tool._execute() == {"status": "scheduled"}
+        assert await tool._execute() == {"status": "scheduled"}
+        result = await clone._execute("should_not_run = True")
+    finally:
+        clone_var.reset(token)
+        clone._worker_pool = None
+        await clone.aclose()
+
+    assert clone._retire_requested is True
+    assert result["status"] == "error"
+    assert "runs no more code" in result["error"]

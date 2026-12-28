@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+import subprocess
 import sys
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
@@ -31,13 +32,15 @@ logger = logging.getLogger(__name__)
 
 CACHE_FILENAME: str = "parrot-test-scope-green.json"
 CACHE_SCHEMA: int = 1
-SELECTOR_VERSION: str = "feat-699.1"
+SELECTOR_VERSION: str = "feat-699.2"
 
 _GREEN_STATUSES = frozenset({"passed", "skipped"})
 #: A test that drives a JS toolchain: it imports the repo's ``_vitest`` helper or resolves node/pnpm/npx.
 _JS_TOOLCHAIN_RE = re.compile(
     r"""^\s*from\s+[\w.]*_vitest\s+import\b|\bwhich\(\s*["'](?:node|pnpm|npx)["']\s*\)""", re.MULTILINE
 )
+#: A quoted file name with a data/document suffix: a file the test may read besides the Python it imports.
+_DATA_LITERAL_RE = re.compile(r"""["']([^"'\n]+\.(?:md|mdx|rst|txt|ya?ml|json|toml|ini|cfg|sql|html|csv|sh))["']""")
 
 
 def cache_namespace(*, feature_id: str, base_ref: str, contract_digest: str) -> str:
@@ -102,6 +105,22 @@ def _runs_js_toolchain(path: Path) -> bool:
         return True
 
 
+def _referenced_files(worktree: Path, source: str) -> list[str] | None:
+    """Tracked files a test source names by a quoted data file name; None when they cannot be listed.
+
+    A literal matches every tracked path ending in it at a ``/`` boundary, so ``root / "wiki" / "page.md"``
+    is covered by ``"page.md"``. Names matching no tracked file (temporary files) add no input.
+    """
+    literals = {match.removeprefix("./") for match in _DATA_LITERAL_RE.findall(source)}
+    if not literals:
+        return []
+    proc = subprocess.run(["git", "ls-files", "-z"], cwd=worktree, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return None
+    suffixes = tuple(f"/{literal}" for literal in literals)
+    return sorted(path for path in proc.stdout.split("\0") if path and (path in literals or path.endswith(suffixes)))
+
+
 def _manifest(
     worktree: Path, target: str, marker_expression: str, imports: Mapping[str, list[str]]
 ) -> dict[str, str] | None:
@@ -131,6 +150,13 @@ def _manifest(
         and parts[0] == "packages"
         and not add(f"pyproject:{parts[1]}", f"packages/{parts[1]}/pyproject.toml")
     ):
+        return None
+    try:
+        source = (worktree / file_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    referenced = _referenced_files(worktree, source)
+    if referenced is None or not all(add(f"data:{path}", path) for path in referenced):
         return None
     for module in sorted(imports.get(file_path, ())):
         paths = _module_paths(worktree, module)
@@ -261,6 +287,24 @@ def _locked_update(path: Path, namespace: str, mutate) -> None:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
+def target_keys(worktree: Path, plan: ScopePlan, *, index: ImportIndex | None = None) -> dict[str, str]:
+    """Current key of every cacheable planned target. Take it before launching, for ``record_green``."""
+    planned = [(t, e) for t, e in _planned_targets(plan) if _is_cacheable(t.path)]
+    if not planned:
+        return {}
+    try:
+        imports = _imported_sources(index if index is not None else ImportIndex.load_or_build(worktree))
+        keys: dict[str, str] = {}
+        for target, expression in planned:
+            manifest = _manifest(worktree, target.path, expression, imports)
+            if manifest is not None:
+                keys[target.path] = target_key(manifest)
+        return keys
+    except Exception as exc:  # noqa: BLE001 - the cache must never break a run
+        logger.warning("Unable to read green cache inputs: %s", exc)
+        return {}
+
+
 def record_green(
     worktree: Path,
     *,
@@ -270,6 +314,7 @@ def record_green(
     unmapped: int = 0,
     baseline_reds: Collection[str] = (),
     index: ImportIndex | None = None,
+    launched: Mapping[str, str] | None = None,
 ) -> None:
     """Record green targets / remove re-red ones, under an exclusive file lock. Never raises."""
     try:
@@ -288,8 +333,8 @@ def record_green(
             own = [(nid, st) for nid, st in nodes if nid == target.path or nid.startswith(target.path + "::")]
             green = unmapped == 0 and bool(own) and all(st in _GREEN_STATUSES or nid in reds for nid, st in own)
             manifest = _manifest(worktree, target.path, expression, imports) if green else None
-            if manifest is None:
-                removed.add(target.path)
+            if manifest is None or (launched is not None and launched.get(target.path) != target_key(manifest)):
+                removed.add(target.path)  # red, unresolvable, or edited while it ran
             else:
                 new[target.path] = GreenCacheEntry(target=target.path, key=target_key(manifest), recorded_at=now)
 

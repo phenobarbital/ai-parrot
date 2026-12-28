@@ -1,9 +1,9 @@
 ---
-title: "HITL decision comments (FEAT-996)"
+title: "HITL decision comments (FEAT 996)"
 summary: "Ask approvers for a reason with their decision; enforce it, journal it and deliver it to agents, callbacks and cards."
 ---
 
-# HITL decision comments (FEAT-996)
+# HITL decision comments (FEAT 996)
 
 ## Purpose
 

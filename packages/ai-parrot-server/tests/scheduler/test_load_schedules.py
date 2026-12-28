@@ -13,9 +13,12 @@ from parrot.scheduler import SchedulerManager  # noqa: E402
 from parrot.scheduler.models import ServiceSchedule, utcnow  # noqa: E402
 
 
-def _record(schedule_id: uuid.UUID) -> dict[str, Any]:
+_OWNER_MISSING = object()
+
+
+def _record(schedule_id: uuid.UUID, owner: str | None | object = _OWNER_MISSING) -> dict[str, Any]:
     """Build a ``SELECT *`` record for one enabled interval schedule."""
-    return {
+    record = {
         "schedule_id": schedule_id,
         "target_kind": "service",
         "target_name": "service",
@@ -26,6 +29,9 @@ def _record(schedule_id: uuid.UUID) -> dict[str, Any]:
         "created_at": utcnow(),
         "updated_at": utcnow(),
     }
+    if owner is not _OWNER_MISSING:
+        record["owner"] = owner
+    return record
 
 
 class _FakeConn:
@@ -121,3 +127,66 @@ async def test_loader_does_not_full_row_update(loader_manager: SchedulerManager,
     await loader_manager.load_schedules_from_db()
 
     assert len(conn.executed) == 2
+
+
+@pytest.mark.parametrize("configured_owner", [None, "ai-parrot"])
+async def test_unmigrated_rows_load_for_every_server(
+    loader_manager: SchedulerManager, configured_owner: str | None
+) -> None:
+    """Rows from the pre-owner schema retain their legacy loading behavior."""
+    schedule_id = uuid.uuid4()
+    conn = _FakeConn([_record(schedule_id)])
+    loader_manager._owner = configured_owner
+    loader_manager._pool = _Pool(conn)
+
+    await loader_manager.load_schedules_from_db()
+
+    assert loader_manager.scheduler.get_job(str(schedule_id), jobstore="default") is not None
+    assert len(conn.executed) == 1
+
+
+@pytest.mark.parametrize(
+    ("configured_owner", "expected_loaded"),
+    [("ai-parrot", {"unowned", "matching"}), (None, {"unowned"})],
+)
+async def test_loader_filters_foreign_rows(
+    loader_manager: SchedulerManager, configured_owner: str | None, expected_loaded: set[str]
+) -> None:
+    """Only unowned and same-owner rows become local jobs."""
+    ids = {name: uuid.uuid4() for name in ("unowned", "matching", "foreign")}
+    conn = _FakeConn(
+        [
+            _record(ids["unowned"], None),
+            _record(ids["matching"], "ai-parrot"),
+            _record(ids["foreign"], "navapi"),
+        ]
+    )
+    loader_manager._owner = configured_owner
+    loader_manager._pool = _Pool(conn)
+
+    await loader_manager.load_schedules_from_db()
+
+    loaded = {
+        name
+        for name, schedule_id in ids.items()
+        if loader_manager.scheduler.get_job(str(schedule_id), jobstore="default") is not None
+    }
+    assert loaded == expected_loaded
+    assert {args[-1] for _, args in conn.executed} == {ids[name] for name in expected_loaded}
+
+
+async def test_reload_removes_job_after_row_becomes_foreign(loader_manager: SchedulerManager) -> None:
+    """A reload removes a stale local job when ownership has changed."""
+    schedule_id = uuid.uuid4()
+    conn = _FakeConn([_record(schedule_id)])
+    loader_manager._owner = "ai-parrot"
+    loader_manager._pool = _Pool(conn)
+    await loader_manager.load_schedules_from_db()
+    assert loader_manager.scheduler.get_job(str(schedule_id), jobstore="default") is not None
+
+    conn.rows = [_record(schedule_id, "navapi")]
+    conn.executed.clear()
+    await loader_manager.load_schedules_from_db()
+
+    assert loader_manager.scheduler.get_job(str(schedule_id), jobstore="default") is None
+    assert conn.executed == []

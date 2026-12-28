@@ -37,6 +37,13 @@ Usage:
     python scripts/sdd/token_audit.py features        # spend per feature
     python scripts/sdd/token_audit.py trend           # per-turn economics by week
     python scripts/sdd/token_audit.py feature FEAT-584
+
+``baseline`` writes the measured budget that paid log condensation needs (FEAT-1048). Run it on the host.
+Each window is ``<session-id>,<from>,<to>`` (ISO timestamps with offset) and marks the worker turns you
+measured; subagent transcripts are never read::
+
+    python scripts/sdd/token_audit.py baseline FEAT-1048 --comparable \\
+        --baseline <window> --overhead <window> --fallback <window>
 """
 from __future__ import annotations
 
@@ -58,6 +65,7 @@ CACHE = REPO / "artifacts" / "logs" / "token-audit"
 PRICES: dict[str, tuple[float, float, float, float, float]] = {
     "claude-opus-5": (5.00, 25.00, 6.25, 10.00, 0.50),
     "claude-opus-4-8": (5.00, 25.00, 6.25, 10.00, 0.50),
+    "claude-sonnet-5-6": (2.00, 10.00, 2.50, 4.00, 0.10),
     "claude-sonnet-5": (2.00, 10.00, 2.50, 4.00, 0.20),
     "claude-sonnet-4-6": (3.00, 15.00, 3.75, 6.00, 0.30),
     "claude-haiku-4-5": (1.00, 5.00, 1.25, 2.00, 0.10),
@@ -385,7 +393,7 @@ def cmd_trend(rows: list[dict[str, Any]], sessions: dict[str, Any], args: argpar
 
 def cmd_feature(rows: list[dict[str, Any]], sessions: dict[str, Any], args: argparse.Namespace) -> None:
     feature = args.feature.upper()
-    selected = [r for r in rows if r["feat"] == feature]
+    selected = [r for r in rows if r["feat"] == feature and not (args.main_only and r["sidechain"])]
     if not selected:
         sys.exit(f"no responses attributed to {feature}")
     turns = len(selected)
@@ -397,6 +405,8 @@ def cmd_feature(rows: list[dict[str, Any]], sessions: dict[str, Any], args: argp
     print(f"  context read   {ctx:,} tok  ({ctx // turns:,}/turn)")
     print(f"  output         {out:,} tok  ({out // turns:,}/turn)")
     print(f"  modelled cost  ${usd:,.2f}  (${usd / turns:.3f}/turn)")
+    for label, key in (("input", "input"), ("cache read", "cr"), ("cache write", "cw5"), ("cache write 1h", "cw1")):
+        print(f"  {label:<14} {sum(r[key] for r in selected):,} tok")
     models: dict[str, float] = collections.defaultdict(float)
     for row in selected:
         models[row["model"]] += row["cost"]
@@ -409,6 +419,88 @@ def cmd_feature(rows: list[dict[str, Any]], sessions: dict[str, Any], args: argp
         (sessions.get(s, {}).get("cost_state") or {}).get("totalCostUSD", 0.0) for s in session_ids
     )
     print(f"  Claude Code cost-state for those whole sessions: ${reported:,.2f}")
+
+
+def window_usage(spec: str, match: str) -> list[dict[str, Any]]:
+    """Sum the worker's own usage per model inside one ``<session-id>,<from>,<to>`` window.
+
+    Only the main transcript is parsed (the row cache is not trusted), so coder subagents never count.
+    """
+    try:
+        session_id, start_text, end_text = (part.strip() for part in spec.split(","))
+        start = dt.datetime.fromisoformat(start_text.replace("Z", "+00:00"))
+        end = dt.datetime.fromisoformat(end_text.replace("Z", "+00:00"))
+    except ValueError:
+        sys.exit(f"bad window {spec!r}: expected <session-id>,<from>,<to>")
+    if start.tzinfo is None or end.tzinfo is None or end < start:
+        sys.exit(f"bad window {spec!r}: timestamps need an offset and must be in order")
+    if not re.fullmatch(r"[0-9A-Za-z-]+", session_id):
+        sys.exit(f"bad session id {session_id!r}")
+    found = [d / f"{session_id}.jsonl" for d in project_dirs(match) if (d / f"{session_id}.jsonl").is_file()]
+    if len(found) != 1:
+        sys.exit(f"expected one transcript for session {session_id}, found {len(found)}")
+
+    totals: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    for row in parse_transcript(found[0], session_id, {})[0]:
+        if row["sidechain"] or not row["ts"]:
+            continue
+        if not start <= dt.datetime.fromisoformat(row["ts"].replace("Z", "+00:00")) <= end:
+            continue
+        counter = totals[row["model"]]
+        counter["input_tokens"] += row["input"]
+        counter["output_tokens"] += row["output"]
+        counter["cache_read_tokens"] += row["cr"]
+        counter["cache_creation_tokens"] += row["cw5"] + row["cw1"]
+    usage = [
+        {"role": "worker", "provider": "anthropic", "model": model, **counts}
+        for model, counts in sorted(totals.items())
+        if sum(counts.values())
+    ]
+    if not usage:
+        sys.exit(f"no worker usage inside window {spec!r}")
+    return usage
+
+
+def cmd_baseline(args: argparse.Namespace) -> None:
+    """Write `<main checkout>/.parrot/utility-baselines/<FEAT-ID>.json` from measured windows."""
+    from parrot.flows.dev_loop.sdd_coder.utility_baseline import UtilityBaseline, resolve_utility_baseline_dir
+    from parrot.observability.cost.calculator import CostCalculator
+
+    feature = args.feature.upper()
+    if not re.fullmatch(r"FEAT-\d+", feature):
+        sys.exit(f"bad feature id {args.feature!r}")
+    if not args.comparable:
+        sys.exit("pass --comparable to confirm the three windows measure comparable work")
+    record = UtilityBaseline(
+        schema_version=1,
+        feature=feature,
+        comparable=True,
+        **{name: window_usage(getattr(args, name), args.match) for name in ("baseline", "overhead", "fallback")},
+    )
+    calculator = CostCalculator()
+    for name in ("baseline", "overhead", "fallback"):
+        usd = 0.0
+        for row in getattr(record, name):
+            priced = calculator.price_call(
+                provider=row.provider,
+                model=row.model,
+                input_tokens=row.input_tokens + row.cache_read_tokens,
+                output_tokens=row.output_tokens,
+                cached_input_tokens=row.cache_read_tokens,
+                cache_creation_tokens=row.cache_creation_tokens,
+            )
+            if not priced.priced or priced.usd is None:
+                sys.exit(f"no price for model {row.model}: nothing written")
+            usd += priced.usd
+        print(f"{name:<9} ${usd:,.4f}")
+
+    folder = resolve_utility_baseline_dir(str(REPO / ".parrot" / "worktrees"))
+    if folder is None:
+        sys.exit("cannot resolve a protected baseline folder: nothing written")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{feature}.json"
+    path.write_text(record.model_dump_json(indent=1))
+    print(f"wrote {path}")
 
 
 def cmd_scan(rows: list[dict[str, Any]], sessions: dict[str, Any], args: argparse.Namespace) -> None:
@@ -425,7 +517,17 @@ def main() -> None:
     sub.add_parser("trend", help="per-turn economics by week")
     one = sub.add_parser("feature", help="detail for one feature")
     one.add_argument("feature")
+    one.add_argument("--main-only", action="store_true", help="exclude coder subagents (worker spend)")
+    base = sub.add_parser("baseline", help="write the measured budget for paid log condensation (host only)")
+    base.add_argument("feature")
+    for name in ("baseline", "overhead", "fallback"):
+        base.add_argument(f"--{name}", required=True, help="<session-id>,<from>,<to>")
+    base.add_argument("--comparable", action="store_true", help="confirm the windows measure comparable work")
     args = parser.parse_args()
+
+    if args.command == "baseline":
+        cmd_baseline(args)
+        return
 
     if args.command == "scan":
         rows, sessions = scan(args.match)

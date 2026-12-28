@@ -1,0 +1,204 @@
+{
+  "feature": "skills-mixin-tech-debt",
+  "feature_id": "FEAT-1053",
+  "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-19T10:24:06Z",
+  "completed_at": "2026-12-19T21:58:46+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/embeddings/test_registry.py",
+          "packages/ai-parrot/tests/embeddings/test_matryoshka_registry.py",
+          "packages/ai-parrot/tests/unit/test_skill_tenant_store.py",
+          "packages/ai-parrot/tests/unit/test_skill_tenant_mixin.py",
+          "packages/ai-parrot/tests/unit/test_skill_tenant_wiring.py",
+          "packages/ai-parrot/tests/unit/test_skill_tenant_hardening.py",
+          "packages/ai-parrot/tests/unit/test_skill_tenant_toolkits.py",
+          "packages/ai-parrot/tests/unit/test_skill_turn_wiring.py",
+          "packages/ai-parrot/tests/unit/test_narrative_tenant.py",
+          "packages/ai-parrot/tests/unit/test_skill_file_registry.py",
+          "packages/ai-parrot/tests/skills/test_routing.py",
+          "packages/ai-parrot/tests/skills/test_load_report.py",
+          "packages/ai-parrot/tests/skills/test_skill_paths_dedupe.py",
+          "packages/ai-parrot/tests/skills/test_turn_resolver.py",
+          "packages/ai-parrot/tests/skills/test_store_lifecycle.py",
+          "packages/ai-parrot/tests/skills/test_skill_agent_id.py",
+          "packages/ai-parrot/tests/bots/test_bot_assets_dir.py",
+          "packages/ai-parrot/tests/integration/test_skill_on_demand.py",
+          "packages/ai-parrot/tests/integration/test_skill_tenant_isolation.py",
+          "packages/ai-parrot-embeddings/tests/test_cross_dist_matryoshka.py",
+          "packages/ai-parrot-embeddings/tests/test_google_embedding_model.py",
+          "packages/ai-parrot-server/tests/studio/test_files.py",
+          "packages/ai-parrot-server/tests/studio/test_skills_catalog.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:7d8eb2668bf56775f292eb0e7a8fba407566fc61d9a4820374b069ec84e2da3c"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6653",
+      "slug": "registry-pin-fork-dispose-cache-key",
+      "title": "EmbeddingRegistry: one-shot SkillEncoderPin, fork reset registered once, dispose outside the lock, provider dimension in the cache key",
+      "feature_id": "FEAT-1053",
+      "feature": "skills-mixin-tech-debt",
+      "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: first and only task on embeddings/registry.py, tests/embeddings/test_registry.py and test_matryoshka_registry.py",
+      "assigned_to": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
+      "completed_at": "2026-12-19T10:36:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6653-registry-pin-fork-dispose-cache-key.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6654",
+      "slug": "store-bounded-executor-pin-borrowing",
+      "title": "Skill store: bounded inference executor, explicit pin hand-off, borrow_encoder_from with named errors",
+      "feature_id": "FEAT-1053",
+      "feature": "skills-mixin-tech-debt",
+      "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6653"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs SkillEncoderPin (claim/release_if_unclaimed/release) that TASK-6653 creates in embeddings/registry.py; first editor of skills/store.py, skills/mixin.py (line 556) and tests/unit/test_skill_tenant_store.py",
+      "assigned_to": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
+      "completed_at": "2026-12-19T10:45:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6654-store-bounded-executor-pin-borrowing.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6655",
+      "slug": "store-clean-configure-filtered-search",
+      "title": "Skill store: clean configure() retries, model-sized dimension, search filters before reading content",
+      "feature_id": "FEAT-1053",
+      "feature": "skills-mixin-tech-debt",
+      "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6654"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs TASK-6654 done first: both modify skills/store.py, and the dimension probe runs through the _run_gated that TASK-6654 rewrites",
+      "assigned_to": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
+      "completed_at": "2026-12-19T11:09:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6655-store-clean-configure-filtered-search.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6656",
+      "slug": "mixin-agent-id-identity",
+      "title": "SkillRegistryMixin keys skills on agent_id with a legacy name-tree fallback; a string skill_embedding_model is a trusted name",
+      "feature_id": "FEAT-1053",
+      "feature": "skills-mixin-tech-debt",
+      "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6655"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs TASK-6655 done first: the string skill_embedding_model takes the configure() path TASK-6655 changes (store.py), and skills/mixin.py was last edited by TASK-6654 (serialized through TASK-6655)",
+      "assigned_to": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
+      "completed_at": "2026-12-19T21:01:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6656-mixin-agent-id-identity.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6657",
+      "slug": "routing-trust-boundary",
+      "title": "Skill routing: no stale resolver, global + tenant registries, isolated registry failures, fenced agent-authored skills",
+      "feature_id": "FEAT-1053",
+      "feature": "skills-mixin-tech-debt",
+      "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6655",
+        "TASK-6656"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs search_skills(min_similarity, exclude_names, count_access) from TASK-6655 (store.py) and TASK-6656 done first: both modify skills/mixin.py",
+      "assigned_to": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
+      "completed_at": "2026-12-19T21:49:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6657-routing-trust-boundary.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6658",
+      "slug": "load-report-studio-agent-limit",
+      "title": "Skill load report records partial trigger collisions once; Studio validates skills at the agent limit",
+      "feature_id": "FEAT-1053",
+      "feature": "skills-mixin-tech-debt",
+      "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6657"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs TASK-6657 done first: both modify skills/mixin.py (skill_load_report); models.py, file_registry.py, the Studio handlers and their tests are touched by no other task",
+      "assigned_to": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
+      "completed_at": "2026-12-19T21:58:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6658-load-report-studio-agent-limit.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6659",
+      "slug": "documentation",
+      "title": "Documentation — wiki pages for encoder pins, cache key, agent identity and routed-skill fencing",
+      "feature_id": "FEAT-1053",
+      "feature": "skills-mixin-tech-debt",
+      "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6653",
+        "TASK-6654",
+        "TASK-6656",
+        "TASK-6657"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents CacheKey/SkillEncoderPin (TASK-6653), the bounded executor and borrow_encoder_from (TASK-6654), _skill_identity and the legacy fallback (TASK-6656) and RoutedSkill.untrusted (TASK-6657); edits only the four wiki pages, which no other task touches",
+      "assigned_to": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
+      "completed_at": "2026-12-19T21:58:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6659-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

@@ -32,6 +32,7 @@ from pandas.api import types as pdt
 from pydantic import BaseModel, Field, ValidationError as PydanticValidationError
 
 from parrot.auth.permission import build_principal_context
+from parrot.observability.context import current_session_id, current_user_id
 from parrot.tools.server_params import ServerParam
 from parrot.tools.toolkit import AbstractToolkit
 from parrot.template.engine import JinjaConfig, TemplateEngine
@@ -2018,9 +2019,11 @@ class InfographicToolkit(AbstractToolkit):
 
         Priority:
             1. ``_current_user_id`` / ``_current_agent_id`` / ``_current_session_id``
-               — set by ``PandasAgent.ask()`` before calling the toolkit (TASK-1326).
-            2. ``user_id`` / ``agent_id`` / ``session_id`` class attributes.
-            3. Fallback sentinels.
+               set explicitly on the bot.
+            2. The per-request ``current_user_id`` / ``current_session_id`` ContextVars
+               bound by the bot's ``ask()``. They are safe on an agent shared by requests.
+            3. ``user_id`` / ``agent_id`` / ``session_id`` attributes.
+            4. Fallback sentinels.
 
         Args:
             bot: The bound bot instance.
@@ -2031,9 +2034,16 @@ class InfographicToolkit(AbstractToolkit):
         if bot is None:
             return "_anon", "_anon", "_anon"
 
-        user_id = getattr(bot, "_current_user_id", None) or getattr(bot, "user_id", None) or "_anon"
+        user_id = (
+            getattr(bot, "_current_user_id", None) or current_user_id.get() or getattr(bot, "user_id", None) or "_anon"
+        )
         agent_id = getattr(bot, "_current_agent_id", None) or getattr(bot, "agent_id", None) or "_anon"
-        session_id = getattr(bot, "_current_session_id", None) or getattr(bot, "session_id", None) or "_anon"
+        session_id = (
+            getattr(bot, "_current_session_id", None)
+            or current_session_id.get()
+            or getattr(bot, "session_id", None)
+            or "_anon"
+        )
         return str(user_id), str(agent_id), str(session_id)
 
     # ------------------------------------------------------------------

@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 REPORT_ROOT_ENV = "SDD_TEST_REPORT_DIR"
 RERUN_RECORD = "_rerun"
 STATUSES = ("ok", "failed", "timed_out", "no_junit", "report_parse_error", "selection_error")
+_VITEST_SOURCE_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs", ".svelte")
 
 
 @dataclass(frozen=True)
@@ -131,8 +132,19 @@ def nodeid_from_testcase(file_attr: str | None, classname: str, name: str, *, ru
     it collected a file outside ``--rootdir`` -- another checkout's copy of the test (issue:14262fe241fd:
     xdist workers started from the main checkout). Normalising it would record that checkout's results
     as this tree's evidence, so it stays unmapped and the verdict fails closed.
+
+    Vitest's junit reporter writes no ``file`` attribute by default and puts the relative test path in
+    ``classname``. That path is used only when it is a relative script file below the rootdir.
     """
     if runner != "pytest":
+        if (
+            not file_attr
+            and runner == "vitest"
+            and classname.endswith(_VITEST_SOURCE_SUFFIXES)
+            and not classname.startswith("/")
+            and not _outside_rootdir(classname)
+        ):
+            file_attr = classname
         return f"{file_attr}::{name}" if file_attr else None
     if not file_attr or not file_attr.endswith(".py") or _outside_rootdir(file_attr):
         return None

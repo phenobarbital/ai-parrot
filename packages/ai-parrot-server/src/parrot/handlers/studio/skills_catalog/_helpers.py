@@ -73,7 +73,7 @@ def _shared_index(org_id: str, part: Any) -> tuple[str, Path]:
     return _shared_namespace(org_id), Path(_sc.AGENTS_DIR) / SHARED_NAMESPACE_SUFFIX / org_id / "skills"
 
 
-def _validate_skill_markdown(content: str) -> str | None:
+def _validate_skill_markdown(content: str, *, max_tokens: int | None = None) -> str | None:
     """Validate composed skill markdown via a scratch tmp-file parse.
 
     Mirrors ``handlers/studio/files.py``'s identical technique (TASK-2514)
@@ -83,7 +83,7 @@ def _validate_skill_markdown(content: str) -> str | None:
         tmp.write(content)
         tmp_path = Path(tmp.name)
     try:
-        parse_skill_file(tmp_path)
+        parse_skill_file(tmp_path, max_tokens=max_tokens)
         return None
     except Exception as exc:  # pylint: disable=broad-except
         return str(exc)

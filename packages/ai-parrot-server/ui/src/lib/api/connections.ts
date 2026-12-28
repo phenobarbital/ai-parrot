@@ -1,6 +1,6 @@
 /** Principal-scoped connections client (FEAT-777 M5): /api/v1/connections*, /api/v1/channel-links*. */
 import { ApiError, createApiClient } from "$lib/api/http";
-import { getAuthHeaders } from "$lib/api/auth-headers";
+import { freshAuthHeaders } from "$lib/api/auth-headers";
 import { config } from "$lib/config";
 import type { ChannelLinkPreview } from "$lib/types/generated/ChannelLinkPreview";
 import type { ConnectInitResponse } from "$lib/types/generated/ConnectInitResponse";
@@ -82,7 +82,7 @@ export async function openConnectionEvents(
   let response: Response;
   try {
     response = await fetch(`${config.apiBaseUrl}${BASE}/events`, {
-      headers: { Accept: "text/event-stream", ...getAuthHeaders() },
+      headers: { Accept: "text/event-stream", ...(await freshAuthHeaders()) },
       signal,
     });
   } catch (err: unknown) {

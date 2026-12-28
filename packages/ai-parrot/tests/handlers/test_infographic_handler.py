@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from aiohttp import web
 
 from parrot.models.infographic import (
@@ -97,8 +97,8 @@ async def client(mock_agent, aiohttp_client):
         async def _check_pbac_agent_access(self, agent_id: str, action: str = "agent:chat"):
             return None  # always allow
 
-        async def _get_agent(self, data):
-            return _captured_agent
+        async def _resolve_bot(self, data: dict) -> tuple[MagicMock, bool]:
+            return _captured_agent, False
 
         async def _get_user_session(self, data):
             return ("test_user", "test_session")
@@ -131,6 +131,43 @@ async def client(mock_agent, aiohttp_client):
 
 
 class TestGenerateContentNegotiation:
+
+    async def test_executive_widget_values_reach_html(self, client, mock_agent) -> None:
+        """Exercise validation and rendering of a raw model reply through the HTTP route."""
+        from functools import partial
+        from parrot.bots.abstract import AbstractBot
+
+        payload = {
+            "blocks": [
+                {"type": "summary", "summary": "461 new accounts opened."},
+                {
+                    "type": "table",
+                    "columns": ["Region", "Visits", "VHI Blitz"],
+                    "data": [{"Visits": 720, "VHI Blitz": 245, "Region": "Mountain"}],
+                },
+                {"type": "callout", "title": "Coverage", "body": "Consider reporting factors."},
+            ]
+        }
+        mock_agent.ask = AsyncMock(
+            return_value=AIMessage(
+                input="Selected widgets",
+                output=json.dumps(payload),
+                model="test-model",
+                provider="test",
+                usage=CompletionUsage(),
+            )
+        )
+        mock_agent.get_infographic = partial(AbstractBot.get_infographic, mock_agent)
+        response = await client.post(
+            "/api/v1/agents/infographic/echo_agent?format=html",
+            json={"query": "Selected widgets", "template": "executive", "theme": "corporate"},
+        )
+        html = await response.text()
+        assert response.status == 200, html
+        assert response.content_type == "text/html"
+        for value in ("461 new accounts opened.", "Mountain", "720", "245", "Consider reporting factors."):
+            assert value in html
+
     async def test_default_returns_html(self, client):
         resp = await client.post(
             "/api/v1/agents/infographic/test_agent",

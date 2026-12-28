@@ -1,0 +1,183 @@
+{
+  "feature": "handlers-agent-tech-debt",
+  "feature_id": "FEAT-1058",
+  "spec": "sdd/specs/handlers-agent-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-19T22:19:55Z",
+  "completed_at": "2026-12-19T23:37:07+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/handlers/test_conversation_read_error_mapping.py",
+          "packages/ai-parrot-server/tests/test_hitl_web_suspend_resume.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_session_identity.py",
+          "packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py",
+          "packages/ai-parrot/tests/bots/test_intent_router_ask_routing.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:13cd5c5b39f641e02461363a6a84830be0601e266aefc30fc8c0f18699083f46"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6672",
+      "slug": "agenttalk-terminal-outcomes",
+      "title": "Preserve HTTP errors and paused turn status",
+      "feature_id": "FEAT-1058",
+      "feature": "handlers-agent-tech-debt",
+      "spec": "sdd/specs/handlers-agent-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "First writer of handlers/agent.py and the status regression cases.",
+      "assigned_to": null,
+      "started_at": "2026-12-19T22:30:10+00:00",
+      "completed_at": "2026-12-19T22:37:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6672-agenttalk-terminal-outcomes.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6673",
+      "slug": "stream-dataframe-labels",
+      "title": "Normalize DataFrame labels without losing values",
+      "feature_id": "FEAT-1058",
+      "feature": "handlers-agent-tech-debt",
+      "spec": "sdd/specs/handlers-agent-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6672"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6672 also modifies handlers/agent.py. Serialize these overlapping writers.",
+      "assigned_to": null,
+      "started_at": "2026-12-19T22:30:10+00:00",
+      "completed_at": "2026-12-19T22:43:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6673-stream-dataframe-labels.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6674",
+      "slug": "trusted-session-hooks",
+      "title": "Propagate the authorized host identity at session entry",
+      "feature_id": "FEAT-1058",
+      "feature": "handlers-agent-tech-debt",
+      "spec": "sdd/specs/handlers-agent-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6673"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6673 also modifies handlers/agent.py. Serialize these overlapping writers.",
+      "assigned_to": null,
+      "started_at": "2026-12-19T22:30:10+00:00",
+      "completed_at": "2026-12-19T23:03:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6674-trusted-session-hooks.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6675",
+      "slug": "journal-api",
+      "title": "Expose a read-only journal to AgentTalk",
+      "feature_id": "FEAT-1058",
+      "feature": "handlers-agent-tech-debt",
+      "spec": "sdd/specs/handlers-agent-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6674"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6674 also modifies handlers/agent.py. Serialize these overlapping writers.",
+      "assigned_to": null,
+      "started_at": "2026-12-19T22:30:10+00:00",
+      "completed_at": "2026-12-19T23:12:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6675-journal-api.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6676",
+      "slug": "hitl-ask-forwarding",
+      "title": "Remove redundant BaseBot.ask ingress re-entry",
+      "feature_id": "FEAT-1058",
+      "feature": "handlers-agent-tech-debt",
+      "spec": "sdd/specs/handlers-agent-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6675"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6675 also modifies bots/base.py. Serialize these overlapping writers.",
+      "assigned_to": null,
+      "started_at": "2026-12-19T22:30:10+00:00",
+      "completed_at": "2026-12-19T23:22:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6676-hitl-ask-forwarding.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6677",
+      "slug": "hitl-conversation-forwarding",
+      "title": "Remove redundant BaseBot.conversation ingress re-entry",
+      "feature_id": "FEAT-1058",
+      "feature": "handlers-agent-tech-debt",
+      "spec": "sdd/specs/handlers-agent-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6676"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6676 also modifies bots/base.py. Serialize these overlapping writers.",
+      "assigned_to": null,
+      "started_at": "2026-12-19T22:30:10+00:00",
+      "completed_at": "2026-12-19T23:27:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6677-hitl-conversation-forwarding.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6678",
+      "slug": "hitl-ask-stream-forwarding",
+      "title": "Remove redundant BaseBot.ask_stream ingress re-entry",
+      "feature_id": "FEAT-1058",
+      "feature": "handlers-agent-tech-debt",
+      "spec": "sdd/specs/handlers-agent-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6677"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6677 also modifies bots/base.py. Serialize these overlapping writers.",
+      "assigned_to": null,
+      "started_at": "2026-12-19T22:30:10+00:00",
+      "completed_at": "2026-12-19T23:37:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6678-hitl-ask-stream-forwarding.md",
+      "verification": "verified"
+    }
+  ]
+}

@@ -1,0 +1,859 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1046",
+  "mode": "enrichment",
+  "summary_oneline": "REPL worker pools: close per-turn private pools deterministically (stage A), then lease session-exclusive workers from one app-owned pool per agent with a single prewarmed spare (stage B)",
+  "localization": [
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+      "symbol": "_bind_session_datasets",
+      "lines": "1582-1667",
+      "role": "per-request binding: creates the REPL clone on a sync ExitStack (turn_scope) and wires DatasetManager callbacks to it; nothing closes the clone's pool",
+      "evidence": [
+        "F005",
+        "F006",
+        "F026"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+      "symbol": "post (turn_scope.close)",
+      "lines": "2754-3046",
+      "role": "single turn_scope created at 2754 and closed at 3046; covers JSON, inline-awaited stream and HITL resume — the one place a turn-end async close hooks in",
+      "evidence": [
+        "F005",
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/data.py",
+      "symbol": "_catalog_snapshot_operation",
+      "lines": "938-972",
+      "role": "direct-call path: creates a clone only when no session manager is bound; its finally releases snapshots but not the clone's pool",
+      "evidence": [
+        "F007",
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/pythonpandas.py",
+      "symbol": "PythonPandasTool.create_session_clone",
+      "lines": "250-345",
+      "role": "clone factory: fresh _session_id and _worker_pool=None, shares _repl_executor and the same _worker_config object by reference",
+      "evidence": [
+        "F003",
+        "F004",
+        "F024"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/pythonrepl.py",
+      "symbol": "PythonREPLTool._acquire_worker_pool",
+      "lines": "928-959",
+      "role": "lazy creation of the instance-private WorkerPool; no close/aclose/cleanup exists on the tool and _repl_executor is never shut down",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/pythonrepl.py",
+      "symbol": "default_worker_config",
+      "lines": "112-136",
+      "role": "builds WorkerConfig from PYTHON_REPL_MAX_WORKERS / PREWARM_WORKERS / IDLE_TTL_SECONDS (added by 0df3794ff5, absent in 3.0.2)",
+      "evidence": [
+        "F002",
+        "F019"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/pythonrepl.py",
+      "symbol": "PythonREPLTool._worker_session",
+      "lines": "1059-1065",
+      "role": "per-operation acquire/release pairing; the place a turn-long lease replaces per-operation release in agent scope",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/pool.py",
+      "symbol": "WorkerPool._ensure_started",
+      "lines": "226-238",
+      "role": "lazy start inside the first acquire(); maintenance and top-up tasks created without context=, inheriting the request context",
+      "evidence": [
+        "F001",
+        "F023"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/pool.py",
+      "symbol": "WorkerPool.acquire (ceiling)",
+      "lines": "542-605",
+      "role": "session->worker mapping, immediate WorkerPoolExhaustedError at the ceiling, spawn awaited under the pool lock, top-up after every acquire",
+      "evidence": [
+        "F001",
+        "F023"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/pool.py",
+      "symbol": "WorkerPool.release",
+      "lines": "613-615",
+      "role": "stamps _last_active/_last_used; no lease count, so TTL cannot distinguish an active borrow from an idle session",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/pool.py",
+      "symbol": "WorkerPool._evict_idle",
+      "lines": "376-388",
+      "role": "TTL sweep for session workers and (since ccbd738fda) idle spares; kills processes only, never the maintenance task",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/pool.py",
+      "symbol": "WorkerPool.shutdown (kill all)",
+      "lines": "634-656",
+      "role": "idempotent teardown without deadline or closing state; acquire() after shutdown restarts the pool",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/handle.py",
+      "symbol": "WorkerHandle.start (Popen + fd handover)",
+      "lines": "324-384",
+      "role": "spawn: pipes, Popen, four background tasks created in the caller's context; fds not closed if Popen raises (hypothesis)",
+      "evidence": [
+        "F009",
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/handle.py",
+      "symbol": "WorkerHandle.kill (process + tasks)",
+      "lines": "1229-1270",
+      "role": "SIGKILL + wait, cancels handle tasks, closes pipes and owned executors",
+      "evidence": [
+        "F009",
+        "F016"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/handle.py",
+      "symbol": "WorkerHandle.reset",
+      "lines": "1187-1190",
+      "role": "in-worker namespace reset (same PID) — the primitive stage B uses for a new turn of the same session",
+      "evidence": [
+        "F009",
+        "F029"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/transport.py",
+      "symbol": "encode_dataframe (shm create + fill)",
+      "lines": "153-167",
+      "role": "host-owned SharedMemory block per DataFrame; unlink issued by WorkerHandle.inject_dataframe in a shielded finally",
+      "evidence": [
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/repl_worker/protocol.py",
+      "symbol": "WorkerConfig (limits + lifecycle)",
+      "lines": "860-899",
+      "role": "Pydantic config (max_workers, idle_ttl_seconds, prewarm_pool_size, memory guardrails); no scope, wait-timeout, drain-deadline or global-budget field",
+      "evidence": [
+        "F011",
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/conf.py",
+      "symbol": "PYTHON_REPL_PREWARM_WORKERS",
+      "lines": "438-440",
+      "role": "process-global REPL settings (fallbacks: max 0=auto, prewarm 2, TTL 1800 s); PYTHON_REPL_POOL_SCOPE does not exist",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "symbol": "set_repl_locals_getter",
+      "lines": "1337-1349",
+      "role": "single-slot strong references (on_change, repl_locals_getter) that keep the last discarded clone alive; no clear-if-current API",
+      "evidence": [
+        "F015",
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/manager/manager.py",
+      "symbol": "_cleanup_all_bots",
+      "lines": "2083-2127",
+      "role": "app on_cleanup chain running each bot.cleanup() under BOT_CLEANUP_TIMEOUT — the lifecycle a per-agent pool registry attaches to",
+      "evidence": [
+        "F014",
+        "F028"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/manager/manager.py",
+      "symbol": "invalidate_user_bot",
+      "lines": "1542-1549",
+      "role": "closest existing per-session invalidation primitive; no logout/expiry hook exists in ai-parrot-server",
+      "evidence": [
+        "F014"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/tests/repl_worker/test_pool.py",
+      "symbol": "worker_config fixture",
+      "lines": "37-52",
+      "role": "real-subprocess pool tests with real sleeps; no controlled clock, no task-count or context assertions",
+      "evidence": [
+        "F013",
+        "F012"
+      ]
+    },
+    {
+      "path": "wiki/tools/repl-worker-sandbox.md",
+      "symbol": null,
+      "lines": "60-71",
+      "role": "operator doc stating \"one worker per tool instance\" and \"no automatic in-process fallback\"; must be updated by the feature",
+      "evidence": [
+        "F027",
+        "F022"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "Stage A.1 is already on dev but not in 3.0.2: idle-spare eviction (ccbd738fda) and the PYTHON_REPL_* settings + default_worker_config (0df3794ff5); between 3.0.2 and origin/dev only pythonrepl.py and repl_worker/pool.py differ on the REPL side.",
+      "evidence": [
+        "F001",
+        "F002",
+        "F019"
+      ],
+      "implication": "A.1 reduces to a release plus the per-clone zero-prewarm override; PYTHON_REPL_PREWARM_WORKERS=0 has no effect on a 3.0.2 image."
+    },
+    {
+      "statement": "A clone shares the source tool's _worker_config object and _repl_executor by reference.",
+      "evidence": [
+        "F004",
+        "F003"
+      ],
+      "implication": "Zero spares for clones requires a copied WorkerConfig; a turn-end close must never shut the borrowed executor down."
+    },
+    {
+      "statement": "No production code ever calls WorkerPool.shutdown() for a REPL tool, and the tool has no close hook; the maintenance task therefore outlives every per-turn pool.",
+      "evidence": [
+        "F002",
+        "F001",
+        "F024"
+      ],
+      "implication": "The tool-level async close is net-new API; tests currently shut pools down by hand through _worker_pool."
+    },
+    {
+      "statement": "turn_scope is a synchronous contextlib.ExitStack closed in a nested finally of post(); HITL resume and inline-awaited streaming already share it.",
+      "evidence": [
+        "F005",
+        "F006",
+        "F026"
+      ],
+      "implication": "One async-aware close point covers all three response shapes, but it runs under cancellation too and needs shielding plus a deadline; mocked tools in test_agent_uploads.py must tolerate the awaited close."
+    },
+    {
+      "statement": "_catalog_snapshot_operation already skips the clone when a session manager is bound (outer owner respected); only its direct-call branch owns a clone and lacks a close.",
+      "evidence": [
+        "F008",
+        "F007"
+      ],
+      "implication": "The shared turn manager only has to add the close to the else-branch; the asynccontextmanager finally can await it."
+    },
+    {
+      "statement": "The session DatasetManager holds strong references to the last clone through the on_change lambda (which also captures the handler) and clone.snapshot; DatasetManager exposes setters only.",
+      "evidence": [
+        "F006",
+        "F015"
+      ],
+      "implication": "Stage A.4 needs a small clear-if-current API or a retained callable for identity comparison."
+    },
+    {
+      "statement": "TASK-1942/FEAT-380 fixed immediate rejection at the ceiling (queueing explicitly rejected) and one pool per tool instance; FEAT-380 G8 forbids silent in-process fallback.",
+      "evidence": [
+        "F023",
+        "F029",
+        "F027"
+      ],
+      "implication": "Immediate rejection at the ceiling is kept (U3); the shared per-agent pool is the one deliberate contract change to record in the spec; the no-fallback rule stays."
+    },
+    {
+      "statement": "FEAT-500 made every non-exec timeout non-lethal, including reset; FEAT-521 evicts spares first under memory pressure and refuses to spawn below the 2 GiB host reserve.",
+      "evidence": [
+        "F025",
+        "F011"
+      ],
+      "implication": "\"Destroy the worker if reset fails\" must be implemented explicitly; spare-first eviction and memory-gated replenishment already exist."
+    },
+    {
+      "statement": "WorkerHandle.reset() is an in-worker namespace reset, while the tool-level reset path kills and re-acquires; reset does not clear modules, files, threads or native state.",
+      "evidence": [
+        "F009",
+        "F002",
+        "F029"
+      ],
+      "implication": "Same-PID reuse across turns of one session is feasible through the handle; isolation between sessions must rely on never re-leasing a used worker."
+    },
+    {
+      "statement": "The ceiling counts sessions + ready spares only; a booting spare is re-checked after boot and retiring workers are not counted; acquire() awaits the spawn inside the pool lock.",
+      "evidence": [
+        "F001"
+      ],
+      "implication": "The proposal's budget accounting (starting and retiring processes, slot reserved before spawn, no global lock during I/O) is new pool logic."
+    },
+    {
+      "statement": "BotManager runs bot.cleanup() under BOT_CLEANUP_TIMEOUT (20 s) and cancels on timeout; temporary per-user bot instances are not in _bots; no server-side logout/session-expiry hook exists in ai-parrot-server.",
+      "evidence": [
+        "F014",
+        "F028"
+      ],
+      "implication": "The registry needs its own forced-kill path within the cleanup budget, a lease model for temporary instances, and idle TTL as the de-facto session-end signal unless a hook is added."
+    },
+    {
+      "statement": "repl_worker has no metrics; the only surfaces are memory_summary(), restart_count() and logs, and the ready log reports worker-side bootstrap_ms.",
+      "evidence": [
+        "F001"
+      ],
+      "implication": "All section-C observability is net-new, including parent-side spawn-to-ready timing."
+    },
+    {
+      "statement": "Pool tests use real subprocesses and real sleeps; no injectable clock exists and no handler test drives post() through streaming/cancellation while asserting REPL resources.",
+      "evidence": [
+        "F013",
+        "F017",
+        "F012"
+      ],
+      "implication": "AC1/AC5 require new test infrastructure (clock seam, task/weakref assertions, handler-level lifecycle tests)."
+    },
+    {
+      "statement": "A different class named WorkerPool exists in ai-parrot-server services/agent_service.py.",
+      "evidence": [
+        "F002",
+        "F005"
+      ],
+      "implication": "Name the new registry/lease types to avoid the collision."
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "Idempotent async close on PythonREPLTool (shuts down an owned, already-created pool; never creates one; leaves a borrowed executor alone; no-op for inprocess mode)",
+        "if_not_built": "A.2/AC1: per-turn pools, their maintenance task and workers keep accumulating with query history."
+      },
+      {
+        "item": "Turn-scoped async owner shared by the handler path and the direct-call path (async-aware turn scope with shielded, deadline-bounded close and forced-kill escalation)",
+        "if_not_built": "A.2–A.3: cleanup is skipped or cancelled on error, timeout, stream abandon and client disconnect."
+      },
+      {
+        "item": "Per-clone WorkerConfig copy with prewarm_pool_size=0 in turn scope",
+        "if_not_built": "A.1: every private clone still boots two spares (~350 MiB per REPL turn) that are never used."
+      },
+      {
+        "item": "DatasetManager clear-if-current for on_change / repl_locals_getter",
+        "if_not_built": "A.4/AC1: the session manager keeps the discarded clone, its snapshots and DataFrames alive until the next turn."
+      },
+      {
+        "item": "Clean-context creation for the six long-lived task sites (2 in pool.py, 4 in handle.py)",
+        "if_not_built": "A.5/AC5: maintenance/observer tasks pin the request, clone and DatasetManager of the turn that started them."
+      },
+      {
+        "item": "App-lifecycle-owned pool registry: one pool per logical agent and server process, serialized creation, leases for temporary per-user instances, closing state, drain with deadline",
+        "if_not_built": "B/AC2: process and task counts stay proportional to turns; no single owner can drain pools on reload or shutdown."
+      },
+      {
+        "item": "Session-exclusive worker lease spanning the REPL turn, keyed by a server-resolved identity (agent, tenant, user, authorized session), with reset + re-seed between turns and destroy-on-doubt",
+        "if_not_built": "B/AC4: no safe reuse across turns of a session; either cold start every turn or risk cross-identity state."
+      },
+      {
+        "item": "Budget accounting in the pool: starting and retiring workers counted, slot reserved before spawn and returned on every error path, session priority over a spare for the last slot, per-process global budget (rejection at the ceiling stays immediate)",
+        "if_not_built": "B/AC3, AC6: bursts exceed the limit or lose slots on failed spawns; several agents multiply the pod limit."
+      },
+      {
+        "item": "PYTHON_REPL_POOL_SCOPE (turn | agent) as the global default, with per-agent overrides through agent class attributes / constructor kwargs (scope, max workers, idle TTL, prewarm) and effective values plus provenance logged at startup",
+        "if_not_built": "C: no canary/rollback switch; a Verizon-specific value would change every agent in the process."
+      },
+      {
+        "item": "Pool observability: per-agent counters for pools, tasks, workers by state, leases, waits, cold starts, spare hits, reuse, close reasons, restarts, and parent-side timings",
+        "if_not_built": "C/AC7: the staging soak and the alerts (limit exceeded, ownerless children, private resources outliving cleanup) cannot be evaluated."
+      },
+      {
+        "item": "Test seams: injectable monotonic clock for the pool, task/weakref assertions, handler-level stream/cancel lifecycle tests",
+        "if_not_built": "AC1, AC5, AC6 call for controlled-clock unit tests and handler tests that have no precedent in the suite."
+      },
+      {
+        "item": "HTTP session-end hook (logout / expiry / permission revocation) calling registry invalidation; all other channels rely on idle TTL",
+        "if_not_built": "B/AC5: an HTTP session's worker survives logout until the TTL sweep; revocation cannot stop its operations."
+      }
+    ],
+    "deferred": [
+      {
+        "item": "Graceful (SIGTERM/exit-request) worker retirement",
+        "why_later": "Every retirement is already SIGKILL + wait and the source only asks for escalation to forced termination; build it if workers gain state that must be flushed."
+      },
+      {
+        "item": "Namespace persistence or worker affinity across replicas",
+        "why_later": "The source excludes it and accepts a cold start per process; build it only if cross-replica latency becomes a requirement."
+      },
+      {
+        "item": "Bounded wait (queue) at the worker ceiling",
+        "why_later": "Decided against in U3: immediate rejection stays. Reconsider if the staging soak (AC7) shows rejections under bursts that a short wait would absorb."
+      },
+      {
+        "item": "Session-end hooks for non-HTTP channels (Telegram, Slack, Teams, voice)",
+        "why_later": "U2 limits hooks to HTTP in this feature; build per channel when a channel exposes a session-end event and TTL proves too slow."
+      }
+    ],
+    "modified": [
+      {
+        "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+        "symbol": "_bind_session_datasets",
+        "change": "register the clone close on an async-aware turn scope; keep the on_change callable for identity-checked unbinding",
+        "evidence": [
+          "F005",
+          "F006"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/bots/data.py",
+        "symbol": "_catalog_snapshot_operation",
+        "change": "close the clone owned by the direct-call branch in the existing finally; reuse the same turn owner",
+        "evidence": [
+          "F008"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/tools/pythonpandas.py",
+        "symbol": "PythonPandasTool.create_session_clone",
+        "change": "copy WorkerConfig (prewarm 0 in turn scope); separate clone identity from stable session identity; borrow a pool in agent scope",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/tools/pythonrepl.py",
+        "symbol": "PythonREPLTool._acquire_worker_pool",
+        "change": "explicit owned-vs-borrowed pool acquisition, lazy creation kept; add the async close",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/pool.py",
+        "symbol": "WorkerPool._ensure_started",
+        "change": "clean-context tasks; eager start outside request context in agent scope; closing state; lease-aware TTL; budget accounting (ceiling still rejects immediately)",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/handle.py",
+        "symbol": "WorkerHandle.start (Popen + fd handover)",
+        "change": "clean-context tasks; verify fd cleanup on spawn failure; destroy on failed reset",
+        "evidence": [
+          "F009"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/transport.py",
+        "symbol": "encode_dataframe (shm create + fill)",
+        "change": "verify (and fix if confirmed) the shm block lost when the caller is cancelled during encode",
+        "evidence": [
+          "F010"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/protocol.py",
+        "symbol": "WorkerConfig (limits + lifecycle)",
+        "change": "new field for the drain/close deadline; per-agent overrides arrive as a WorkerConfig built from agent attributes",
+        "evidence": [
+          "F011"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/conf.py",
+        "symbol": "PYTHON_REPL_PREWARM_WORKERS",
+        "change": "add PYTHON_REPL_POOL_SCOPE; update the \"every chat session owns a pool\" comment",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+        "symbol": "set_repl_locals_getter",
+        "change": "add clear-if-current for both hook slots",
+        "evidence": [
+          "F015"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-server/src/parrot/manager/manager.py",
+        "symbol": "_cleanup_all_bots",
+        "change": "own/drain the pool registry in the app lifecycle; lease path for temporary instances; session invalidation entry point",
+        "evidence": [
+          "F014",
+          "F028"
+        ]
+      },
+      {
+        "path": "wiki/tools/repl-worker-sandbox.md",
+        "symbol": null,
+        "change": "document the ownership model, scope selector and the three conf keys",
+        "evidence": [
+          "F027"
+        ]
+      }
+    ],
+    "untouched": [
+      "Child-process isolation, the static sanitizer gate and the public REPL execution contract (FEAT-380 G5–G8)",
+      "The authorized catalog snapshot cache",
+      "FEAT-521 memory guardrails (host reserve, spare-first pressure eviction, observer verdicts) — reused, not redesigned",
+      "execution_mode=\"inprocess\" behaviour (close is a no-op there)",
+      "Fargate resizing (source non-goal)"
+    ],
+    "patterns": [
+      {
+        "pattern": "FEAT-114 cleanup chain: BotManager on_cleanup -> bot.cleanup() bounded by BOT_CLEANUP_TIMEOUT, idempotent, exception-isolated",
+        "evidence": [
+          "F028",
+          "F014"
+        ]
+      },
+      {
+        "pattern": "\"Read the existing reference, never create\" close idiom already used by _worker_session finally",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "pattern": "Shielded finally for resource release (inject_dataframe shm unlink)",
+        "evidence": [
+          "F010"
+        ]
+      },
+      {
+        "pattern": "Monkeypatched pool_module._effective_host_available_bytes for memory-pressure tests; real-subprocess fixtures in test_pool.py",
+        "evidence": [
+          "F013"
+        ]
+      },
+      {
+        "pattern": "Lease/TTL sweep that skips entries with active leases (Studio cache)",
+        "evidence": [
+          "F014"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "risk": "Detached SSE stream may outlive post(): turn_scope would close before the last REPL consumer",
+        "impact": "worker killed mid-stream or leak if the close is skipped; needs a code read of _handle_stream_response past the detach event before the spec fixes the close point",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "risk": "Awaited close inside a nested finally runs under cancellation and inside BOT_CLEANUP_TIMEOUT",
+        "impact": "a cancelled or timed-out drain leaves children alive; requires shield + deadline + forced kill and its own budget",
+        "evidence": [
+          "F006",
+          "F014"
+        ]
+      },
+      {
+        "risk": "Shared _repl_executor is sized for one pool (ceiling + prewarm threads)",
+        "impact": "agent scope changes what that sum means; undersized executor starves blocking pipe readers",
+        "evidence": [
+          "F002",
+          "F004",
+          "F021"
+        ]
+      },
+      {
+        "risk": "Session identity: the pool keys on a caller-supplied string and the handler already holds a per-agent HTTP request lock",
+        "impact": "a client-supplied session id alone would cross tenants; the turn lock must be reconciled with the existing request lock",
+        "evidence": [
+          "F023",
+          "F026"
+        ]
+      },
+      {
+        "risk": "Clone/manager binding was reworked three times in the two weeks before 3.0.2",
+        "impact": "stage B touches the same isolation code; the tests from those commits are the regression net",
+        "evidence": [
+          "F021",
+          "F020"
+        ]
+      },
+      {
+        "risk": "Consumer list and absence of PYTHON_REPL_POOL_SCOPE come from capped greps",
+        "impact": "another create_session_clone consumer could be missed; re-probe scoped to packages/*/src at spec time",
+        "evidence": [
+          "F005",
+          "F002"
+        ]
+      },
+      {
+        "risk": "The HTTP session-end event lives in navigator-auth / navigator-session, outside this repo",
+        "impact": "the hook chosen in U2 needs a spec-time probe of those packages for a logout/expiry signal; if none is exposed, HTTP falls back to TTL plus the explicit invalidation entry point",
+        "evidence": [
+          "F014"
+        ]
+      }
+    ]
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "No close path exists for a REPL tool's pool: no tool-level close and no production caller of WorkerPool.shutdown().",
+      "evidence": [
+        "F002",
+        "F024"
+      ],
+      "confidence": "high",
+      "reasoning": "Zero-match greps over both tool files plus a cross-package grep; a test shuts pools down by hand."
+    },
+    {
+      "id": "C2",
+      "statement": "Each request (and each direct call without a bound manager) creates a clone that lazily owns a private pool.",
+      "evidence": [
+        "F006",
+        "F008",
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "Read of both creation sites and of create_session_clone."
+    },
+    {
+      "id": "C3",
+      "statement": "Pool and handle tasks are created without an explicit context, so the maintenance task keeps the starting turn's contextvars alive until shutdown().",
+      "evidence": [
+        "F001"
+      ],
+      "confidence": "medium",
+      "reasoning": "create_task sites read directly; the retention itself is inferred from asyncio semantics and matches the source's measurement, not reproduced here."
+    },
+    {
+      "id": "C4",
+      "statement": "Idle-spare eviction and the PYTHON_REPL_* settings are on dev and absent from 3.0.2.",
+      "evidence": [
+        "F001",
+        "F002",
+        "F019"
+      ],
+      "confidence": "high",
+      "reasoning": "Commit diffs and the 3.0.2..origin/dev stat."
+    },
+    {
+      "id": "C5",
+      "statement": "A clone shares _worker_config by reference, so zero prewarm per clone needs a config copy.",
+      "evidence": [
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "Direct read of the clone body."
+    },
+    {
+      "id": "C6",
+      "statement": "One close point at turn_scope.close() covers JSON, stream and HITL-resume responses.",
+      "evidence": [
+        "F005",
+        "F006"
+      ],
+      "confidence": "medium",
+      "reasoning": "Call sites and the inline-awaited stream were read; the detached-SSE path past line 3790 was not."
+    },
+    {
+      "id": "C7",
+      "statement": "The DatasetManager retains the discarded clone through two strongly-held hook slots with no clear API.",
+      "evidence": [
+        "F006",
+        "F015"
+      ],
+      "confidence": "medium",
+      "reasoning": "Handler wiring read directly; \"no clear method\" rests on a grep of dataset_manager/tool.py, not a read."
+    },
+    {
+      "id": "C8",
+      "statement": "The pool has no closing state, no lease count and no wait queue; acquire() after shutdown() restarts it.",
+      "evidence": [
+        "F001",
+        "F023"
+      ],
+      "confidence": "high",
+      "reasoning": "pool.py read in full; matches the TASK-1942 contract."
+    },
+    {
+      "id": "C9",
+      "statement": "Same-PID reuse across turns is supported by WorkerHandle.reset(); a reset timeout does not kill the worker today.",
+      "evidence": [
+        "F009",
+        "F025",
+        "F029"
+      ],
+      "confidence": "medium",
+      "reasoning": "reset() read; non-lethal timeout comes from the FEAT-500 spec, and FEAT-380 text is ambiguous about reset semantics."
+    },
+    {
+      "id": "C10",
+      "statement": "The BotManager cleanup chain is the right owner for a per-agent registry and no server-side session-end hook exists in ai-parrot-server.",
+      "evidence": [
+        "F014",
+        "F028"
+      ],
+      "confidence": "medium",
+      "reasoning": "Hook registration read; the session-end absence comes from a capped grep and wiki silence."
+    },
+    {
+      "id": "C11",
+      "statement": "repl_worker has no metrics today.",
+      "evidence": [
+        "F001"
+      ],
+      "confidence": "high",
+      "reasoning": "Zero-match grep over the package; pool.py read in full."
+    },
+    {
+      "id": "C12",
+      "statement": "fds leak if Popen raises, and a shm block is orphaned if the caller is cancelled during encode.",
+      "evidence": [
+        "F009",
+        "F010"
+      ],
+      "confidence": "low",
+      "reasoning": "Hypotheses from partial reads; neither was reproduced."
+    },
+    {
+      "id": "C13",
+      "statement": "create_session_clone has exactly two production consumers (handler and data bot) and PYTHON_REPL_POOL_SCOPE does not exist.",
+      "evidence": [
+        "F005",
+        "F002"
+      ],
+      "confidence": "medium",
+      "reasoning": "Both greps hit their output caps."
+    },
+    {
+      "id": "C14",
+      "statement": "The source's numbers (≈340 MiB per REPL turn in 3.0.2, 2.07 s spare boot, 7.84 ms same-PID turns) hold.",
+      "evidence": [],
+      "confidence": "low",
+      "reasoning": "Measured in navigator-agent-server; not re-run here. Code facts (prewarm 2, lazy start, no shutdown) are consistent with them."
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "How should stages A and B be delivered: one feature with A tasks first, two separate specs, or A as a hotfix onto main for a 3.0.x patch?",
+      "blocks_claims": [
+        "C4"
+      ],
+      "plausible_answers": [
+        "Two specs: A now (releasable alone), B afterwards behind the scope selector",
+        "One spec, A tasks first, single feature branch",
+        "A as a /sdd-brief hotfix on main (3.0.x), B as a feature on dev"
+      ],
+      "ask_user": true,
+      "user_answer": "One spec, stage A tasks first (single feature, single branch).",
+      "resolved": true
+    },
+    {
+      "id": "U2",
+      "question": "What represents session end for the registry in v1: idle TTL plus an explicit invalidation API only, or a logout/expiry hook from navigator-auth/navigator-session wired in this feature?",
+      "blocks_claims": [
+        "C10"
+      ],
+      "plausible_answers": [
+        "TTL + explicit invalidate API only; hooks later",
+        "Wire logout/expiry hooks in this feature",
+        "Per channel: HTTP via hook, others via TTL"
+      ],
+      "ask_user": true,
+      "user_answer": "Per channel: HTTP through a session-end hook; every other channel through idle TTL.",
+      "resolved": true
+    },
+    {
+      "id": "U3",
+      "question": "At the ceiling in agent scope, do we accept the contract change from immediate rejection (TASK-1942) to a bounded wait?",
+      "blocks_claims": [
+        "C8"
+      ],
+      "plausible_answers": [
+        "Yes, bounded wait with a configurable timeout, agent scope only",
+        "No, keep immediate WorkerPoolExhaustedError",
+        "Bounded wait in both scopes"
+      ],
+      "ask_user": true,
+      "user_answer": "No — keep the immediate WorkerPoolExhaustedError at the ceiling in both scopes (TASK-1942 contract stays).",
+      "resolved": true
+    },
+    {
+      "id": "U4",
+      "question": "Where do per-agent pool settings (scope, max workers, TTL, prewarm) come from, given today's keys are process-global?",
+      "blocks_claims": [
+        "C13"
+      ],
+      "plausible_answers": [
+        "Agent class attributes / constructor kwargs overriding the global conf",
+        "Per-agent environment keys",
+        "Fields in the agent definition (YAML/DB)"
+      ],
+      "ask_user": true,
+      "user_answer": "Agent attributes: class attributes / constructor kwargs that override the global conf.",
+      "resolved": true
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "The architectural fork (per-turn vs per-agent pool) is already decided and measured by the source and every intervention point is localized; what remains are spec-level decisions (U1–U4) and three spec-time probes."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F010",
+      "F011",
+      "F012",
+      "F013",
+      "F014",
+      "F015",
+      "F016",
+      "F017",
+      "F018",
+      "F019",
+      "F020",
+      "F021",
+      "F022",
+      "F023",
+      "F024",
+      "F025",
+      "F026",
+      "F027",
+      "F028",
+      "F029"
+    ],
+    "findings_unused": [],
+    "notes": "Follow-up queries for /sdd-spec (answerable by code, not by the user): (1) read _handle_stream_response past agent.py:3790 — can a detached SSE stream outlive post()? (2) re-run the create_session_clone and PYTHON_REPL_ greps scoped to packages/*/src without caps; (3) read AbstractBot.cleanup (bots/abstract.py:7235) and the scoped-bot lifecycle (BotManager._scoped) for where a per-user temporary instance borrows/returns a lease; (4) pick the metric plane (OTel vs Prometheus); (5) diff bots/data.py and handlers/agent.py between 3.0.2 and origin/dev; (6) reproduce the two leak hypotheses in C12. Wall budget was exceeded by the codebase lane (593 s vs 255 s) but no query was skipped, so truncated=false. (7) After U2: probe navigator-auth / navigator-session for the logout/expiry signal the HTTP hook subscribes to. After U3: the source's AC3 (\"la espera termina dentro del plazo configurado\") must be rewritten as immediate rejection at the ceiling."
+  }
+}

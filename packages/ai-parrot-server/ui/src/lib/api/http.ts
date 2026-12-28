@@ -21,6 +21,7 @@
  */
 import axios, { type AxiosInstance } from "axios";
 
+import { isPolicyDenial } from "$lib/auth-sdk/errors";
 import { config } from "$lib/config";
 import { authStore } from "$lib/stores/auth.svelte";
 
@@ -106,15 +107,26 @@ export function extractServerMessage(data: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
+function originOf(url: string | undefined, baseURL: string | undefined): string | null {
+  try {
+    return new URL(url ?? "", baseURL || window.location.origin).origin;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Register auth token injection and error-handling interceptors
  * on an Axios instance.
  */
 function registerInterceptors(instance: AxiosInstance): void {
+  const trustedOrigin = originOf(undefined, instance.defaults.baseURL);
+
   // Request interceptor — attach the bearer token.
   instance.interceptors.request.use(
-    (requestConfig) => {
-      const token = localStorage.getItem(config.tokenStorageKey);
+    async (requestConfig) => {
+      const requestOrigin = originOf(requestConfig.url, requestConfig.baseURL);
+      const token = requestOrigin === trustedOrigin ? await authStore.ensureAccessToken() : null;
       if (token) {
         requestConfig.headers.Authorization = `Bearer ${token}`;
       }
@@ -135,7 +147,7 @@ function registerInterceptors(instance: AxiosInstance): void {
             // Policy denials come back as 401 but are authorization failures,
             // not session failures — surface the message instead of forcing
             // a re-login.
-            if (/policy/i.test(bodyMsg) || /policy/i.test(statusText)) {
+            if (isPolicyDenial(error.response.data, bodyMsg, statusText)) {
               const msg = bodyMsg !== "HTTP 401" ? bodyMsg : statusText || "Access denied";
               throw new ApiError(msg, "auth", 401, safeRaw(error));
             }

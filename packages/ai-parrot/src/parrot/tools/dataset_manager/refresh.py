@@ -1313,7 +1313,10 @@ class DatasetRefreshService:
 
     def _local_control(self, binding: _RefreshBinding) -> dict[str, str]:
         """Build a control view from this process alone, with the true age of its snapshot."""
-        snapshot = self._snapshots.get(binding.identity)
+        return self._local_control_for(binding, self._snapshots.get(binding.identity))
+
+    def _local_control_for(self, binding: _RefreshBinding, snapshot: _Snapshot | None) -> dict[str, str]:
+        """Build the process-local control view for one explicit snapshot (or none)."""
         last_success = snapshot.last_success_at if snapshot is not None else None
         return {
             "policy": binding.config.policy.model_dump_json(),
@@ -1321,6 +1324,22 @@ class DatasetRefreshService:
             "last_success_at": "" if last_success is None else str(last_success.timestamp()),
             "activity": "running" if binding.identity in self._active else "idle",
         }
+
+    def local_snapshot_status(self, binding: _RefreshBinding, snapshot: Any) -> DatasetRefreshStatus:
+        """Describe one process snapshot (or None) without touching the shared store.
+
+        The version and success time come from the snapshot the caller actually serves, so a
+        pinned operation reports its own version's true age; process-local conflict or outage
+        state is overlaid without leaking details.
+
+        Args:
+            binding: The entry's refresh binding (holds the trusted policy).
+            snapshot: The pinned or newest process snapshot, or None when nothing is loaded.
+
+        Returns:
+            The safe local status of exactly that snapshot.
+        """
+        return self._overlay(binding.identity, self._status(self._local_control_for(binding, snapshot)))
 
     def _overlay(self, identity: str, status: DatasetRefreshStatus) -> DatasetRefreshStatus:
         """Add process-local conflict or outage state to a status without leaking details."""
@@ -1350,6 +1369,20 @@ class DatasetRefreshService:
             self._set_outage(binding.identity, True)
             control = self._local_control(binding)
         return self._overlay(binding.identity, self._status(control))
+
+    async def binding_status(self, binding: _RefreshBinding) -> DatasetRefreshStatus:
+        """Read the shared control record of one binding as a safe status.
+
+        This is the public remote-read counterpart of :meth:`local_snapshot_status`; on a store
+        outage it reports the local snapshot's true age, exactly like the private path.
+
+        Args:
+            binding: The entry's refresh binding.
+
+        Returns:
+            The status described by the shared control record (or the local fallback on outage).
+        """
+        return await self._binding_status(binding)
 
     async def _status_or_none(self, binding: _RefreshBinding) -> DatasetRefreshStatus | None:
         """Best-effort status for an error report; never masks the original error."""

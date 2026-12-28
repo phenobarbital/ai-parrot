@@ -12,6 +12,8 @@ from urllib.parse import urlparse
 import aiohttp
 from botbuilder.core import CardFactory, TurnContext
 from botbuilder.schema import Activity, ActivityTypes
+from parrot_formdesigner.core.repeat import RepeatNotSupportedError
+from parrot_formdesigner.renderers.base import ensure_repeat_supported
 from parrot_formdesigner.renderers.teams import ENVELOPE_KEY
 
 from .formdesigner_cards import (
@@ -260,6 +262,8 @@ class TeamsFormDesignerMixin:
                     return
                 form_uid = descriptor.form_uid
             form = await reader.get_form(tenant=turn.tenant, form_uid=form_uid, bearer_token=turn.bearer)
+            # Checked here so that local and remote mode both show the reason.
+            ensure_repeat_supported(form, "Teams")
             if len(form.sections) > 1:
                 wizard_state = self._fd_wizards.start(
                     conversation_id=turn.conversation_id,
@@ -289,6 +293,9 @@ class TeamsFormDesignerMixin:
                 )
                 card = rendered.content
             await self._fd_send_card(append_render_warnings(card, rendered.warnings), turn_context)
+        except RepeatNotSupportedError as exc:
+            self._fd_logger.warning("formdesigner: serve_form refused form=%s: %s", form_uid, exc)
+            await self._fd_send_card(build_error_card(str(exc)), turn_context)
         except FormDesignerError as exc:
             if wizard_state is not None:
                 self._fd_wizards.discard(conversation_id=turn.conversation_id, form_uid=wizard_state.form_uid)

@@ -11,11 +11,16 @@ from unittest.mock import AsyncMock
 import pytest
 
 from parrot.bots.base import BaseBot
+from parrot.bots.guardrails.base import GuardrailStage
+from parrot.bots.guardrails.builtin.secrets import SecretsGuardrail
 from parrot.bots.mixins.intent_router import IntentRouterMixin
 from parrot.clients.base import AbstractClient
+from parrot.core.events.lifecycle import TraceContext
 from parrot.core.events.lifecycle.events import AfterInvokeEvent, BeforeInvokeEvent, InvokeFailedEvent
 from parrot.human.events import HitlLifecycleEvent
+from parrot.human.ingress import current_hitl_message, hitl_message_scope
 from parrot.human.journal import HitlEventJournal
+from parrot.memory.hydration import SessionDeletedError
 from parrot.models import AIMessage
 from parrot.models.responses import CompletionUsage
 from parrot.registry.capabilities.models import (
@@ -179,6 +184,241 @@ async def test_ask_stream_direct_reply_skips_llm() -> None:
     assert events == []
 
 
+async def _run_turn(bot: BaseBot, stream: bool, **kwargs: Any) -> list:
+    """Run one turn through the chosen entry point and return what the caller received."""
+    if stream:
+        return [item async for item in bot.ask_stream("q", **kwargs)]
+    return [await bot.ask("q", **kwargs)]
+
+
+def _clarifying_bot() -> tuple[BaseBot, _RecordingClient, AsyncMock]:
+    """A bot whose router answers directly, with a spy on the persistence boundary."""
+    bot, client = _bot()
+    bot._resolve_routed_context = AsyncMock(return_value=_routed(direct_reply="Which one?"))
+    save = AsyncMock(wraps=bot._persist_finalized_turn)
+    bot._persist_finalized_turn = save
+    return bot, client, save
+
+
+async def _turns(bot: BaseBot) -> list:
+    """The stored turns of the test identity; empty when nothing was written."""
+    history = await bot.conversation_memory.get_history("u", "s", chatbot_id=bot.memory_key_id)
+    return [] if history is None else list(history.turns)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_history(stream: bool) -> None:
+    """The clarification is stored once with its identity, and no provider or invoke event is involved."""
+    bot, client, save = _clarifying_bot()
+    events = _record(bot)
+
+    items = await _run_turn(
+        bot, stream, user_id="u", session_id="s", turn_id="t-1", use_conversation_history=True, use_tools=False
+    )
+
+    response = items[-1]
+    assert isinstance(response, AIMessage)
+    assert items[:-1] == (["Which one?"] if stream else [])
+    assert save.await_count == 1
+    assert save.await_args.args[0].metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
+    (turn,) = await _turns(bot)
+    assert (turn.turn_id, turn.user_id, turn.user_message, turn.assistant_response) == ("t-1", "u", "q", "Which one?")
+    assert client.system_prompts == []
+    assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_history_disabled(stream: bool) -> None:
+    """With history off nothing is written to conversation memory."""
+    bot, _client, save = _clarifying_bot()
+
+    await _run_turn(bot, stream, user_id="u", session_id="s", **_KWARGS)
+
+    assert save.await_count == 1
+    assert save.await_args.kwargs["use_history"] is False
+    assert await _turns(bot) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_persist_turn_opt_out(stream: bool) -> None:
+    """persist_turn=False skips both history and publication."""
+    bot, _client, save = _clarifying_bot()
+
+    await _run_turn(
+        bot, stream, user_id="u", session_id="s", persist_turn=False, use_conversation_history=True, use_tools=False
+    )
+
+    save.assert_not_awaited()
+    assert await _turns(bot) == []
+
+
+@pytest.mark.asyncio
+async def test_router_clarification_survives_early_stream_close() -> None:
+    """A consumer that stops after the text still leaves the clarification in history."""
+    bot, _client, _save = _clarifying_bot()
+    events = _record(bot)
+    stream = bot.ask_stream("q", user_id="u", session_id="s", use_conversation_history=True, use_tools=False)
+
+    assert await anext(stream) == "Which one?"
+    await stream.aclose()
+
+    assert [turn.assistant_response for turn in await _turns(bot)] == ["Which one?"]
+    assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError("route"), asyncio.CancelledError()], ids=["error", "cancel"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_failure_before_invoke(stream: bool, error: BaseException) -> None:
+    """A routing failure propagates without any invoke event."""
+    bot, _client = _bot()
+    events = _record(bot)
+    bot._resolve_routed_context = AsyncMock(side_effect=error)
+
+    with pytest.raises(type(error)):
+        await _run_turn(bot, stream, **_KWARGS)
+
+    assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError("provider"), asyncio.CancelledError()], ids=["error", "cancel"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_failure_after_start(stream: bool, error: BaseException) -> None:
+    """A started call that fails emits exactly one failed terminal event."""
+    bot, _client = _bot()
+    events = _record(bot)
+    bot._resolve_routed_context = AsyncMock(return_value=_routed(context="ROUTED-MARKER"))
+
+    # Fail while building the prompt: ask_stream() absorbs provider errors into a fallback reply.
+    bot.create_system_prompt = AsyncMock(side_effect=error)
+
+    with pytest.raises(type(error)):
+        await _run_turn(bot, stream, **_KWARGS)
+
+    assert [type(event) for event in events] == [BeforeInvokeEvent, InvokeFailedEvent]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_is_redacted(stream: bool) -> None:
+    """OUTPUT guardrails apply to the clarification that is delivered and stored."""
+    bot, _client = _bot()
+    bot._guardrail_pipelines[GuardrailStage.OUTPUT].add(SecretsGuardrail())
+    secret = "sk-1234abcdefghij1234abcdefghij"
+    bot._resolve_routed_context = AsyncMock(return_value=_routed(direct_reply=f"Which API_KEY={secret}?"))
+
+    items = await _run_turn(bot, stream, user_id="u", session_id="s", use_conversation_history=True, use_tools=False)
+
+    (turn,) = await _turns(bot)
+    delivered = [str(item) for item in items[:-1]] + [items[-1].to_text, turn.assistant_response]
+    assert all(secret not in text for text in delivered)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_history", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_deleted_session(stream: bool, use_history: bool) -> None:
+    """A deleted session neither answers nor persists a clarification."""
+    bot, _client, save = _clarifying_bot()
+    events = _record(bot)
+    bot.hydration_source = AsyncMock()
+    bot.hydration_source.is_deleted.return_value = True
+
+    with pytest.raises(SessionDeletedError):
+        await _run_turn(
+            bot, stream, user_id="u", session_id="s", use_conversation_history=use_history, use_tools=False
+        )
+
+    save.assert_not_awaited()
+    assert events == []
+
+
+class _RecordingPublisher:
+    """TurnPublisher double that keeps every published turn event."""
+
+    def __init__(self) -> None:
+        self.events: list = []
+
+    async def publish(self, event: Any) -> None:
+        self.events.append(event)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_history", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_is_published(stream: bool, use_history: bool) -> None:
+    """The clarification is published once, under the caller's trace, with its response time."""
+    bot, _client, _save = _clarifying_bot()
+    bot.turn_publisher = _RecordingPublisher()
+    trace = TraceContext.new_root()
+
+    await _run_turn(
+        bot,
+        stream,
+        user_id="u",
+        session_id="s",
+        trace_context=trace,
+        use_conversation_history=use_history,
+        use_tools=False,
+    )
+
+    (event,) = bot.turn_publisher.events
+    assert event.turn["assistant_response"] == "Which one?"
+    assert event.trace_context.trace_id == trace.trace_id
+    assert event.presentation["response_time_ms"] is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_opt_out_is_not_published(stream: bool) -> None:
+    """persist_turn=False publishes nothing."""
+    bot, _client, _save = _clarifying_bot()
+    bot.turn_publisher = _RecordingPublisher()
+
+    await _run_turn(bot, stream, user_id="u", session_id="s", persist_turn=False, **_KWARGS)
+
+    assert bot.turn_publisher.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_cancellation_during_before_event_emits_terminal(stream: bool) -> None:
+    """A cancellation raised while BeforeInvokeEvent is dispatched still ends the invocation."""
+    bot, client = _bot()
+    events = _record(bot)
+
+    async def _cancel(event: Any) -> None:
+        raise asyncio.CancelledError
+
+    bot.events.subscribe(BeforeInvokeEvent, _cancel)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run_turn(bot, stream, **_KWARGS)
+
+    assert [type(event) for event in events] == [BeforeInvokeEvent, InvokeFailedEvent]
+    assert client.system_prompts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError("store"), asyncio.CancelledError()], ids=["error", "cancel"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_failure_emits_no_event(stream: bool, error: BaseException) -> None:
+    """A failure while storing the clarification propagates without any invoke event."""
+    bot, _client = _bot()
+    events = _record(bot)
+    bot._resolve_routed_context = AsyncMock(return_value=_routed(direct_reply="Which one?"))
+    bot._persist_finalized_turn = AsyncMock(side_effect=error)
+
+    with pytest.raises(type(error)):
+        await _run_turn(bot, stream, **_KWARGS)
+
+    assert events == []
+
+
 @pytest.mark.asyncio
 async def test_blocked_input_never_routes() -> None:
     """AC4: an input blocked by the input guardrail never calls the hook."""
@@ -240,13 +480,82 @@ async def test_invoke_routes() -> None:
 
 @pytest.mark.asyncio
 async def test_hitl_journal_reentry_routes_once() -> None:
-    """Spec §7: with a journal bound, ask() re-enters BaseBot.ask and the hook runs exactly once."""
+    """The public accessor exposes one bound journal; every ingress path keeps one scope."""
     bot, _ = _bot()
+    journal = _RecordingJournal()
     bot._resolve_routed_context = AsyncMock(return_value=_routed(context="ROUTED-MARKER"))
-    bot.bind_hitl_journal(_RecordingJournal())
-    response = await bot.ask("q", **_KWARGS)
+
+    # Unbound bots expose no journal and keep the pre-journal behaviour.
+    assert bot.hitl_journal is None
+    unbound = await bot.ask("q", **_KWARGS)
+    assert unbound.output == "ok"
+    assert journal.events == []
+    assert current_hitl_message() is None
+
+    bot.bind_hitl_journal(journal)
+    assert bot.hitl_journal is journal
+
+    # Normal ingress opens one audit scope, retains the caller identity, routes once.
+    bot._resolve_routed_context.reset_mock()
+    response = await bot.ask("q", user_id="human:ada", session_id="session-1", **_KWARGS)
     assert bot._resolve_routed_context.await_count == 1
     assert response.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
+    assert len(journal.events) == 1
+    receipt = journal.events[0]
+    assert receipt.event_name == "hitl.message.received"
+    assert receipt.actor_id == "human:ada"
+    assert receipt.session_id == "session-1"
+    assert receipt.source_agent == bot.name
+    assert current_hitl_message() is None
+
+    # Nested ingress reuses the active scope instead of appending a receipt.
+    async with hitl_message_scope(
+        journal,
+        question="Outer trusted ingress",
+        source_agent="agent:http",
+        user_id="human:grace",
+        session_id="session-outer",
+    ) as outer:
+        bot._resolve_routed_context.reset_mock()
+        nested = await bot.ask("nested", user_id="human:mallory", session_id="session-nested", **_KWARGS)
+        assert current_hitl_message() is outer
+        assert nested.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
+        assert bot._resolve_routed_context.await_count == 1
+    assert len(journal.events) == 2
+    assert current_hitl_message() is None
+
+    # Cancellation restores the scope on the way out.
+    cancellation_journal = _RecordingJournal()
+    cancellation_bot, _ = _bot()
+    cancellation_bot.bind_hitl_journal(cancellation_journal)
+    entered = asyncio.Event()
+    observed: list[Any] = []
+
+    async def blocking_hook(question: str) -> None:
+        observed.append(current_hitl_message())
+        entered.set()
+        await asyncio.Event().wait()
+
+    cancellation_bot._resolve_routed_context = blocking_hook
+    request_task = asyncio.create_task(cancellation_bot.ask("cancel", **_KWARGS))
+    await entered.wait()
+    request_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request_task
+    assert observed[0] is not None
+    assert current_hitl_message() is None
+    assert len(cancellation_journal.events) == 1
+
+    # Closing a partially consumed stream also releases its scope.
+    stream_journal = _RecordingJournal()
+    stream_bot, _ = _bot()
+    stream_bot.bind_hitl_journal(stream_journal)
+    stream = stream_bot.ask_stream("stream", **_KWARGS)
+    assert await anext(stream) == "ok"
+    assert current_hitl_message() is None
+    await stream.aclose()
+    assert current_hitl_message() is None
+    assert len(stream_journal.events) == 1
 
 
 class _RouterBot(IntentRouterMixin, BaseBot):

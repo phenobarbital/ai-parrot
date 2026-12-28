@@ -96,6 +96,10 @@ briefs base on `dev`; the rest default to `main`.
     snapshots the ledger, pushes, and opens a PR against `base_branch`
     (`--merge` merges directly). It never pushes to or merges into `main`; it opens the `main` PR for a hotfix brief and merging it is the human act.
     A sandboxed `sdd-worker` commits but never pushes (no route to `github.com`): run `/sdd-done` from the host.
+    Checks the sandbox deferred (recorded in Completion Notes) are run there from the feature checkout; a check
+    that never ran blocks verification (`sdd/WORKFLOW.md`, Phase 4). A fresh worktree checkout does not
+    automatically inherit ignored local config: the operator supplies host prerequisites in the project's normal
+    way, without copying credentials, weakening sandbox isolation or adding a global skip.
 
 If a task cannot be completed, set it `done-with-issues` and explain why in
 the Completion Note. If the spec is ambiguous, stop and write it down there.

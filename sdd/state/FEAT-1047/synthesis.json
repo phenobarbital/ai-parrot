@@ -1,0 +1,468 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1047",
+  "mode": "enrichment",
+  "summary_oneline": "Unified semantic data access for agent definitions, DataCatalog and DatasetManager",
+  "localization": [
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/config.py",
+      "lines": "118-131",
+      "symbol": "DatasourceSpec",
+      "role": "Check declarative contracts and optional imports",
+      "evidence": [
+        "F012"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/datacatalog/models.py",
+      "lines": "33-42",
+      "symbol": "matches",
+      "role": "Check persisted payload and grant restrictions",
+      "evidence": [
+        "F013"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/datacatalog/catalog.py",
+      "lines": "450-476",
+      "symbol": "resolve",
+      "role": "Trace caller resolution, physical access and tenant constraints",
+      "evidence": [
+        "F014"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/datacatalog/catalog.py",
+      "lines": "602-649",
+      "symbol": "authorize_sql",
+      "role": "Trace caller resolution, physical access and tenant constraints",
+      "evidence": [
+        "F014"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-semantic/src/parrot/semantic/dataset_source.py",
+      "lines": "105-124",
+      "symbol": "fetch",
+      "role": "Verify default queries and ownership",
+      "evidence": [
+        "F016"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py",
+      "lines": "293-319",
+      "symbol": "_run_governed",
+      "role": "Trace discovery, saved queries and authorization order",
+      "evidence": [
+        "F017"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-semantic/src/parrot/semantic/execution.py",
+      "lines": "60-81",
+      "symbol": "run_with_columns",
+      "role": "Identify execution boundary and connection selection",
+      "evidence": [
+        "F018"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-semantic/src/parrot/semantic/loader.py",
+      "lines": "54-67",
+      "symbol": "LoadedModel",
+      "role": "Check model identity, dependencies and versioning",
+      "evidence": [
+        "F019"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-semantic/src/parrot/semantic/governance/pipeline.py",
+      "lines": "152-188",
+      "symbol": "govern",
+      "role": "Assess policy composition before execution",
+      "evidence": [
+        "F020"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/interfaces/tools.py",
+      "lines": "526-559",
+      "symbol": "_register_dataset_manager",
+      "role": "Verify agent initialization and compatibility",
+      "evidence": [
+        "F021"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/user_objects.py",
+      "lines": "785-815",
+      "symbol": "_sync_catalog_datasources",
+      "role": "Check per-session registration and failure handling",
+      "evidence": [
+        "F022"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py",
+      "lines": "911-920",
+      "symbol": "_assert_filterable",
+      "role": "Assess reuse of slug and catalog controls",
+      "evidence": [
+        "F023"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-semantic/src/parrot/semantic/handoff.py",
+      "lines": "159-219",
+      "symbol": "build_read_authorizer",
+      "role": "Check read authorization after materialization",
+      "evidence": [
+        "F024"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py",
+      "lines": "317-358",
+      "symbol": "_record_authorization",
+      "role": "Check cataloged slug denial and tenant disambiguation",
+      "evidence": [
+        "F029"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "lines": "2112-2196",
+      "symbol": "add_semantic",
+      "role": "Check exact replay, protection and ownership branches",
+      "evidence": [
+        "F030"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "lines": "3270-3393",
+      "symbol": "_replay_datasources",
+      "role": "Check exact replay, protection and ownership branches",
+      "evidence": [
+        "F030"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-semantic/src/parrot/semantic/catalog.py",
+      "lines": "26-49",
+      "symbol": "visible_members",
+      "role": "Verify member visibility and saved query expansion",
+      "evidence": [
+        "F032"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/models/crew_definition.py",
+      "lines": "38-71",
+      "symbol": "AgentDefinition",
+      "role": "Separate crew AgentDefinition from toolkit configuration",
+      "evidence": [
+        "F034"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/agent_file.py",
+      "lines": "151-193",
+      "symbol": "load_agent_datasets_file",
+      "role": "Check allowed declarative file structure and merge rules",
+      "evidence": [
+        "F035"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "Agent file and inline configuration converge on manager validation. The shared union lacks a semantic variant.",
+      "evidence": [
+        "F012",
+        "F013",
+        "F021",
+        "F034",
+        "F035"
+      ],
+      "implication": "Validate agent references separately from catalog payloads."
+    },
+    {
+      "statement": "Programmatic semantic registration and governed execution exist independently of catalog replay.",
+      "evidence": [
+        "F015",
+        "F016",
+        "F017",
+        "F018",
+        "F025",
+        "F030"
+      ],
+      "implication": "Enforce grants before driver calls."
+    },
+    {
+      "statement": "A catalog SQL check can inject predicates or deny unsupported query shapes.",
+      "evidence": [
+        "F014",
+        "F020"
+      ],
+      "implication": "Reject unsafe shapes and preserve mandatory filters."
+    },
+    {
+      "statement": "Fingerprint synchronization and semantic digest checks exist in separate paths.",
+      "evidence": [
+        "F019",
+        "F022",
+        "F024",
+        "F026"
+      ],
+      "implication": "Include model and policy revisions in session invalidation."
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "Separate agent reference and trusted catalog publication",
+        "if_not_built": "Agents cannot express intent without receiving host configuration.",
+        "evidence": [
+          "F012",
+          "F013",
+          "F035"
+        ]
+      },
+      {
+        "item": "Resolve model and physical dependencies per caller",
+        "if_not_built": "An authorized model could reach unavailable tables.",
+        "evidence": [
+          "F014",
+          "F017",
+          "F018"
+        ]
+      },
+      {
+        "item": "Bind discovery and execution to the same resolved member set",
+        "if_not_built": "Discovery could leak names or accept disallowed saved queries.",
+        "evidence": [
+          "F017",
+          "F032"
+        ]
+      },
+      {
+        "item": "Invalidate materialized results on grant, policy or model changes",
+        "if_not_built": "Unchanged names could retain stale rows.",
+        "evidence": [
+          "F016",
+          "F019",
+          "F022",
+          "F024"
+        ]
+      },
+      {
+        "item": "Integrated denial and compatibility tests",
+        "if_not_built": "Independent suites cannot demonstrate enforcement across boundaries.",
+        "evidence": [
+          "F025",
+          "F026"
+        ]
+      }
+    ],
+    "modified": [
+      "Agent file and inline parsing",
+      "Catalog resolution and session reconciliation",
+      "Semantic discovery and governed execution",
+      "Dataset replay and read checks"
+    ],
+    "untouched": [
+      "Legacy direct registration semantics",
+      "Standalone slug calls",
+      "Existing model format",
+      "User-curated QuerySource queries remain independently cataloged. No semantic adapter or delegation."
+    ],
+    "deferred": [
+      "Model editor and new persistence service unless operational publishing demands them"
+    ],
+    "patterns": [
+      "Reuse role filtering, digest validation and per-session reconciliation"
+    ],
+    "risks": [
+      "Unsafe tenant rewrites",
+      "Stale frame references",
+      "Slug filter loss"
+    ],
+    "alternatives": [
+      "Catalog owns full model definitions: duplicates model loading and versioning",
+      "Semantic model owns physical references only: weaker publication boundary",
+      "Hybrid: catalog publishes a reference to a host model and resolves caller access before semantic execution"
+    ],
+    "selected_architecture": "Hybrid publication with mandatory physical grants and explicit agent references."
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "Agent file and inline configuration converge on manager validation. The shared union lacks a semantic variant.",
+      "evidence": [
+        "F012",
+        "F013",
+        "F021",
+        "F034",
+        "F035"
+      ],
+      "confidence": "high",
+      "reasoning": "Both the model and its parser were checked."
+    },
+    {
+      "id": "C2",
+      "statement": "Programmatic semantic registration and governed execution exist independently of catalog replay.",
+      "evidence": [
+        "F015",
+        "F016",
+        "F017",
+        "F018",
+        "F025",
+        "F030"
+      ],
+      "confidence": "high",
+      "reasoning": "The direct source call and the replay dispatch were inspected."
+    },
+    {
+      "id": "C3",
+      "statement": "A catalog SQL check can inject predicates or deny unsupported query shapes.",
+      "evidence": [
+        "F014",
+        "F020"
+      ],
+      "confidence": "high",
+      "reasoning": "Physical table matching and rewriting are explicit."
+    },
+    {
+      "id": "C4",
+      "statement": "Fingerprint synchronization and semantic digest checks exist in separate paths.",
+      "evidence": [
+        "F019",
+        "F022",
+        "F024",
+        "F026"
+      ],
+      "confidence": "high",
+      "reasoning": "Session reconciliation and guarded reads have different inputs."
+    },
+    {
+      "id": "C5",
+      "statement": "A hybrid binding can preserve policy ownership if every exposed path rechecks access.",
+      "evidence": [
+        "F014",
+        "F017",
+        "F018",
+        "F020",
+        "F022",
+        "F032"
+      ],
+      "confidence": "medium",
+      "reasoning": "Requires tests across SQL dialects, session reads and REPL state."
+    },
+    {
+      "id": "C6",
+      "statement": "QuerySource can retain its current slug checks independently of semantic execution.",
+      "evidence": [
+        "F008",
+        "F023",
+        "F029"
+      ],
+      "confidence": "medium",
+      "reasoning": "The existing catalog and filter boundaries support separate access. Mixed-agent compatibility still needs a regression test."
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "Should a published model require direct visibility of every underlying table?",
+      "blocks_claims": [
+        "C5"
+      ],
+      "ask_user": false,
+      "plausible_answers": [
+        "Require both publication and underlying grants",
+        "Allow delegated model-only access under a separate explicit policy"
+      ],
+      "user_answer": "Require authorization for the published model and every underlying physical table. Publication alone cannot delegate table access."
+    },
+    {
+      "id": "U2",
+      "question": "Which QuerySource behavior belongs in the first release?",
+      "blocks_claims": [
+        "C6"
+      ],
+      "ask_user": false,
+      "plausible_answers": [
+        "Preserve existing slug access and reject semantic slug dependencies",
+        "Include semantic execution over governed slugs"
+      ],
+      "user_answer": "QuerySource queries are curated by users and already cataloged. Keep their existing access path independent and reject slugs as semantic dependencies."
+    },
+    {
+      "id": "U3",
+      "question": "Which models should an agent discover?",
+      "blocks_claims": [
+        "C5"
+      ],
+      "ask_user": false,
+      "plausible_answers": [
+        "Only declared references",
+        "All authorized publications when explicitly enabled"
+      ],
+      "user_answer": "Discover only models explicitly declared by the agent and authorized for the current caller."
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "The reviewed hybrid design and answers U1–U3 settle the architectural choices. Specify the authorization and revocation tests before implementation."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "notes": "Sequential research. Exact phrase search F033 was inconclusive.",
+    "findings_used": [
+      "F008",
+      "F012",
+      "F013",
+      "F014",
+      "F015",
+      "F016",
+      "F017",
+      "F018",
+      "F019",
+      "F020",
+      "F021",
+      "F022",
+      "F023",
+      "F024",
+      "F025",
+      "F026",
+      "F029",
+      "F030",
+      "F032",
+      "F033",
+      "F034",
+      "F035"
+    ],
+    "findings_unused": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F009",
+      "F010",
+      "F011",
+      "F027",
+      "F028",
+      "F031"
+    ],
+    "pre_review_recommendation": {
+      "command": "sdd-brainstorm",
+      "rationale": "Resolve delegation, slug execution and exposure choices before freezing scope."
+    }
+  }
+}

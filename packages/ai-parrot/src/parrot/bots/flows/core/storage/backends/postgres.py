@@ -13,6 +13,7 @@ from navconfig.logging import logging
 from asyncdb import AsyncDB
 
 from parrot.conf import CREW_RESULT_STORAGE_PG_DSN
+from parrot.interfaces.database import postgres_ddl, postgres_execute, postgres_query
 from .base import ResultStorage
 
 
@@ -71,7 +72,8 @@ class PostgresResultStorage(ResultStorage):
             )
         if table in self._initialised:
             return
-        await conn.execute(
+        await postgres_ddl(
+            conn,
             f"CREATE TABLE IF NOT EXISTS {table} ("
             f"  id            uuid        PRIMARY KEY DEFAULT gen_random_uuid(),"
             f"  crew_name     text        NOT NULL,"
@@ -84,27 +86,34 @@ class PostgresResultStorage(ResultStorage):
             f")"
         )
         # Idempotent — covers tables created before execution_id existed.
-        await conn.execute(
+        await postgres_ddl(
+            conn,
             f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS execution_id text"
         )
-        await conn.execute(
+        await postgres_ddl(
+            conn,
             f"CREATE INDEX IF NOT EXISTS {table}_crew_name_idx ON {table} (crew_name)"
         )
-        await conn.execute(
+        await postgres_ddl(
+            conn,
             f"CREATE INDEX IF NOT EXISTS {table}_session_id_idx ON {table} (session_id)"
         )
-        await conn.execute(
+        await postgres_ddl(
+            conn,
             f"CREATE INDEX IF NOT EXISTS {table}_execution_id_idx ON {table} (execution_id)"
         )
         # FEAT-307: idempotent DDL to add tenant/prompt columns + composite index
         # to tables created before this feature shipped.
-        await conn.execute(
+        await postgres_ddl(
+            conn,
             f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS tenant TEXT NOT NULL DEFAULT 'global'"
         )
-        await conn.execute(
+        await postgres_ddl(
+            conn,
             f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS prompt TEXT"
         )
-        await conn.execute(
+        await postgres_ddl(
+            conn,
             f"CREATE INDEX IF NOT EXISTS {table}_tenant_user_idx ON {table} (tenant, user_id)"
         )
         self._initialised.add(table)
@@ -140,7 +149,8 @@ class PostgresResultStorage(ResultStorage):
                 payload_dict["result"] = {"raw": payload_dict["result"]}
             payload = json.dumps(payload_dict, default=str)
 
-            await conn.execute(
+            outcome = await postgres_execute(
+                conn,
                 f"INSERT INTO {collection} "
                 "(crew_name, method, user_id, session_id, execution_id, timestamp, tenant, prompt, payload) "
                 "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
@@ -154,6 +164,8 @@ class PostgresResultStorage(ResultStorage):
                 prompt,
                 payload,
             )
+            if isinstance(outcome, (list, tuple)) and len(outcome) == 2 and outcome[1]:
+                raise RuntimeError(str(outcome[1]))
         except Exception as exc:
             self.logger.warning(
                 "PostgresResultStorage save failed for collection=%s: %s",
@@ -184,12 +196,15 @@ class PostgresResultStorage(ResultStorage):
             await self._ensure_table(conn, collection)
             # FEAT-307: include tenant/prompt so fetch() and list()/get() never
             # diverge in the document shape they return for the same table.
-            rows = await conn.execute(
+            rows, error = await postgres_query(
+                conn,
                 f"SELECT crew_name, method, user_id, session_id, "
                 f"execution_id, timestamp, tenant, prompt, payload FROM {collection} "
                 "WHERE execution_id = $1",
                 execution_id,
             )
+            if error:
+                raise RuntimeError(str(error))
             documents: list[dict[str, Any]] = []
             for row in rows or []:
                 row_dict = dict(row)
@@ -277,7 +292,7 @@ class PostgresResultStorage(ResultStorage):
         return it as a JSON-encoded string or as an already-decoded dict).
 
         Args:
-            row: A dict-like row as returned by ``conn.fetch``/``conn.fetchrow``.
+            row: A dict-like row as returned by ``conn.fetch_all``/``conn.fetch_one``.
 
         Returns:
             A plain dict with ``id`` stringified and ``payload`` parsed.
@@ -319,7 +334,7 @@ class PostgresResultStorage(ResultStorage):
             where = " AND ".join(conditions) if conditions else "TRUE"
             idx = len(params) + 1
 
-            rows = await conn.fetch(
+            rows = await conn.fetch_all(
                 f"SELECT * FROM {collection} WHERE {where} "
                 f"ORDER BY timestamp DESC LIMIT ${idx} OFFSET ${idx + 1}",
                 *params,
@@ -353,7 +368,7 @@ class PostgresResultStorage(ResultStorage):
             conn = await self._ensure()
             await self._ensure_table(conn, collection)
 
-            row = await conn.fetchrow(
+            row = await conn.fetch_one(
                 f"SELECT * FROM {collection} WHERE id = $1",
                 record_id,
             )
@@ -386,10 +401,13 @@ class PostgresResultStorage(ResultStorage):
             conn = await self._ensure()
             await self._ensure_table(conn, collection)
 
-            result = await conn.execute(
+            result, error = await postgres_execute(
+                conn,
                 f"DELETE FROM {collection} WHERE id = $1",
                 record_id,
             )
+            if error:
+                raise RuntimeError(str(error))
             # asyncpg-style command status strings look like "DELETE 1".
             if isinstance(result, str) and result.split():
                 return int(result.split()[-1]) > 0

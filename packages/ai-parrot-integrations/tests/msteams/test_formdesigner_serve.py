@@ -12,6 +12,7 @@ pytest.importorskip("botbuilder")
 from parrot.integrations.msteams.formdesigner_client import FormDescriptor, FormDesignerError, RenderedCard
 from parrot.integrations.msteams.formdesigner_mixin import TeamsFormDesignerMixin
 from parrot.integrations.msteams.formdesigner_submit import SubmitOutcome
+from parrot_formdesigner.core import FieldType, FormField, FormSchema, FormSection, RepeatConfig
 from parrot_formdesigner.renderers.teams import ENVELOPE_KEY, TeamsSubmitEnvelope
 
 GUID = "11111111-2222-3333-4444-555555555555"
@@ -119,6 +120,7 @@ def _form(sections=1):
         version="1",
         published_version=None,
         sections=[SimpleNamespace() for _ in range(sections)],
+        iter_fields_recursive=lambda: iter(()),
     )
 
 
@@ -155,6 +157,7 @@ def _wizard_form(sections=3, version="1"):
         version=version,
         published_version=None,
         sections=[SimpleNamespace(fields=[SimpleNamespace(field_id=f"field_{index}")]) for index in range(sections)],
+        iter_fields_recursive=lambda: iter(()),
     )
 
 
@@ -631,3 +634,32 @@ async def test_listforms_unexpected_exception_sends_error_card():
     ctx = _ctx()
     await _agent(reader).handle_listforms(ctx)
     assert "unavailable" in _card(ctx)["body"][0]["text"].lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["remote", "local"])
+@pytest.mark.parametrize("sections", [1, 2])
+async def test_loop_form_shows_why_teams_cannot_open_it(monkeypatch, mode, sections):
+    item = FormField(field_id="item", field_type=FieldType.TEXT, label="Item")
+    loop = FormField(
+        field_id="sales",
+        field_type=FieldType.ARRAY,
+        label="Sales",
+        item_template=FormField(field_id="sale", field_type=FieldType.GROUP, label="Sale", children=[item]),
+        repeat=RepeatConfig(),
+    )
+    parts = [FormSection(section_id="s0", fields=[loop])]
+    parts += [FormSection(section_id=f"s{i}", fields=[]) for i in range(1, sections)]
+    reader = FakeReader(form=FormSchema(form_id="survey", title="Survey", sections=parts))
+    agent = _agent(reader)
+    if mode == "local":
+        agent.formdesigner_mode = "local"
+        agent._fd_signing_secret, agent._fd_public_url = "secret", "https://forms.example"
+        monkeypatch.setattr(agent, "_fd_enabled", lambda: True)
+        monkeypatch.setattr(agent, "_fd_reader", lambda _turn: reader)
+    ctx = _ctx()
+
+    await agent.serve_form(ctx, form_ref="survey")
+
+    assert _card(ctx)["body"][0]["text"] == "'Sales' is a repeatable group, and Teams cannot fill it"
+    assert "render" not in [name for name, _ in reader.calls]

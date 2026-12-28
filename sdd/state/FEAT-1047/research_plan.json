@@ -1,0 +1,405 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "enrichment",
+  "rationale": "Compare catalog-centric, semantic-centric and hybrid ownership across the full agent lifecycle. Follow evidence to tests and dependent contracts.",
+  "queries": [
+    {
+      "id": "Q001",
+      "intent": "Identify prior integration decisions",
+      "type": "wiki_query",
+      "priority": 0,
+      "params": {
+        "question": "Semantic Layer Adoption DatasetManager DataCatalog SemanticDataSource"
+      }
+    },
+    {
+      "id": "Q002",
+      "intent": "Find reusable authorization patterns",
+      "type": "wiki_query",
+      "priority": 0,
+      "params": {
+        "question": "QuerySource catalog grants Agent Definition session dataset replay"
+      }
+    },
+    {
+      "id": "Q003",
+      "intent": "Verify prior design scope",
+      "type": "wiki_page",
+      "priority": 0,
+      "params": {
+        "page_id": "<most relevant result from Q001>"
+      }
+    },
+    {
+      "id": "Q004",
+      "intent": "Trace dependent modules",
+      "type": "wiki_related",
+      "priority": 0,
+      "params": {
+        "page_id": "<most relevant result from Q002>"
+      }
+    },
+    {
+      "id": "Q005",
+      "intent": "Trace agent definitions to runtime configuration",
+      "type": "grep",
+      "priority": 1,
+      "params": {
+        "pattern": "DatasetManagerConfig|class AgentDefinition|replay_datasources\\(",
+        "path": "packages",
+        "case_sensitive": false,
+        "max_results": 35
+      }
+    },
+    {
+      "id": "Q006",
+      "intent": "Locate session and caller boundaries",
+      "type": "grep",
+      "priority": 1,
+      "params": {
+        "pattern": "load_catalog\\(|current_caller\\(|bind_catalog_source",
+        "path": "packages",
+        "case_sensitive": false,
+        "max_results": 35
+      }
+    },
+    {
+      "id": "Q007",
+      "intent": "Find semantic adoption and discovery paths",
+      "type": "grep",
+      "priority": 1,
+      "params": {
+        "pattern": "add_semantic\\(|SemanticLayerToolkit\\(|list_metrics\\(",
+        "path": "packages",
+        "case_sensitive": false,
+        "max_results": 35
+      }
+    },
+    {
+      "id": "Q008",
+      "intent": "Trace QuerySource authorization and filters",
+      "type": "grep",
+      "priority": 1,
+      "params": {
+        "pattern": "shared_slug_keys|require_filterable|is_catalogued_slug",
+        "path": "packages",
+        "case_sensitive": false,
+        "max_results": 35
+      }
+    },
+    {
+      "id": "Q009",
+      "intent": "Locate revocation and cached result checks",
+      "type": "grep",
+      "priority": 1,
+      "params": {
+        "pattern": "current_owner\\(|authorize_read\\(|subject_digest\\(|def invalidate\\(",
+        "path": "packages",
+        "case_sensitive": false,
+        "max_results": 35
+      }
+    },
+    {
+      "id": "Q010",
+      "intent": "Find prior design constraints",
+      "type": "grep",
+      "priority": 1,
+      "params": {
+        "pattern": "semantic layer adoption|FEAT-880|FEAT-988",
+        "path": "sdd/specs",
+        "case_sensitive": false,
+        "max_results": 35
+      }
+    },
+    {
+      "id": "Q011",
+      "intent": "Identify available semantic model backends",
+      "type": "tree",
+      "priority": 1,
+      "params": {
+        "path": "packages/ai-parrot-semantic/src/parrot/semantic/",
+        "max_depth": 2
+      }
+    },
+    {
+      "id": "Q012",
+      "intent": "Check declarative contracts and optional imports",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/config.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q013",
+      "intent": "Check persisted payload and grant restrictions",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/datacatalog/models.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q014",
+      "intent": "Trace caller resolution, physical access and tenant constraints",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/datacatalog/catalog.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q015",
+      "intent": "Compare registration, replay, refresh and materialization",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q016",
+      "intent": "Verify default queries and ownership",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot-semantic/src/parrot/semantic/dataset_source.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q017",
+      "intent": "Trace discovery, saved queries and authorization order",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q018",
+      "intent": "Identify execution boundary and connection selection",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot-semantic/src/parrot/semantic/execution.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q019",
+      "intent": "Check model identity, dependencies and versioning",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot-semantic/src/parrot/semantic/loader.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q020",
+      "intent": "Assess policy composition before execution",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot-semantic/src/parrot/semantic/governance/pipeline.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q021",
+      "intent": "Verify agent initialization and compatibility",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/interfaces/tools.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q022",
+      "intent": "Check per-session registration and failure handling",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot-server/src/parrot/handlers/user_objects.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q023",
+      "intent": "Assess reuse of slug and catalog controls",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q024",
+      "intent": "Check read authorization after materialization",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot-semantic/src/parrot/semantic/handoff.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q025",
+      "intent": "Establish semantic integration baseline",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot-semantic/tests/test_e2e_dataset_source.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q026",
+      "intent": "Establish catalog compatibility baseline",
+      "type": "read",
+      "priority": 2,
+      "params": {
+        "path": "packages/ai-parrot/tests/datacatalog/test_dataset_manager_catalog.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q027",
+      "intent": "Trace compatibility decisions for packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "type": "git_log",
+      "priority": 3,
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+        "since": "90.days.ago",
+        "max_results": 12
+      }
+    },
+    {
+      "id": "Q028",
+      "intent": "Trace compatibility decisions for packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py",
+      "type": "git_log",
+      "priority": 3,
+      "params": {
+        "path": "packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py",
+        "since": "90.days.ago",
+        "max_results": 12
+      }
+    },
+    {
+      "id": "Q029",
+      "parent_id": "F008",
+      "type": "read",
+      "priority": 4,
+      "intent": "Check cataloged slug denial and tenant disambiguation",
+      "params": {
+        "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q030",
+      "parent_id": "F015",
+      "type": "read",
+      "priority": 4,
+      "intent": "Check exact replay, protection and ownership branches",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+        "lines": "2112-2200,3167-3214,3270-3398,4782-4785,4939-4956"
+      }
+    },
+    {
+      "id": "Q031",
+      "parent_id": "F005",
+      "type": "grep",
+      "priority": 4,
+      "intent": "Identify persisted bot configuration and agent schema adapters",
+      "params": {
+        "path": "packages",
+        "pattern": "DatasetManagerConfig|dataset_manager_config|class BotDefinition|class AgentDefinition",
+        "max_results": 35
+      }
+    },
+    {
+      "id": "Q032",
+      "parent_id": "F017",
+      "type": "read",
+      "priority": 4,
+      "intent": "Verify member visibility and saved query expansion",
+      "params": {
+        "path": "packages/ai-parrot-semantic/src/parrot/semantic/catalog.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q033",
+      "parent_id": "F010",
+      "type": "grep",
+      "priority": 4,
+      "intent": "Locate adoption and external QuerySource contracts",
+      "params": {
+        "path": "sdd",
+        "pattern": "semantic.layer.adoption|semantic_layer_adoption|semantic-layer-adoption",
+        "max_results": 35
+      }
+    },
+    {
+      "id": "Q034",
+      "type": "read",
+      "priority": 4,
+      "parent_id": "F031",
+      "intent": "Separate crew AgentDefinition from toolkit configuration",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/models/crew_definition.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q035",
+      "type": "read",
+      "priority": 4,
+      "parent_id": "F031",
+      "intent": "Check allowed declarative file structure and merge rules",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/agent_file.py",
+        "lines": null
+      }
+    }
+  ],
+  "expected_findings": [
+    "Reusable contracts and required extensions",
+    "Authorization matrix across discovery, execution and subsequent reads",
+    "Migration and test strategy for each alternative"
+  ],
+  "meta": {
+    "source_signals": {
+      "named_entities": [
+        "DataCatalog",
+        "DatasetManager",
+        "Semantic Layer Adoption",
+        "Agent Definition",
+        "QuerySource"
+      ],
+      "verbs": [
+        "integrate",
+        "validate",
+        "discover",
+        "materialize"
+      ],
+      "polarity": "positive"
+    },
+    "estimated_budget_use": {
+      "wiki_queries": 4,
+      "files_read": 15,
+      "grep_calls": 7,
+      "git_calls": 2
+    }
+  }
+}

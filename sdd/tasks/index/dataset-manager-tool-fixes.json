@@ -1,0 +1,76 @@
+{
+  "feature": "dataset-manager-tool-fixes",
+  "feature_id": "FEAT-1063",
+  "spec": "sdd/specs/dataset-manager-tool-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-20T01:36:57Z",
+  "completed_at": "2026-12-20T01:52:56+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/test_dataset_manager.py",
+          "packages/ai-parrot/tests/datacatalog/test_dataset_manager_catalog.py",
+          "packages/ai-parrot/tests/tools/dataset_manager/test_dataset_refresh_snapshots.py",
+          "packages/ai-parrot-semantic/tests/test_execution.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:148616656e6af0f1358bb36ff7a506e0ee5c8fe396793ee9577dc34e1428135c"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6689",
+      "slug": "hide-seed-public-snapshot",
+      "title": "Hide seed_public_snapshot from the LLM tool list",
+      "feature_id": "FEAT-1063",
+      "feature": "dataset-manager-tool-fixes",
+      "spec": "sdd/specs/dataset-manager-tool-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: first task; edits DatasetManager._BASE_EXCLUDED_TOOLS in dataset_manager/tool.py and tests/test_dataset_manager.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-20T01:38:56+00:00",
+      "completed_at": "2026-12-20T01:47:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6689-hide-seed-public-snapshot.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6690",
+      "slug": "feat-1049-by-design-notes",
+      "title": "Record the FEAT-1049 by-design choices at their sites",
+      "feature_id": "FEAT-1063",
+      "feature": "dataset-manager-tool-fixes",
+      "spec": "sdd/specs/dataset-manager-tool-fixes.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6689"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6689: both modify packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py (serialized, lower id first).",
+      "assigned_to": null,
+      "started_at": "2026-12-20T01:38:56+00:00",
+      "completed_at": "2026-12-20T01:52:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6690-feat-1049-by-design-notes.md",
+      "verification": "verified"
+    }
+  ]
+}

@@ -8,7 +8,7 @@ import inspect
 import time
 from typing import Any, Awaitable, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from parrot.tools.toolkit import AbstractToolkit  # verified: parrot/tools/toolkit.py:206
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
@@ -16,6 +16,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     CoderBgStatusArgs,
     CoderBgWaitArgs,
     CoderCleanupArgs,
+    CoderCondenseValidationArgs,
     CoderDeliveryReportArgs,
     CoderEndExecutionArgs,
     CoderError,
@@ -27,6 +28,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     CoderPlanRequestArgs,
     CoderPrepareNativeArgs,
     CoderReadArtifactArgs,
+    CoderRecordCandidateArgs,
     CoderRecordFeedbackArgs,
     CoderRecordNativeObservationArgs,
     CoderRecordReviewArgs,
@@ -81,6 +83,14 @@ def _summarize_errors(exc: ValidationError, limit: int = 5) -> str:
 EXCLUSIVE_WAIT_S: float = 300.0
 
 
+class _RetryNativeArgs(CoderPrepareNativeArgs):
+    """Require the identity issued by native preparation."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    attempt_uid: str = Field(min_length=1)
+
+
 class SddCoderToolkit(AbstractToolkit):
     """Orchestration and correction feedback for sdd-worker; every result is a CoderResult."""
 
@@ -90,6 +100,8 @@ class SddCoderToolkit(AbstractToolkit):
         "coder_plan": CoderPlanRequestArgs,
         "coder_run_chunk": CoderRunChunkArgs,
         "coder_prepare_native": CoderPrepareNativeArgs,
+        # FEAT-1047 M2: scoped native retry after a verified terminal failure.
+        "coder_retry_native": _RetryNativeArgs,
         "coder_merge": CoderMergeArgs,
         "coder_wait": CoderWaitArgs,
         "coder_status": CoderStatusArgs,
@@ -97,6 +109,8 @@ class SddCoderToolkit(AbstractToolkit):
         # `coder_wait` or `coder_status` referenced in `compact` response_mode.
         "coder_read_artifact": CoderReadArtifactArgs,
         "coder_cleanup": CoderCleanupArgs,
+        "coder_condense_validation": CoderCondenseValidationArgs,
+        "coder_record_candidate": CoderRecordCandidateArgs,
         "coder_record_feedback": CoderRecordFeedbackArgs,
         "coder_record_review": CoderRecordReviewArgs,
         # FEAT-584 M2/R3: worker-reported native observation (no acceptance, no release).
@@ -352,6 +366,20 @@ class SddCoderToolkit(AbstractToolkit):
             exclusive=True,
         )
 
+    async def coder_retry_native(
+        self, feature: str, worktree: str, task_id: str, execution_id: str, attempt_uid: str
+    ) -> CoderResult:
+        """Resume once after verified native failure. Reject foreign, live or stale UIDs before mutation.
+
+        Returns a `retry_native` preparation to dispatch, `retry_dispatched` with the `job_id` to
+        `coder_wait` on, or a terminal `failed` result.
+        """
+        return await self._run(
+            "coder_retry_native",
+            self._engine._retry_native(feature, worktree, task_id, execution_id, attempt_uid),
+            exclusive=True,
+        )
+
     async def coder_merge(self, feature: str, worktree: str, task_id: str, execution_id: str) -> CoderResult:
         """Commit, fidelity-check and merge the task's latest attempt branch.
 
@@ -361,6 +389,43 @@ class SddCoderToolkit(AbstractToolkit):
         """
         return await self._run(
             "coder_merge", self._engine.merge(feature, worktree, task_id, execution_id=execution_id), exclusive=True
+        )
+
+    async def coder_record_candidate(
+        self,
+        feature: str,
+        worktree: str,
+        execution_id: str,
+        action_id: str,
+        action: str,
+        origin: Literal["self", "fallback"],
+    ) -> CoderResult:
+        """Record one worker-performed non-code action as a utility candidate.
+
+        Supply a worker-generated execution UUID and one worker-generated action UUID per action. ``action`` is a
+        short lowercase slug naming the action, and ``origin`` must be ``self`` for local work or ``fallback`` when
+        local work replaced a utility operation. The engine preserves durable receipts and scoped errors.
+        """
+        return await self._run(
+            "coder_record_candidate",
+            self._engine.record_candidate(feature, worktree, execution_id, action_id, action, origin),
+            exclusive=True,
+        )
+
+    async def coder_condense_validation(
+        self, feature: str, worktree: str, execution_id: str, action_id: str, bg_handle: str
+    ) -> CoderResult:
+        """Condense one owned validation log for easier reading without changing its authority.
+
+        Supply only worker-generated execution and action UUIDs plus the opaque handle returned by
+        ``coder_run_validation``. The engine resolves the registered log and controls the prompt, model, tools,
+        paths and log text. Checked text is only an aid for reading the authoritative validation evidence.
+        Scoped skips return ``status=ok`` with ``outcome=fallback``; invalid ownership or persistence failures
+        retain the existing error envelope.
+        """
+        return await self._run(
+            "coder_condense_validation",
+            self._engine.condense_validation(feature, worktree, execution_id, action_id, bg_handle),
         )
 
     async def coder_record_feedback(
@@ -376,6 +441,8 @@ class SddCoderToolkit(AbstractToolkit):
         before dispatching the next chunk. Never file infrastructure failures or
         speculative findings or engine lint fixes. Repo-wide lessons belong in
         conventions or the Codebase Contract. Records survive issue closure and cleanup.
+        Refused with `feedback_ineligible` when the attempt was held for recovery with a
+        cause other than implementation_defect (an invalid contract or an infrastructure failure).
         """
         from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback
 
@@ -464,6 +531,9 @@ class SddCoderToolkit(AbstractToolkit):
         and the sub-worktree's own status. Never runs tests or a merge:
         lint/test/review evidence not already durably recorded is reported
         as `"unknown"`, never fabricated as a pass.
+        The result also carries `recovery_metrics`: recovery receipt counts by cause,
+        decision, backend and model, plus `pending`, `unknown` and `feedback_eligible`
+        (`{"status": "unknown"}` when they cannot be read).
         """
         return await self._run(
             "coder_delivery_report", self._engine.delivery_report(feature, worktree, task_id, execution_id)

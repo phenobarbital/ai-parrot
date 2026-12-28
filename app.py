@@ -297,6 +297,7 @@ class Main(AppHandler):
         # create a new instance of Auth System
         auth = AuthHandler()
         auth.setup(self.app)  # configure this Auth system into App.
+        self.bot_manager.schedule_oauth2_startup(self.app)
 
         # FEAT-197: the public infographic HTML route authorises requests with
         # an HMAC signature, not a session — exclude it from the auth/ABAC

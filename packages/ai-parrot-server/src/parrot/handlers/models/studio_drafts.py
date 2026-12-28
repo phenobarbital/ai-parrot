@@ -37,7 +37,10 @@ from typing import Optional
 
 from asyncdb.models import Field, Model
 
+from parrot.models.asyncdb import isolate_row_state
 
+
+@isolate_row_state
 class StudioDraft(Model):
     """Database model for Studio draft-agent lifecycle state (spec §2).
 

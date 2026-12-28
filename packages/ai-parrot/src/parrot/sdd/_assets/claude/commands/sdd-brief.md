@@ -41,7 +41,7 @@ draft. Use the following source-specific fetch operation:
 | Code-scanning alert | `cs:<n>` or a GitHub `/security/code-scanning/<n>` URL | `gh api repos/{owner}/{repo}/code-scanning/alerts/<n>` |
 | GitHub issue | issue URL or `owner/repo#<n>` | `gh issue view <n> --repo <owner>/<repo> --json number,title,body,labels,state,url` |
 | GitHub pull request | PR URL or `owner/repo!<n>` | `gh pr view <n> --repo <owner>/<repo> --json number,title,body,files,state,url` |
-| Jira | Jira key | Fetch with `jiratoolkit` |
+| Jira | Jira key | Fetch with the `jira_get_issue` MCP tool when available, else the Jira REST call of `/sdd-fromjira` (`JIRA_INSTANCE`, `JIRA_USERNAME`, `JIRA_API_TOKEN`) |
 | Ledger | `issue:<hex>` or a bare hex id | `wikitoolkit ledger show <id>` and `wikitoolkit ledger plan-fix --json` |
 | Text | any other non-file input | Record the supplied text verbatim |
 | File | an existing local file path | Read the file and record its path and contents |
@@ -162,13 +162,41 @@ parrot sdd task graph <wt>/sdd/briefs/<slug>.index.json
 
 ### 11. Commit and Push from the Worktree
 
-Stage only the generated brief, task files, and per-brief index in `<wt>`,
+Stage only the generated brief, task files, per-brief index and the returned Jira intent path (if any) in `<wt>`,
 then commit and set the branch's upstream to itself:
 
+On first publication, run `parrot sdd jira prepare "$brief" --work-kind hotfix` from the brief
+worktree using the actual brief path. Pass through Jira-source and ledger-source metadata for adoption or group
+references. Capture stdout as a single optional path while leaving diagnostics visible; if it is returned, stage
+exactly that path with the existing artifacts. A configuration error reports the setting but does not prevent
+publication of the source. After a successful push, run `parrot sdd jira dispatch --ref
+"$published_branch"` in the same checkout, then fast-forward it with `git -C <wt> pull --ff-only origin <branch>` because dispatch may push a metadata commit. Report pending/conflict status with that retry command and continue the
+existing handoff. A failed push stops before dispatch. Edits to existing artifacts skip prepare and may drain
+already-published intents after a successful push.
+
 ```bash
+# Prepare the optional Jira intent before staging (first publication only; prints nothing for historical sources)
+brief="sdd/briefs/<slug>.brief.md"   # relative to <wt>
+intent="$(cd <wt> && parrot sdd jira prepare "$brief" --work-kind hotfix)" || {
+  echo "⚠️  Jira intent preparation failed; preserve source publication and inspect the reported setting."
+  intent=""
+}
 git -C <wt> add sdd/briefs/<slug>.brief.md sdd/briefs/<slug>/tasks/ sdd/briefs/<slug>.index.json
+if [ -n "$intent" ]; then
+  git -C <wt> add -- "$intent"
+fi
 git -C <wt> commit -m "sdd: add brief for <KEY> — <slug>"
-git -C <wt> push -u origin <branch>
+published_branch="<branch>"
+if git -C <wt> push -u origin "$published_branch"; then
+  if ! (cd <wt> && parrot sdd jira dispatch --ref "$published_branch"); then
+    echo "⚠️  Jira publication is pending/conflicted. Retry: parrot sdd jira dispatch --ref \"$published_branch\""
+  fi
+  # dispatch may push a metadata commit to the branch: fast-forward before any later push
+  git -C <wt> pull --ff-only origin "$published_branch" || echo "⚠️  Fast-forward failed; run git -C <wt> pull --ff-only origin \"$published_branch\" before the next push."
+else
+  echo "⚠️  The source push failed; Jira dispatch was not attempted."
+  exit 1
+fi
 ```
 
 Do not push to or merge into the `hotfix_base` branch (`main` by default).

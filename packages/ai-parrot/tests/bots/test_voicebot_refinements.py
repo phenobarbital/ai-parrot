@@ -77,7 +77,7 @@ class TestVoiceBotSttOnly:
 
     def test_stt_only_passed_to_client(self):
         """ask_stream(stt_only=True) passes through to stream_voice."""
-        src = _get_method_source("ask_stream")
+        src = _get_method_source("_voice_ask_stream")
         assert "stt_only=stt_only" in src
         assert "client.stream_voice(" in src
 
@@ -89,7 +89,7 @@ class TestVoiceBotSttOnly:
         explicit VoiceConfig reads before TASK-2173; to_stream_options()
         now covers ALL nine VoiceStreamOptions fields (including
         temperature/max_tokens/top_p/parallel_tool_execution) internally."""
-        src = _get_method_source("ask_stream")
+        src = _get_method_source("_voice_ask_stream")
         assert "self.voice_config.to_stream_options(" in src
         assert "options=options" in src
 

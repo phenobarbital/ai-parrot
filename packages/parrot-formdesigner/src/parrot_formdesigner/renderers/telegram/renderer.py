@@ -14,7 +14,7 @@ from ...core.options import FieldOption
 from ...core.schema import FormField, FormSchema, RenderedForm
 from ...core.style import StyleSchema
 from ...core.types import FieldType, LocalizedString
-from ..base import AbstractFormRenderer, FallbackRenderer, FieldRenderer
+from ..base import AbstractFormRenderer, FallbackRenderer, FieldRenderer, ensure_repeat_supported
 from .models import (
     FormFieldCallback,
     TelegramFormPayload,
@@ -257,6 +257,7 @@ class TelegramRenderer(AbstractFormRenderer):
             byte-identical to the same field without ``relation``. Only
             ``JsonSchemaRenderer`` surfaces it.
         """
+        ensure_repeat_supported(form, "Telegram")
         # Determine effective mode
         if mode == TelegramRenderMode.AUTO:
             effective_mode = self.analyze_form(form)

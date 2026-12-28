@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1086",
+  "feature_slug": "sdd-coder-literal-route-paths",
+  "started_at": "2026-12-23T20:30:09Z",
+  "updated_at": "2026-12-23T20:30:09Z",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "jira_url": null,
+    "raw_path": "sdd/state/FEAT-1086/source.md",
+    "fetched_at": "2026-12-23T20:30:09Z",
+    "summary_oneline": "sdd-coder: accept literal [param] route paths; evidence for FEAT-805 worktree setup"
+  },
+  "mode": "auto",
+  "detected_mode": "investigation",
+  "phase": "proposal_drafted",
+  "phases": {
+    "source": {
+      "status": "completed"
+    },
+    "research": {
+      "status": "completed",
+      "truncated": false,
+      "note": "Research was done in conversation; the budget was not measured."
+    },
+    "synthesis": {
+      "status": "completed"
+    }
+  }
+}

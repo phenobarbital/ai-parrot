@@ -14,8 +14,10 @@ from parrot_formdesigner.core import (
     FormSection,
     PostDependency,
     resolve_rule_references,
+    walk_fields,
 )
 from parrot_formdesigner.services import RuleEvaluator, RuleResolution
+from parrot_formdesigner.services.rule_evaluator import entry_scope
 
 
 # ---------------------------------------------------------------------------
@@ -1017,3 +1019,80 @@ class TestLogicGroups:
 
         assert shown.visible["inside"] is True
         assert hidden.visible["inside"] is False
+
+
+# ---------------------------------------------------------------------------
+# Rules inside one entry of an ARRAY (FEAT-1083)
+# ---------------------------------------------------------------------------
+
+
+def _show_when(field_id: str) -> DependencyRule:
+    return DependencyRule(conditions=[_cond(field_id)], effect="show")
+
+
+def _entry_form(*children: FormField) -> FormSchema:
+    """A root ``store`` question and a Loop with ``children`` as the questions of each entry."""
+    template = _field("row", FieldType.GROUP, children=list(children))
+    return _form(_field("store"), _field("rows", FieldType.ARRAY, item_template=template))
+
+
+def _template_fields(form: FormSchema) -> list[FormField]:
+    """Every question of the entry, nested GROUP containers and their children included."""
+    return list(walk_fields(form.sections[0].fields[1].item_template.children))
+
+
+class TestEntryRules:
+    def test_entry_scope_isolation(self) -> None:
+        form = _entry_form(_field("item"), _field("value"))
+        answers = {"store": "s1", "item": "stray"}
+
+        scope = entry_scope(_template_fields(form), answers, {"value": 2, "store": "shadow"})
+
+        assert scope == {"store": "s1", "value": 2}
+        assert answers == {"store": "s1", "item": "stray"}
+
+    @pytest.mark.asyncio
+    async def test_resolve_entry_per_row(self) -> None:
+        form = _entry_form(
+            _field("is_new"),
+            _field("name", required=True, depends_on=_show_when("is_new")),
+            _field("note", depends_on=_show_when("store")),
+        )
+        fields = _template_fields(form)
+        evaluator = RuleEvaluator()
+
+        results = [
+            await evaluator.resolve_entry(form, fields, entry_scope(fields, {"store": "yes"}, entry))
+            for entry in ({"is_new": "yes"}, {"is_new": "no"})
+        ]
+
+        assert [r.visible["name"] for r in results] == [True, False]
+        assert [r.visible["note"] for r in results] == [True, True]
+        assert set(results[0].visible) == set(results[0].required) == {"is_new", "name", "note"}
+
+    @pytest.mark.asyncio
+    async def test_resolve_entry_hidden_group(self) -> None:
+        inner = _field("inner", required=True)
+        deeper = _field("deeper", FieldType.GROUP, children=[_field("deep", required=True)])
+        nested = _field("nested", FieldType.GROUP, children=[inner, deeper], depends_on=_show_when("flag"))
+        form = _entry_form(_field("flag"), nested)
+        fields = _template_fields(form)
+
+        result = await RuleEvaluator().resolve_entry(form, fields, {"flag": "no"})
+
+        for field_id in ("nested", "inner", "deeper", "deep"):
+            assert result.visible[field_id] is False
+            assert result.required[field_id] is False
+
+    @pytest.mark.asyncio
+    async def test_resolve_entry_discards_outside_effects(self) -> None:
+        pusher = _field("flag", post_depends=[PostDependency(target="total", effect="require")])
+        template = _field("row", FieldType.GROUP, children=[pusher])
+        form = _form(_field("rows", FieldType.ARRAY, item_template=template), _field("total"))
+        fields = [pusher]
+
+        result = await RuleEvaluator().resolve_entry(form, fields, {"flag": "yes"})
+
+        assert set(result.visible) == set(result.required) == {"flag"}
+        assert result.computed == {}
+        assert result.cleared == []

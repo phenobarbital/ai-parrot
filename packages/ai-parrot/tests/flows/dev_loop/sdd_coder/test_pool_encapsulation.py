@@ -34,6 +34,7 @@ def test_public_api_surface_exists() -> None:
         "select_free_seat",
         "close",
         "mark_recovery_required",
+        "is_dispatchable",
     ):
         assert hasattr(ExecutionPool, name), name
     assert _effective_key is effective_key  # compatibility alias kept for older tests

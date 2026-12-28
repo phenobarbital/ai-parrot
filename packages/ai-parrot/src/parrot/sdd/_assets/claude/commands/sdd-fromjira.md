@@ -17,10 +17,13 @@ This command is the Jira-seeded entry point to the SDD pipeline:
 /sdd-fromjira PROJ-123
 /sdd-fromjira PROJ-123 --complexity=fix       # minimal Q&A, straight to brainstorm
 /sdd-fromjira PROJ-123 --skip-qa              # use Jira description as-is (rare)
+/sdd-fromjira PROJ-123 --ac-field=customfield_12345   # also read AC from your site's custom field
 ```
 
 ## Guardrails
 - Do NOT modify the Jira ticket — only READ from it.
+- Request only standard fields plus the custom field IDs passed with `--ac-field`. Field IDs
+  differ between Jira sites, so never assume one.
 - Always use the template at `sdd/templates/brainstorm.md`.
 - Output file: `sdd/proposals/<issue-key>-<slug>.brainstorm.md`.
 - **Always commit the brainstorm file** so other commands and worktrees can see it.
@@ -43,6 +46,8 @@ Use **mcp-atlassian** if available, falling back to **curl** if not.
 ```
 jira_get_issue(issue_key="PROJ-123")
 ```
+With `--ac-field`, request those field IDs too (the `fields` argument of mcp-atlassian's
+`jira_get_issue`); if the tool cannot return them, use the curl path for this ticket.
 
 ### curl fallback
 ```bash
@@ -55,9 +60,11 @@ jira_get_issue(issue_key="PROJ-123")
 #   # Precondition: JIRA_INSTANCE, JIRA_USERNAME and JIRA_API_TOKEN are exported in the environment (see sdd/CONVENTIONS.md).
 
 JIRA_INSTANCE="${JIRA_INSTANCE%/}"
+# AC_FIELDS: the comma-separated --ac-field IDs the user passed (empty by default).
+FIELDS="summary,description,status,priority,issuetype,labels,components,subtasks,issuelinks${AC_FIELDS:+,$AC_FIELDS}"
 curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
   -H "Content-Type: application/json" \
-  "$JIRA_INSTANCE/rest/api/3/issue/$JIRA_KEY?expand=renderedFields&fields=summary,description,status,priority,issuetype,labels,components,subtasks,issuelinks,customfield_10021,customfield_10022,customfield_10035"
+  "$JIRA_INSTANCE/rest/api/3/issue/$JIRA_KEY?expand=renderedFields&fields=$FIELDS"
 ```
 
 ## Steps
@@ -70,7 +77,7 @@ Retrieve the ticket using the detected access method. Extract:
 |-------|--------|---------|
 | Summary | `fields.summary` | Brainstorm title |
 | Description | `renderedFields.description` (HTML) | Problem statement seed |
-| Acceptance Criteria | `customfield_10021` / `10022` / `10035` | Constraints & success criteria |
+| Acceptance Criteria | The `--ac-field` custom fields, else the description | Constraints & success criteria |
 | Issue Type | `fields.issuetype.name` | Complexity hint |
 | Priority | `fields.priority.name` | Urgency context |
 | Components | `fields.components[].name` | Affected areas |
@@ -90,17 +97,31 @@ Convert the raw Jira data into structured context:
 **Description rendering**: Jira Cloud v3 returns ADF (Atlassian Document Format).
 Use `renderedFields.description` which returns HTML, then strip tags:
 ```bash
-# Basic HTML → text conversion
-echo "$RENDERED_DESC" | sed 's/<[^>]*>//g' | sed '/^$/d'
+# Basic HTML → text: one line per block element, headings marked "## ", blank lines dropped.
+# RENDERED_DESC: the ticket's renderedFields.description (HTML).
+DESCRIPTION_TEXT=$(printf '%s\n' "${RENDERED_DESC:-}" | awk '{
+    gsub(/<\/(p|h[1-6]|li|div|tr)>|<br[^>]*>/, "&\n")
+    gsub(/<h[1-6][^>]*>/, "## ")
+    gsub(/<[^>]*>/, "")
+    print
+}' | awk 'NF')
 ```
 
-**Acceptance criteria extraction**: Try the common custom fields in order:
+**Acceptance criteria extraction**: read only the custom fields named with `--ac-field`. With
+none (or all empty), take the "Acceptance Criteria" section of the description text:
 ```bash
-for FIELD in customfield_10021 customfield_10022 customfield_10035; do
-    AC=$(echo "$JIRA_RESPONSE" | jq -r ".fields.$FIELD // empty")
+AC=""
+for FIELD in $(printf '%s' "${AC_FIELDS:-}" | tr ',' ' '); do
+    AC=$(printf '%s' "$JIRA_RESPONSE" | jq -r --arg f "$FIELD" '.fields[$f] // empty')
     if [[ -n "$AC" ]]; then break; fi
 done
-# Fallback: extract from description (look for "Acceptance Criteria" heading)
+if [[ -z "$AC" ]]; then
+    # The lines under an "Acceptance Criteria" heading of DESCRIPTION_TEXT, up to the next heading.
+    AC=$(printf '%s\n' "${DESCRIPTION_TEXT:-}" | awk '
+        /^(## )?[ \t]*[Aa]cceptance [Cc]riteria:?[ \t]*$/ { on = 1; next }
+        on && /^## / { exit }
+        on { print }')
+fi
 ```
 
 **Extract structured context:**
@@ -133,7 +154,7 @@ Before asking questions, present the extracted context:
 
    Summary: Add OAuth 2.0 support for JiraToolkit
    Type: Story | Priority: High
-   Components: Nav-AI, Backend
+   Components: Backend, API
    Labels: security, oauth
 
    Description (extracted):
@@ -275,7 +296,7 @@ Evaluate the feature's decomposition potential for parallel development:
    jira_summary: "Add OAuth 2.0 support for JiraToolkit"
    jira_type: Story
    jira_priority: High
-   jira_components: [Nav-AI, Backend]
+   jira_components: [Backend, API]
    complexity: standard
    status: exploration
    ---

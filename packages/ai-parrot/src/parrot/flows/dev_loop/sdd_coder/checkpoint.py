@@ -102,12 +102,11 @@ _CONVENTION_FILES: Tuple[str, ...] = (
 )
 
 #: `convention_hashes` key of the copy shipped INSIDE the installed ai-parrot
-#: package (`parrot/flows/_rules_data/`): the fallback
-#: `parrot.flows.conventions.load_project_conventions` injects into every
-#: external coder when a repository has no `.agent/rules/` copy. Always bound,
-#: so a checkpoint prepared outside the monorepo still covers the conventions in
-#: force. Not a path: `_read_convention_bytes` resolves it through
-#: `importlib.resources`, never against the worktree.
+#: package (`parrot/flows/_rules_data/`). `load_project_conventions` returns it
+#: only when called without a working directory; a worktree without
+#: `.agent/rules/` gets a neutral block instead (FEAT-1042). Always bound, as an
+#: extra binding on the conventions in force. Not a path: `_read_convention_bytes`
+#: resolves it through `importlib.resources`, never against the worktree.
 _PACKAGE_CONVENTION_KEY = "package:parrot.flows/_rules_data/codebase-conventions.md"
 
 #: Mirrors `scripts.sdd.finalize_task._TELEMETRY_ROOT_ENV`: the durable root

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from parrot.clients.amazon.budget import FINALIZATION_INSTRUCTION, MantleBudgetAdapter
 from parrot.clients.amazon.nova.mantle import BedrockMantleClient
 from parrot.clients.budget_scope import BudgetRegistry
 from parrot.clients.openai_base import ROUND_LIMIT_INSTRUCTION, OpenAIBaseClient
@@ -442,6 +443,69 @@ async def test_mantle_synthesis_budget_denial_finalizes(method_name: str) -> Non
     assert answer.stop_reason == "budget_exhausted"
     assert "max_iterations_reached" not in answer.metadata
     assert len(client.executed_tools) == 1
+
+
+def _instruction_count(messages: list[dict[str, Any]]) -> int:
+    """Count FINALIZATION_INSTRUCTION across string and text-block contents."""
+    total = 0
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            total += content.count(FINALIZATION_INSTRUCTION)
+        elif isinstance(content, list):
+            total += sum(
+                str(block.get("text", "")).count(FINALIZATION_INSTRUCTION)
+                for block in content
+                if isinstance(block, dict)
+            )
+    return total
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method_name", ["ask", "resume"])
+async def test_mantle_round_limit_denial_finalizes_with_one_instruction(method_name: str) -> None:
+    """A denied round-limit request hands finalization no round-limit message; the final request says it once."""
+    client = _OfflineClient(
+        lambda number, kwargs: (
+            BudgetExhausted("synthesis denied") if number == 3 else _response(number, tool_calls=True)
+        ),
+        max_iterations=1,
+    )
+    final_response = _response(4, tool_calls=False, content="budget final")
+    captured: list[list[dict[str, Any]]] = []
+
+    async def _capture(messages: list[dict[str, Any]], **kwargs: Any) -> Any:
+        captured.append(copy.deepcopy(messages))
+        return final_response
+
+    scope = SimpleNamespace(ledger=_LedgerDouble())
+    with (
+        patch.object(client, "_finalize_budgeted_chat", _capture),
+        patch("parrot.clients.openai_base.current_budget_scope", return_value=scope),
+    ):
+        if method_name == "ask":
+            await client.ask("question", use_tools=True)
+        else:
+            await client.resume(
+                "session",
+                "continue",
+                {
+                    "messages": [{"role": "assistant", "content": None, "tool_calls": []}],
+                    "tool_call_id": "handoff",
+                    "agent_name": "offline-model",
+                },
+            )
+
+    assert len(captured) == 1
+    assert all(message.get("content") != ROUND_LIMIT_INSTRUCTION for message in captured[0])
+    frame = {
+        "payload": {"model": "offline-model", "messages": captured[0]},
+        "completed_tool_calls": [],
+        "pending_tool_calls": [],
+        "answer_text": "",
+    }
+    final_payload = MantleBudgetAdapter().prepare_finalization(frame)
+    assert _instruction_count(final_payload["messages"]) == 1
 
 
 @pytest.mark.asyncio

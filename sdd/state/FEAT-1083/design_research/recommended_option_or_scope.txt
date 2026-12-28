@@ -1,0 +1,88 @@
+Scope of this spec: ONLY the parrot-formdesigner package. The other two repositories get their own specs.
+
+## 3. Probable Scope
+
+### What's New
+
+- **`RepeatConfig` on `FormField` (formdesigner)** — typed and optional: `mode` = `button` or `number`, the driving integer question, and the entry name. A Loop is an ARRAY with this block and a GROUP `item_template`; the maximum is the existing `max_items`. *If not built*: the server cannot know which question drives the loop, so it cannot reject 3 declared sales with 1 answered.
+- **Row validation and row rules (formdesigner)** — coerce and validate every child in every entry, with errors addressed as `sales[0].item`. A condition looks first in its own entry, then in the rest of the form. *If not built*: "required in every repetition" is not met, and invalid data is stored.
+- **"Loop" in the designer palette and its settings (navigator-svelte)** — children editor inside the Loop, the two modes, entry name, maximum. *If not built*: the form author cannot create one.
+- **Loop screen for the rep (navigator-svelte)** — one numbered card per entry, Add response, Remove, and the "Choose which to delete" dialog. *If not built*: the rep cannot fill it in.
+- **`entry_number` on `form_data` and `form_data_revisions` (fieldsync)** — nullable; migration, provisioning and submit mapping. *If not built*: repetitions stay inside one JSON value.
+- **Loop rows in the CSV and XLSX exports (fieldsync)** — one row per entry in the same table, with an entry number column per Loop. *If not built*: reports show JSON in a cell.
+
+### What Changes
+
+- **formdesigner `FormValidator`, `RuleEvaluator`, `resolve_rule_references`** — row-aware, and the driving question is resolved to its `field_uid` so a rename does not break it. *Evidence*: F002, F003, F004
+- **navigator-svelte `array-field`, `group-field`, `validator`, `condition-engine`, `form-builder`** — state, errors and rules scoped to the entry. *Evidence*: F004, F005, F006
+- **navigator-svelte response detail** — entries shown as numbered cards with question labels. *Evidence*: F008
+- **fieldsync `project_answers` and the form-table mapper** — expand a Loop into one row per question and entry. `FormDataRow` and `FsAnswerRecord` must carry `entry_number` too: `answer_records` copies only declared fields and would drop it silently. The complete answer stays in `form_information.data`. *Evidence*: F007
+- **fieldsync answer readers, `nextstop/answers.py` included** — must not multiply or mix entries. *Evidence*: F007
+- **fieldsync attachments and their web consumers** — count photos in rows, show them in their entry, and address each one by `photo_uuid` instead of field and index, in the detail, the download endpoint and the export links. *Evidence*: F009
+
+### Behaviour agreed with the product owner
+
+Mock: `artifacts/nav-11019-loop/loop-mock.html` in fieldsync (local file, not committed).
+
+| Case | Behaviour |
+|---|---|
+| Driven by a number | The rep types 3 and gets 3 entries. Remove deletes one entry and lowers the number |
+| Number raised | Empty entries are added at the end; existing answers stay |
+| Number lowered | Empty entries are removed silently. If answers would be lost, a dialog asks which entries to delete, and Cancel restores the number |
+| Driven by the button | "Add response" adds an entry up to the maximum |
+| Numbering | Entries are always 1..N; removing one renumbers the rest |
+| Conditions | Evaluated inside each entry |
+| Submit | Blocked while any visible required question of any entry is empty |
+| Report | One table in Excel and CSV, one row per entry (example below) |
+| Photos | Shown in their entry, counted, downloadable, and kept on a revision |
+| Server | Rejects invalid entries, and a number that does not match the entries |
+
+Example of `form_data` for two sales:
+
+| column_name | entry_number | data |
+|---|---|---|
+| sales_count | | 2 |
+| item | 1 | Printer ET-2850 |
+| value | 1 | 249 |
+| item | 2 | Ink bottle 522 |
+| value | 2 | 18 |
+
+Example of the export, the same in Excel and CSV:
+
+| submission | rep | store | How many sales? | Sale # | Item | Value |
+|---|---|---|---|---|---|---|
+| 101 | Ana | Store 5 | 2 | 1 | Printer | 249 |
+| 101 | Ana | Store 5 | | 2 | Ink | 18 |
+| 102 | Luis | Store 8 | 1 | 1 | Paper | 12 |
+
+- With two Loops in one form, each has its own columns and its own rows; the columns of the other stay empty.
+- A submission without entries keeps one row.
+- Forms without a Loop are exported exactly as today. The JSON export keeps the nested answer.
+
+The mock shows the report as a separate sheet; that part is superseded by this table.
+
+### What's Untouched (Non-Goals)
+
+- A Loop inside a Loop.
+- A new condition effect.
+- Deferred: calculations and assignments (`calc`, `set`) between questions of the same entry — a form that needs, for example, price × quantity per sale. Both calculation engines skip rows today, so the designer must not offer them inside a Loop. *Evidence*: F004
+- Deferred: importing Network Ninja `survey` blocks as Loops — a tenant that needs to migrate one of those forms. Until then such a form is rebuilt by hand.
+- Deferred: totals across entries (for example the sum of all sales) — a form that asks for it.
+- Deferred: Loops in the HTML5, A2UI, PDF, Adaptive Card, Telegram and voice renderers — a tenant that fills forms with a Loop there. None of them can enter an ARRAY today, so a form with a Loop must be refused there with a clear message; otherwise the rep could never submit it. *Evidence*: F011
+- `FormType.SURVEY` keeps its current meaning; it is a label on the form and does not repeat anything.
+
+### Patterns to Follow
+
+- Palette entry over an existing type, as Checklist does. *Evidence*: F005
+- `walk_fields` for the **schema** only (ids, references). Answers need their own walk, one scope per entry: `_collect_nested_fields` leaves `item_template` out on purpose, because its children are not root answers. Reference, order and cycle checks must cover the children of a Loop too. *Evidence*: F002, F003
+- `iter_identity_slots` as the model for walking entries. *Evidence*: F009
+
+### Integration Risks
+
+- **Rows are no longer submissions.** In the export of a form with a Loop, counting rows counts entries, and filtering by an answer outside the Loop shows only the first row of each submission. Accepted by the product owner. *Evidence*: F008
+- **Release order.** formdesigner, then fieldsync, then navigator-svelte. Out of order, saving a Loop fails. *Evidence*: F002
+- **Validating rows changes existing Array fields.** Forms that already use Array could start rejecting data that passed before. Mitigation: list those forms before the release. *Evidence*: F003
+- **Two rule engines.** Web and server can disagree. Mitigation: shared test cases for the row scope. *Evidence*: F004
+- **Reports that read `form_data` directly.** Those that expect one row per question and submission would count a Loop question several times. Only forms with a Loop are affected. *Evidence*: F007
+
+---

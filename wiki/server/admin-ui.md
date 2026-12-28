@@ -63,6 +63,30 @@ auth system for the Admin UI.
   preserving the page you were on via `?next=`.
 - Logout: `GET /api/v1/logout`.
 
+### Native MFA and device sign-in
+
+The native `/login` page continues to use navigator-auth's ordinary C1 flow: BasicAuth can
+produce an MFA challenge, the user must select an offered factor, and resending a code does not
+extend the original challenge deadline. Passkey and other configured native sign-in methods
+remain ordinary browser-session flows.
+
+When the server advertises a valid `nativeDevice` profile, `/login` also offers C2 device sign-in.
+It starts a separate device transaction, displays the user code and verification link, and offers
+generic device approval plus Azure or ADFS only when those upstream providers are enabled. The
+approval page compares the code, then follows navigator-auth's existing consent/callback flow;
+it does not create an AI-Parrot token relay or a second elevated session.
+
+After successful approval, the UI validates the existing user-info response before adopting the
+device access token into the existing session envelope. Its refresh token and pairing state stay
+in memory. The UI renews a live device session before expiry, re-pairs after reload when no
+in-memory refresh grant remains, and cancels/revokes the device lifecycle on logout, ordinary
+login, or session replacement. Normal BasicAuth, passkey, and existing SSO sessions are not
+replaced by this optional flow.
+
+The standalone script has the same C1 and C2 clients for pages outside the Admin UI; see
+[Standalone HTML authentication SDK](standalone-html-auth-sdk.md) for deployment settings,
+browser/CORS requirements, and standalone or iframe usage.
+
 ## Agent management
 
 **Feature**: FEAT-475 — UI Agent Management — Admin UI Agent CRUD
@@ -525,3 +549,9 @@ needed them unconditionally — see the FEAT-476 task history
 (`sdd/tasks/completed/TASK-2594-*.md` through `TASK-2597-*.md`) for the
 full list and rationale if a diff shows an unexpected file already
 present.
+
+## Password sign-in over plain HTTP
+
+The admin UI accepts password and MFA sign-in over plain HTTP only against its **own origin**, as it did
+before the shared auth client. A configured API on another origin, and every use of the standalone SDK,
+still require HTTPS (or HTTP on loopback). Serve the UI over HTTPS wherever it is reachable from a network.

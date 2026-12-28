@@ -37,6 +37,14 @@ class _EvidenceSupervisor:
         """
         self.status = status
 
+    def declares_pytest(self, *_args: Any) -> bool:
+        """Report no pytest command, so dispatch needs no launcher preflight.
+
+        Returns:
+            Always ``False``.
+        """
+        return False
+
     async def start(self, **kwargs: Any) -> SimpleNamespace:
         """Accept one gate run.
 

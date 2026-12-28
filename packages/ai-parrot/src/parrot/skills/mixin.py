@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, TYPE_CHECKING, Union
 from parrot.utils.tenancy import select_request_tenant
 
-from .models import Skill, SkillCategory, SkillDefinition, SkillLoadReject, SkillLoadReport
+from .models import Skill, SkillCategory, SkillDefinition, SkillLoadReject, SkillLoadReport, SkillTriggerConflict
 from .parsers import resolve_skill_max_tokens
 from .resolver import SkillTurn, SkillTurnResolver
 from .routing import SkillRouter, SkillRoutingIndex
@@ -47,6 +47,9 @@ GLOBAL_SKILLS_LAYER = "available_skills"
 """Prompt layer name of the ``<available_skills>`` block (global view / non-tenant mode)."""
 TENANT_SKILLS_LAYER_PREFIX = "available_skills:"
 """Prompt layer name prefix of the per-tenant ``<available_skills>`` blocks (FEAT-707)."""
+
+_MISSING = object()
+"""Private sentinel distinguishing "no _embedding_model attribute" from "attribute is None"."""
 
 
 class SkillRegistryMixin:
@@ -130,7 +133,10 @@ class SkillRegistryMixin:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         tenant_based = kwargs.pop("tenant_based", None)
         tenant_id = kwargs.pop("tenant_id", None)
+        skill_max_tokens = kwargs.pop("skill_max_tokens", None)
         super().__init__(*args, **kwargs)
+        if skill_max_tokens is not None:
+            self.skill_max_tokens = skill_max_tokens
         if tenant_based is not None:
             self.tenant_based = bool(tenant_based)
         default_tenant = tenant_id if tenant_id is not None else type(self).tenant_id
@@ -197,23 +203,29 @@ class SkillRegistryMixin:
         view = self.current_skill_view(tenant)
         loaded = [skill.name for skill in view.list_skills()] if view is not None else []
         rejected: List[SkillLoadReject] = []
+        conflicts: List[SkillTriggerConflict] = []
         global_registry = self.__dict__.get("_skill_file_registry")
         if global_registry is not None:
             rejected.extend(global_registry.rejects)
+            conflicts.extend(global_registry.trigger_conflicts)
 
         resolved = self._resolve_tenant(tenant)
         tenant_registry = self.__dict__.get("_tenant_registries", {}).get(resolved)
         if tenant_registry is not None:
             rejected.extend(tenant_registry.rejects)
+            conflicts.extend(tenant_registry.trigger_conflicts)
 
         return SkillLoadReport(
             max_tokens=self._effective_skill_max_tokens(),
             loaded=loaded,
             rejected=list(rejected),
+            trigger_conflicts=list(conflicts),
         )
 
     async def _rebuild_skill_routing_indexes(self) -> None:
         """Rebuild indexes from effective views, disabling routing on a failure."""
+        # The old indexes stay live until the new ones are swapped in, so turns
+        # running during a rebuild keep routing.
         self.__dict__.pop("_skill_turn_resolver", None)
         if not self.skill_registry_inject_context:
             self.__dict__["_skill_routing_indexes"] = {}
@@ -223,6 +235,17 @@ class SkillRegistryMixin:
         global_view = self.__dict__.get("_global_view")
         if registry is None or global_view is None:
             self.__dict__["_skill_routing_indexes"] = {}
+            return
+
+        if getattr(registry, "_embedding_model", _MISSING) is None:
+            # A real SkillRegistry always has the attribute; a test double
+            # without it keeps routing (its embed_text is self-contained).
+            self.__dict__["_skill_routing_indexes"] = {}
+            warned = self.__dict__.setdefault("_warned_flags", set())
+            if "skill_routing_unavailable" not in warned:
+                warned.add("skill_routing_unavailable")
+                self._skill_logger().warning("Skill routing disabled: no embedding model configured")
+            self.__dict__.pop("_skill_turn_resolver", None)
             return
 
         try:
@@ -237,9 +260,11 @@ class SkillRegistryMixin:
             if "skill_routing_unavailable" not in warned:
                 warned.add("skill_routing_unavailable")
                 self._skill_logger().warning("Skill routing disabled: %s", exc)
-            return
-
-        self.__dict__["_skill_routing_indexes"] = indexes
+        else:
+            self.__dict__["_skill_routing_indexes"] = indexes
+        finally:
+            # Also on cancellation: a resolver cached mid-rebuild must not survive.
+            self.__dict__.pop("_skill_turn_resolver", None)
 
     def _current_routing_index(self) -> Optional[SkillRoutingIndex]:
         """Index of the current tenant; unknown tenants use the global one, as the view does."""
@@ -264,7 +289,7 @@ class SkillRegistryMixin:
                 router = SkillRouter(
                     embed=registry.embed_text,
                     index_provider=self._current_routing_index,
-                    registry_provider=lambda: self._current_store_registry(),
+                    registry_provider=self._routing_store_registries,
                     max_skills=self.skill_registry_max_context_skills,
                     max_tokens=self.skill_registry_max_context_tokens,
                     threshold=self.skill_routing_threshold,
@@ -420,16 +445,114 @@ class SkillRegistryMixin:
             return None
         return Path(AGENTS_DIR)
 
-    def _resolve_agent_root(self) -> Optional[Path]:
-        """Resolve the per-agent root directory (``self.assets_dir`` or ``agents_dir / agent_id``)."""
+    def _skill_agent_id(self) -> str:
+        """The host's validated asset id; without one, non-blank agent_id, else name, else "default".
+
+        Raises:
+            ValueError: The identifier is unsafe to join onto ``agents_dir``.
+        """
+        resolve = getattr(self, "_resolve_assets_agent_id", None)
+        if callable(resolve):
+            return resolve()
+
+        from ..bots.abstract import _validate_safe_agent_id  # noqa: PLC0415
+
+        for value in (getattr(self, "agent_id", None), getattr(self, "name", None)):
+            if isinstance(value, str) and value.strip():
+                return _validate_safe_agent_id(value)
+        return "default"
+
+    def _legacy_skill_root(self) -> Optional[Path]:
+        """The legacy root, resolved once per instance so every namespace and path agrees until cleanup."""
+        if "_skill_legacy_root_cache" not in self.__dict__:
+            if self._resolve_agents_dir() is None:
+                return None
+            self.__dict__["_skill_legacy_root_cache"] = self._find_legacy_skill_root()
+        return self.__dict__["_skill_legacy_root_cache"]
+
+    def _find_legacy_skill_root(self) -> Optional[Path]:
+        """agents_dir / name while only the legacy name-based skill tree exists (one deprecation WARNING); else None."""
         agents_dir = self._resolve_agents_dir()
         if agents_dir is None:
             return None
+
+        name = getattr(self, "name", None)
+        if not isinstance(name, str) or not name.strip():
+            return None
+
+        from ..bots.abstract import _validate_safe_agent_id  # noqa: PLC0415
+
+        try:
+            _validate_safe_agent_id(name)
+        except ValueError:
+            return None
+
+        # Condition 1: name is different from _skill_agent_id()
+        if name == self._skill_agent_id():
+            return None
+
+        # Condition 2: no explicit _assets_dir or _skills_dir override
+        if getattr(self, "_assets_dir", None) is not None or getattr(self, "_skills_dir", None) is not None:
+            return None
+
+        # Compute id-based root WITHOUT creating it
+        id_root = agents_dir / self._skill_agent_id()
+        legacy_root = agents_dir / name
+
+        # Condition 3: id-based root has neither a skills/ nor tenants/ directory
+        id_skills = id_root / "skills"
+        id_tenants = id_root / "tenants"
+        id_has_content = False
+        if id_skills.exists():
+            # Check if skills/ has at least one entry other than an empty learned/
+            entries = list(id_skills.iterdir())
+            non_learned = [e for e in entries if e.name != "learned" or not e.is_dir() or any(e.iterdir())]
+            if non_learned:
+                id_has_content = True
+        if id_tenants.exists() and any(id_tenants.iterdir()):
+            id_has_content = True
+
+        if id_has_content:
+            return None
+
+        # Condition 4: legacy root has a skills/ or tenants/ directory
+        legacy_skills = legacy_root / "skills"
+        legacy_tenants = legacy_root / "tenants"
+        legacy_has_content = (legacy_skills.exists() and any(legacy_skills.iterdir())) or (
+            legacy_tenants.exists() and any(legacy_tenants.iterdir())
+        )
+
+        if not legacy_has_content:
+            return None
+
+        # Log one deprecation WARNING per instance
+        warned = self.__dict__.setdefault("_warned_flags", set())
+        if "skill_legacy_root" not in warned:
+            warned.add("skill_legacy_root")
+            self._skill_logger().warning(
+                "loading skills from the legacy name-based directory %s; move them to %s",
+                legacy_root,
+                id_root,
+            )
+
+        return legacy_root
+
+    def _skill_identity(self) -> str:
+        """name while the legacy root is in use, else _skill_agent_id(); the key of namespaces and owner ids."""
+        return str(self.name) if self._legacy_skill_root() is not None else self._skill_agent_id()
+
+    def _resolve_agent_root(self) -> Optional[Path]:
+        """Resolve the per-agent root: the legacy name tree when in use, else assets_dir, else agents_dir / agent id."""
+        agents_dir = self._resolve_agents_dir()
+        if agents_dir is None:
+            return None
+        legacy = self._legacy_skill_root()
+        if legacy is not None:
+            return legacy
         assets = getattr(self, "assets_dir", None)
         if assets is not None:
             return Path(assets)
-        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
-        return agents_dir / agent_id
+        return agents_dir / self._skill_agent_id()
 
     def _resolve_skills_dir(self) -> Optional[Path]:
         """Resolve the agent's ``skills/`` directory, reusing ``AbstractBot.skills_dir`` when available."""
@@ -438,6 +561,9 @@ class SkillRegistryMixin:
             return Path(explicit)
         if self._resolve_agents_dir() is None:
             return None
+        legacy = self._legacy_skill_root()
+        if legacy is not None:
+            return legacy / "skills"
         bot_skills_dir = getattr(self, "skills_dir", None)
         if bot_skills_dir is not None:
             return Path(bot_skills_dir)
@@ -492,22 +618,33 @@ class SkillRegistryMixin:
         if not isinstance(share_embedding_model, bool):
             raise ValueError(f"share_embedding_model must be a bool, got {share_embedding_model!r}")
 
-        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
+        agent_id = self._skill_identity()
         org_id = getattr(self, "org_id", "default")
         namespace = f"{org_id}/{agent_id}"
 
         # Determine persistence path
         persistence_path = self._resolve_skills_dir()
 
+        # Handle string skill_embedding_model as a trusted model name
+        model_setting = self.skill_embedding_model
+        registry_kwargs: Dict[str, Any] = {}
+        injected = model_setting
+        if isinstance(model_setting, str):
+            if not model_setting.strip():
+                raise ValueError("skill_embedding_model must be a non-empty model name or an embedding object")
+            registry_kwargs["embedding_model"] = model_setting
+            injected = None
+
         self._skill_registry = create_skill_registry(
             namespace=namespace,
             persistence_path=persistence_path,
             extraction_llm=getattr(self, "_llm", None),
+            **registry_kwargs,
         )
 
         try:
             await self._skill_registry.configure(
-                embedding_model=self.skill_embedding_model,
+                embedding_model=injected,
                 share_embedding_model=share_embedding_model,
             )
 
@@ -538,7 +675,7 @@ class SkillRegistryMixin:
         if agent_root is None:
             return
 
-        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
+        agent_id = self._skill_identity()
         org_id = getattr(self, "org_id", "default")
         embedding_model = getattr(self._skill_registry, "_embedding_model", None)
 
@@ -553,7 +690,7 @@ class SkillRegistryMixin:
             # Borrow the parent's lease solely to pin the shared encoder
             # during tenant inference; the child never acquires an extra
             # owner and never releases the parent's lease (FEAT-1035).
-            registry._borrowed_encoder_lease = getattr(self._skill_registry, "_encoder_lease", None)
+            registry.borrow_encoder_from(self._skill_registry)
             try:
                 await registry.configure(embedding_model=embedding_model)
             except BaseException:
@@ -576,6 +713,18 @@ class SkillRegistryMixin:
             return self._skill_registry
         resolved = self._resolve_tenant(tenant)
         return self.__dict__.get("_tenant_store_registries", {}).get(resolved, self._skill_registry)
+
+    def _routing_store_registries(self) -> List[SkillRegistry]:
+        """[global] or [global, tenant store] for the resolved tenant; [] without a store."""
+        global_registry = self.__dict__.get("_skill_registry")
+        if global_registry is None:
+            return []
+        registries: List[SkillRegistry] = [global_registry]
+        if self.tenant_based:
+            tenant_registry = self.__dict__.get("_tenant_store_registries", {}).get(self._resolve_tenant())
+            if tenant_registry is not None and tenant_registry is not global_registry:
+                registries.append(tenant_registry)
+        return registries
 
     async def _configure_skill_file_registry(self) -> None:
         """Configure file-based skill registry and trigger middleware.
@@ -885,7 +1034,7 @@ category: {category}
         if not self._skill_registry:
             return
 
-        agent_id = getattr(self, "name", "agent")
+        agent_id = self._skill_identity()
         tools = create_skill_tools(
             registry=self._skill_registry,
             agent_id=agent_id,
@@ -951,7 +1100,7 @@ category: {category}
         if not self._skill_registry:
             return None
 
-        agent_id = getattr(self, "name", "agent")
+        agent_id = self._skill_identity()
         registry = self._current_store_registry(tenant)
         if registry is None:
             return None
@@ -979,7 +1128,7 @@ category: {category}
         if not self._skill_registry or not self.skill_registry_auto_extract:
             return None
 
-        agent_id = getattr(self, "name", "agent")
+        agent_id = self._skill_identity()
         result = await self._skill_registry.extract_skill_from_conversation(
             conversation=conversation,
             agent_id=agent_id,
@@ -1041,6 +1190,7 @@ category: {category}
         never leak the shared-encoder lease.  The first failure is
         re-raised after everything drained and a second cleanup is a no-op.
         """
+        self.__dict__.pop("_skill_legacy_root_cache", None)
         children = list(self._tenant_store_registries.values())
         self._tenant_store_registries.clear()
         first_error: Optional[BaseException] = None

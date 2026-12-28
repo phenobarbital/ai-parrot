@@ -22,7 +22,10 @@ vi.mock("$lib/api/http", () => ({
   },
   createApiClient: () => mocks.client,
 }));
-vi.mock("$lib/api/auth-headers", () => ({ getAuthHeaders: mocks.getAuthHeaders }));
+vi.mock("$lib/api/auth-headers", () => ({
+  getAuthHeaders: mocks.getAuthHeaders,
+  freshAuthHeaders: async () => mocks.getAuthHeaders(),
+}));
 vi.mock("$lib/config", () => ({ config: { apiBaseUrl: "https://api.example.test" } }));
 
 import {

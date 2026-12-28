@@ -13,8 +13,9 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
@@ -22,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from parrot.datacatalog.caller import CallerScope
 from parrot.datacatalog.models import Confidentiality
+from parrot.tools.dataset_manager.config import CATALOG_NAME_PATTERN
 
 if TYPE_CHECKING:
     from parrot.tools.dataset_manager.tool import DatasetManager
@@ -37,10 +39,29 @@ class DatasetCachePolicy(BaseModel):
     preload: bool = True
     refresh_interval: int = Field(default=3600, ge=0)
     retry_interval: int = Field(default=300, gt=0)
+    load_timeout_seconds: float = Field(default=30.0, gt=0)
     copy_on_write: bool = True
     stale_if_error: bool = True
     max_stale_seconds: int = Field(default=3600, ge=0)
     source_revisions: dict[str, str] = Field(default_factory=dict)
+    exclude_entries: frozenset[str] = Field(default_factory=frozenset)
+    """Catalog entry names excluded from shared snapshots; sessions fetch them lazily.
+
+    Borrowers must declare the same set as the owner.
+    """
+
+    @field_validator("exclude_entries")
+    @classmethod
+    def _validate_exclude_entries(cls, value: frozenset[str]) -> frozenset[str]:
+        """Validate catalog names and retain an immutable set.
+
+        Raises:
+            ValueError: If an entry name fails the catalog name pattern.
+        """
+        for name in sorted(value):
+            if re.fullmatch(CATALOG_NAME_PATTERN, name) is None:
+                raise ValueError(f"Invalid catalog entry name in exclude_entries: {name!r}")
+        return frozenset(value)
 
     @field_validator("source_revisions")
     @classmethod
@@ -56,13 +77,19 @@ class DatasetCachePolicy(BaseModel):
 
 @dataclass(frozen=True)
 class _SnapshotVersion:
-    """One immutable published frame with independent column metadata."""
+    """One immutable published frame with independent column metadata.
+
+    ``frame_safe`` is the immutable safety verdict computed once at publication:
+    True when no cell holds a nested mutable Python object, so adopters never
+    rescan the frame (spec §2, M2 step 3).
+    """
 
     frame: pd.DataFrame
     column_metadata: dict[str, dict[str, Any]]
     generation: int
     loaded_at: float
     due_at: float
+    frame_safe: bool
 
 
 @dataclass
@@ -96,6 +123,55 @@ def _canonical_fingerprint(parts: dict[str, Any]) -> str | None:
     except (TypeError, ValueError):
         return None
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _grant_identity(grant: Any) -> tuple[Any, ...] | None:
+    """Return the canonical grant tuple shared by publisher and adopter fingerprints."""
+    if grant is None:
+        return None
+    return (
+        tuple(sorted(grant.categories)) if grant.categories is not None else None,
+        tuple(sorted(grant.data_types)) if grant.data_types is not None else None,
+        tuple(sorted(grant.products)) if grant.products is not None else None,
+        tuple(sorted(grant.names)) if grant.names is not None else None,
+        grant.tenant,
+    )
+
+
+def _snapshot_fingerprint_parts(
+    *,
+    scope: str,
+    grant: Any,
+    entry_id: str,
+    exposed_name: str,
+    catalog_tenant: str | None,
+    source_tenant: str | None,
+    slug: str,
+    revision: str | None,
+    version: Any,
+    permanent_filter: dict[str, Any],
+) -> dict[str, Any]:
+    """Build the exact canonical §2 identity fields shared by publisher and adopter.
+
+    Both the owner cache (:meth:`CatalogSnapshotCache._eligible_descriptors`) and the
+    adopting manager (:meth:`DatasetManager._snapshot_binding_fingerprint`) derive the
+    fingerprint from this one builder, so a matching trusted binding always hashes to
+    the same key and a mismatched one never collides.
+    """
+    return {
+        "namespace": scope,
+        "grant": _grant_identity(grant),
+        "entry_id": entry_id,
+        "exposed_name": exposed_name,
+        "catalog_tenant": catalog_tenant,
+        "source_tenant": source_tenant,
+        "slug": slug,
+        "revision": revision,
+        "version": version,
+        "permanent_filter": permanent_filter,
+        "allowed_columns": None,
+        "computation": "replay",
+    }
 
 
 class CatalogSnapshotCache:
@@ -133,7 +209,10 @@ class CatalogSnapshotCache:
         return catalog
 
     def _eligible_descriptors(self, view: Any, grant: Any) -> dict[str, tuple[dict[str, Any], str, str | None]]:
-        """Keep allowlisted public query_slug descriptors with a representable identity."""
+        """Keep allowlisted public query_slug descriptors with a representable identity.
+
+        Excluded catalog names are skipped and any obsolete record is withdrawn by refresh.
+        """
         eligible: dict[str, tuple[dict[str, Any], str, str | None]] = {}
         for resolved in view.entries:
             entry = resolved.entry
@@ -144,6 +223,8 @@ class CatalogSnapshotCache:
                 continue
             if not _jsonable(payload.permanent_filter or {}):
                 continue  # unrepresentable identities bypass sharing
+            if entry.name in self.policy.exclude_entries:
+                continue
             entry_id = entry.entry_id or f"name:{entry.name}"
             revision = self.policy.source_revisions.get(entry_id)
             if entry_id in self.policy.source_revisions and revision is None:
@@ -159,26 +240,18 @@ class CatalogSnapshotCache:
                 "is_active": bool(payload.is_active),
             }
             fingerprint = _canonical_fingerprint(
-                {
-                    "namespace": self.policy.scope,
-                    "grant": (
-                        tuple(sorted(grant.categories)) if grant is not None and grant.categories is not None else None,
-                        tuple(sorted(grant.data_types)) if grant is not None and grant.data_types is not None else None,
-                        tuple(sorted(grant.products)) if grant is not None and grant.products is not None else None,
-                        tuple(sorted(grant.names)) if grant is not None and grant.names is not None else None,
-                        grant.tenant if grant is not None else None,
-                    ),
-                    "entry_id": entry_id,
-                    "exposed_name": resolved.exposed_name,
-                    "catalog_tenant": resolved.tenant,
-                    "source_tenant": entry.source_tenant,
-                    "slug": payload.slug,
-                    "revision": revision,
-                    "version": entry.version,
-                    "permanent_filter": descriptor["permanent_filter"],
-                    "allowed_columns": None,
-                    "computation": "replay",
-                }
+                _snapshot_fingerprint_parts(
+                    scope=self.policy.scope,
+                    grant=grant,
+                    entry_id=entry_id,
+                    exposed_name=resolved.exposed_name,
+                    catalog_tenant=resolved.tenant,
+                    source_tenant=entry.source_tenant,
+                    slug=payload.slug,
+                    revision=revision,
+                    version=entry.version,
+                    permanent_filter=descriptor["permanent_filter"],
+                )
             )
             if fingerprint is None:
                 continue
@@ -211,6 +284,9 @@ class CatalogSnapshotCache:
             if not isinstance(frame, pd.DataFrame):
                 raise RuntimeError("staged fetch returned no DataFrame")
             column_metadata = {name: dict(info) for name, info in entry._column_metadata.items()}
+            # Compute the immutable safety verdict once, before the version is published:
+            # adopters read it instead of rescanning every object column per adoption.
+            frame_safe = DatasetManager._snapshot_frame_is_safe(frame)
         except Exception as exc:  # noqa: BLE001 - one failed entry never blocks the others
             self.logger.warning("Catalog snapshot load failed for one public entry: %s", type(exc).__name__)
             current = self._records.get(key)
@@ -237,6 +313,7 @@ class CatalogSnapshotCache:
             generation=generation,
             loaded_at=now,
             due_at=now + interval if interval > 0 else math.inf,  # a zero interval disables polling
+            frame_safe=frame_safe,
         )
         current.stale_since = None
         current.retry_at = None

@@ -152,6 +152,17 @@ complete. `design_complete: true` is a declaration the task author signs.
 - Omit the section entirely when the task is not eligible. Most tasks are not,
   and that is the normal, expected route.
 
+#### Numbered migration placeholder (`<NNN>`)
+
+- A `CREATE` target may carry one literal `<NNN>` in its **file name** (e.g. `migrations/<NNN>_add_users.sql`); it
+  matches ASCII digits (`[0-9]+`). The rest of the path stays exact: no globs (`*`, `?`, `[]`, `{}`), no `<NNN>` in a
+  directory component, no second `<NNN>`, never on a `MODIFY` target.
+- Each placeholder authorizes at most one changed file; exact declarations win over placeholders; protected paths
+  (`sdd/tasks/`, `sdd/ledger/`, `.claude/` agent config) stay refused.
+- Serialize parallel tasks that declare `<NNN>` in the same directory (`depends_on` or `parallel: false`) so they cannot
+  pick the same migration number (`check_task_graph` warns `parallel-placeholder-collision`).
+- Never put `<NNN>` in a Validation Command or test-contract target.
+
 #### Complexity Contract (mandatory, per task)
 
 Every generated task MUST carry a `## Complexity Contract` section containing

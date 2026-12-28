@@ -16,8 +16,8 @@ the feature worktree, then tailor the declared hooks.
 | `post_pr` | After the PR URL or merge SHA is known | Never; failures are reported only | Skipped |
 | `on_failure` | When closeout aborts because of a gate, hook, or merge failure | Never | Skipped |
 
-Hooks run sequentially in declaration order. A missing configuration means there are no hooks; a malformed
-file is a closeout error, never an empty configuration.
+Hooks run sequentially in declaration order. A missing configuration means only the built-in
+[secret-leak check](#secret-leak-check) runs; a malformed file is a closeout error, never an empty configuration.
 
 ## Configuration
 
@@ -55,6 +55,34 @@ feature worktree.
 
 Builtins skip rather than fail if required credentials are absent. `jira.transition` also skips when its
 specification has no linked Jira key.
+
+## Secret-leak check
+
+Every `pre_pr` run starts with a blocking `secret-leaks` hook, with or without `.parrot/sdd_hooks.toml`. It stops
+closeout when a commit about to be pushed contains a credential from the primary checkout's `env/`. Run it by hand with
+`parrot sdd closeout check-secrets --base origin/<base>`. To replace or disable it, declare a `pre_pr` hook with the
+same name:
+
+```toml
+[[hooks.pre_pr]]
+name = "secret-leaks"
+kind = "command"
+run = "parrot sdd closeout check-secrets"
+enabled = false
+```
+
+- It reads added lines and messages of **every** commit in `origin/<base>..HEAD`. A secret removed by a later commit is
+  still in the pushed history, so it still blocks.
+- It compares `.env` and JSON files: settings whose name looks like a credential, and passwords inside URLs. It prints
+  setting names and locations, never values.
+- A value already present in the base branch does not block. Only a count is printed, because a passing hook's output is
+  copied to the PR body; run the command by hand with `--base origin/<base> --show-known` to list the setting names. If
+  one is a real credential, rotate it.
+- Exit 0 is clean, 1 is a leak, 2 means the check could not run. Both 1 and 2 stop closeout. Without `env/`, it skips.
+- It does not see values under 8 characters, binary files, encoded values, credentials that are not in `env/`, or
+  commits `/sdd-done` makes after `pre_pr`. Keep GitHub push protection enabled as well.
+
+`.parrot/` is git-ignored: commit a hooks file with `git add -f .parrot/sdd_hooks.toml`, or worktrees will not have it.
 
 ## Agent hooks and exit codes
 

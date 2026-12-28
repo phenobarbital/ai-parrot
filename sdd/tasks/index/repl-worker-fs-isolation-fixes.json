@@ -1,0 +1,100 @@
+{
+  "feature": "repl-worker-fs-isolation-fixes",
+  "feature_id": "FEAT-1065",
+  "spec": "sdd/specs/repl-worker-fs-isolation-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-20T10:52:00Z",
+  "completed_at": "2026-12-20T11:56:14+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/repl_worker/test_fs_isolation.py",
+          "packages/ai-parrot/tests/repl_worker/test_handle.py",
+          "packages/ai-parrot/tests/repl_worker/test_pool.py",
+          "packages/ai-parrot/tests/repl_worker/test_worker.py",
+          "packages/ai-parrot/tests/repl_worker/test_transport.py",
+          "packages/ai-parrot/tests/repl_worker/test_sandbox_docs.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:d3750759d6d4bd70eb41f77309fb4d7f351b348fd95b72fec68ed810509f45af"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6696",
+      "slug": "fs-isolation-app-root-grants",
+      "title": "Read roots by provenance and an app-root guard",
+      "feature_id": "FEAT-1065",
+      "feature": "repl-worker-fs-isolation-fixes",
+      "spec": "sdd/specs/repl-worker-fs-isolation-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: first task; edits fs_isolation.py, worker.py, registry.py and test_fs_isolation.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-20T10:53:31+00:00",
+      "completed_at": "2026-12-20T11:21:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6696-fs-isolation-app-root-grants.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6697",
+      "slug": "landlock-native-threads",
+      "title": "Confine every thread of an isolated REPL worker",
+      "feature_id": "FEAT-1065",
+      "feature": "repl-worker-fs-isolation-fixes",
+      "spec": "sdd/specs/repl-worker-fs-isolation-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6696"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6696: both modify fs_isolation.py (restrict_filesystem) and test_fs_isolation.py, and this task extends the _ISOLATION_CHILD script and _run_isolation_child helper TASK-6696 creates; owns handle.py alone.",
+      "assigned_to": null,
+      "started_at": "2026-12-20T10:53:31+00:00",
+      "completed_at": "2026-12-20T11:49:50+00:00",
+      "file": "sdd/tasks/completed/TASK-6697-landlock-native-threads.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6698",
+      "slug": "fs-isolation-fixes-docs",
+      "title": "Documentation — wiki/tools/repl-worker-sandbox.md",
+      "feature_id": "FEAT-1065",
+      "feature": "repl-worker-fs-isolation-fixes",
+      "spec": "sdd/specs/repl-worker-fs-isolation-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6696",
+        "TASK-6697"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents exposing_root/worker_read_paths(app_root=) from TASK-6696 and NATIVE_THREAD_CAPS/TSYNC from TASK-6697 in wiki §7.10; owns the wiki page and test_sandbox_docs.py alone.",
+      "assigned_to": null,
+      "started_at": "2026-12-20T10:53:31+00:00",
+      "completed_at": "2026-12-20T11:56:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6698-fs-isolation-fixes-docs.md",
+      "verification": "verified"
+    }
+  ]
+}

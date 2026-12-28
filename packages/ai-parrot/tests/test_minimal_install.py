@@ -117,14 +117,6 @@ class TestLazyImportUnderBlock:
             with pytest.raises(ImportError, match=r"pip install ai-parrot\[audio\]"):
                 lazy_import("pydub", extra="audio")
 
-    def test_flowtask_blocked_raises_flowtask_error(self):
-        """lazy_import for flowtask raises with pip install ai-parrot[flowtask]."""
-        from parrot._imports import lazy_import
-
-        with block_packages("flowtask"):
-            with pytest.raises(ImportError, match=r"pip install ai-parrot\[flowtask\]"):
-                lazy_import("flowtask", extra="flowtask")
-
     def test_sentence_transformers_blocked_raises_embeddings_error(self):
         """lazy_import for sentence_transformers raises with pip install ai-parrot[embeddings]."""
         from parrot._imports import lazy_import

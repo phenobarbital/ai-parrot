@@ -128,7 +128,7 @@ class TestMatryoshkaCacheKey:
         )
         keys = reg.loaded_models()
         assert len(keys) == 1
-        assert keys[0] == ("nomic-ai/nomic-embed-text-v1.5", "huggingface", 512, "onnx", "model.onnx")
+        assert keys[0] == ("nomic-ai/nomic-embed-text-v1.5", "huggingface", 512, "onnx", "model.onnx", None)
 
 
 class TestExtractMatryoshkaDim:

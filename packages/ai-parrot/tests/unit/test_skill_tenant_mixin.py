@@ -92,7 +92,7 @@ class _CountingEncoder:
 
 def _patch_encoder_factory(monkeypatch: pytest.MonkeyPatch) -> None:
     """Patch the trusted factory so every encoder construction is counted offline."""
-    module = SimpleNamespace(SentenceTransformer=lambda name: _CountingEncoder(name))
+    module = SimpleNamespace(SentenceTransformer=lambda name, **kwargs: _CountingEncoder(name))
     monkeypatch.setattr("parrot._imports.lazy_import", lambda *a, **k: module)
 
 

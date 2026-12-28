@@ -29,6 +29,12 @@ def context_path(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def _declared_hooks_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave out the built-in secret check, covered by packages/ai-parrot/tests/sdd/test_check_secret_leaks.py."""
+    monkeypatch.setattr(run_closeout_hooks, "with_default_hooks", lambda config: config)
+
+
 def _config(root: Path, text: str) -> None:
     """Create a scoped hooks configuration."""
     config_dir = root / ".parrot"

@@ -16,7 +16,7 @@ and legacy shell examples; retain all workflow gates and evidence requirements.
 
 Use this skill when the user asks to bootstrap an SDD brainstorm from a Jira ticket, run `sdd-fromjira`, or convert a Jira issue into a feature proposal.
 
-Invocation: `sdd-fromjira <JIRA_KEY> [--complexity=fix|simple|standard|complex] [--skip-qa]`.
+Invocation: `sdd-fromjira <JIRA_KEY> [--complexity=fix|simple|standard|complex] [--skip-qa] [--ac-field=<FIELD_ID>]`.
 
 ## Purpose
 
@@ -36,6 +36,9 @@ Fetch requirements from a Jira ticket, structure them, conduct targeted Q&A, res
 1. Fetch Jira ticket:
    - Use Jira MCP tool (`jira_get_issue`) if available, or curl fallback via
      `JIRA_INSTANCE`, `JIRA_USERNAME`, and `JIRA_API_TOKEN` without logging secrets.
+   - Request only standard fields plus the custom field IDs passed with `--ac-field`; never
+     assume a site's field IDs. With no `--ac-field` (or empty fields), read the acceptance
+     criteria from the description's "Acceptance Criteria" section.
    - Extract summary, description, acceptance criteria, components, labels, subtasks.
 2. Parse content:
    - Convert description/ADF to plain text.

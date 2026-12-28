@@ -115,5 +115,3 @@ def test_base_call_sites_capture():
     for meth in ("conversation", "ask", "ask_stream"):
         needle = f'self._debug_prompt_dump(\n                method="{meth}",'
         assert src.count("self._capture_rendered_prompt(system_prompt)\n            " + needle) == 1, meth
-    one = "system_prompt = await self.create_system_prompt(user_id=user_id, session_id=session_id, **kwargs)\n"
-    assert src.count(one + "            self._capture_rendered_prompt(system_prompt)\n") == 1

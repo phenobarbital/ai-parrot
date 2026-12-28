@@ -26,6 +26,7 @@ from parrot.sdd.scripts.worktree_sync import (
     push_protection_ok,
     resolve_target,
 )
+from parrot.sdd.scripts.worktree_signing import resign_deferred_commits
 
 NO_PUSH = "no_push"
 _PUSHURL = "remote.origin.pushurl"
@@ -146,19 +147,23 @@ def disable(wt: Path) -> str:
 
     Raises:
         SyncError: In a sandbox (exit 5), when a common push URL would still block the push
-            (exit 2, nothing written), or when Git refuses the removal (exit 2).
+            (exit 2, nothing written), or when Git refuses the removal (exit 2), or when
+            deferred commits cannot be re-signed (exit 2; push protection stays enabled).
     """
     _require_host("disable")
     config = _common_config(wt)
     _refuse_common_pushurl(wt, config)
+    # Re-sign before the guard goes: a SyncError here keeps push protection on, so the push is refused.
+    signed = resign_deferred_commits(wt)
+    prefix = f"{signed}; " if signed else ""
     if not _worktree_config_enabled(wt):
-        return "push protection not enabled"
+        return prefix + "push protection not enabled"
     proc = _git(wt, "config", "--worktree", "--unset-all", _PUSHURL)
     if proc.returncode == 5:  # git: the key was not set
-        return "push protection not enabled"
+        return prefix + "push protection not enabled"
     if proc.returncode != 0:
         raise SyncError(EXIT_TARGET, f"cannot remove worktree {_PUSHURL}: {proc.stderr.strip()}")
-    return "push protection disabled"
+    return prefix + "push protection disabled"
 
 
 def main(argv: Sequence[str] | None = None) -> int:

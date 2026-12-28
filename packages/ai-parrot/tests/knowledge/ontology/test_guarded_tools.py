@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from parrot.knowledge.ontology.guarded_tools import (
+    NamedGuard,
     OntologyToolBuilder,
     OntologyToolBundle,
     PolicyGuardedTool,
@@ -228,6 +229,27 @@ async def test_guard_denial_happens_before_inner_tool() -> None:
     assert order == ["allowed:private", "denied:private"]
     assert toolkit.calls == []
     assert toolkit.open_count == 0
+
+
+async def test_named_result_guard_withholds_result() -> None:
+    """A raising result guard turns a success into an error result; the inner tool ran exactly once."""
+    toolkit = _RecordingToolkit()
+    seen: list[dict[str, Any]] = []
+
+    def refuse(kwargs: dict[str, Any], result: Any) -> None:
+        seen.append(dict(kwargs))
+        raise PermissionError("result outside the policy")
+
+    wrapper = PolicyGuardedTool(_tool(toolkit, "lookup"), result_guards=(refuse,))
+    denied = await wrapper.execute(name="public")
+    assert denied.status == "error"
+    assert toolkit.calls == [("lookup", "public")]
+    assert seen == [{"name": "public"}]
+
+    passing = PolicyGuardedTool(_tool(toolkit, "lookup"), result_guards=(lambda kwargs, result: None,))
+    allowed = await passing.execute(name="alice")
+    assert allowed.status == "success"
+    assert allowed.result == "ALICE"
 
 
 async def test_bundle_cleanup_survives_errors_and_cancel(caplog: pytest.LogCaptureFixture) -> None:
@@ -581,6 +603,37 @@ async def test_named_guard_runs_after_declared_guards() -> None:
             _catalog(),
             toolkit_factories={"Records": factory},
         )
+
+
+async def test_named_guard_runs_arguments_then_result() -> None:
+    """A NamedGuard's argument part runs first; its result part sees the rewritten kwargs."""
+    order: list[str] = []
+
+    def named_factory(grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal) -> NamedGuard:
+        def rewrite(kwargs: dict[str, Any]) -> None:
+            order.append("arguments")
+            kwargs["name"] = kwargs["name"].lower()
+
+        def check(kwargs: dict[str, Any], result: Any) -> None:
+            order.append(f"result:{kwargs['name']}")
+
+        return NamedGuard(arguments=rewrite, result=check)
+
+    async def factory(request: ToolBuildRequest) -> AbstractToolkit:
+        return _RecordingToolkit()
+
+    grant = ToolGrant(toolkit="Records", method="lookup", guards=["audit"])
+    builder = OntologyToolBuilder(
+        _ontology({"read": _operation("records", grant)}),
+        _catalog(),
+        toolkit_factories={"Records": factory},
+        guard_factories={"audit": named_factory},
+    )
+    bundle = await builder.build({"read": _policy("read")}, _principal())
+    result = await bundle.tools[0].execute(name="PUBLIC")
+    assert result.status == "success"
+    assert order == ["arguments", "result:public"]
+    await bundle.cleanup()
 
 
 async def test_builder_materialize_false_calls_no_factory() -> None:

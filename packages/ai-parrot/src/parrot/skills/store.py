@@ -11,15 +11,18 @@ Provides:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import difflib
+import functools
 import inspect
 import json
 import os
-import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from collections.abc import Collection
 from typing import Any
 
 import numpy as np
@@ -55,11 +58,12 @@ from .models import (
     SkillVersion,
 )
 
-from parrot.embeddings.registry import EmbeddingRegistry
+from parrot.conf import SKILL_EMBEDDING_MODEL
+from parrot.embeddings.registry import EmbeddingRegistry, SkillEncoderPin
 
 _SYNC_EMBEDDING_CONCURRENCY = 4
-_SYNC_EMBEDDING_GATES: dict[int, tuple[Any, threading.BoundedSemaphore]] = {}
-_SYNC_EMBEDDING_GATES_LOCK = threading.Lock()
+_SKILL_EMBEDDING_EXECUTOR: ThreadPoolExecutor | None = None
+_SKILL_EMBEDDING_EXECUTOR_LOCK = threading.Lock()
 
 
 def _load_skill_encoder(model_name: str) -> Any:
@@ -76,43 +80,35 @@ def _load_skill_encoder(model_name: str) -> Any:
         package_name="sentence-transformers",
         extra="embeddings",
     )
-    return module.SentenceTransformer(model_name)
-
-
-def _sync_embedding_gate(model: Any) -> threading.BoundedSemaphore:
-    """Return the process-wide inference gate for an embedding model instance."""
-    model_id = id(model)
-    with _SYNC_EMBEDDING_GATES_LOCK:
-        existing = _SYNC_EMBEDDING_GATES.get(model_id)
-        if existing is None or existing[0] is not model:
-            existing = (model, threading.BoundedSemaphore(_SYNC_EMBEDDING_CONCURRENCY))
-            _SYNC_EMBEDDING_GATES[model_id] = existing
-        return existing[1]
-
-
-def _reclaim_sync_embedding_gates() -> None:
-    """Drop gate entries whose model is no longer referenced anywhere else.
-
-    The gate map holds a strong model reference so a retired id can never be
-    rebound to a different live model; once the only remaining strong
-    reference is the map entry itself (refcount 3: the map slot, the
-    ``(model, gate)`` tuple local to the loop and ``getrefcount``'s own
-    argument), every queued and running worker has drained and the entry is
-    reclaimed.
-    """
-    with _SYNC_EMBEDDING_GATES_LOCK:
-        stale = [model_id for model_id, (model, _gate) in _SYNC_EMBEDDING_GATES.items() if sys.getrefcount(model) <= 3]
-        for model_id in stale:
-            del _SYNC_EMBEDDING_GATES[model_id]
-
-
-def _run_sync_embedding(model: Any, function: Any, *args: Any, **kwargs: Any) -> Any:
-    """Run one synchronous model call while retaining capacity until it finishes."""
     try:
-        with _sync_embedding_gate(model):
-            return function(*args, **kwargs)
-    finally:
-        _reclaim_sync_embedding_gates()
+        # Cached model: no Hugging Face Hub requests at boot, and it works offline.
+        return module.SentenceTransformer(model_name, local_files_only=True)
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).info("Skill encoder %s is not cached (%s); downloading it", model_name, exc)
+        return module.SentenceTransformer(model_name)
+
+
+def _skill_embedding_executor() -> ThreadPoolExecutor:
+    """Process-wide bounded executor for synchronous encoder calls; lazy, lock-guarded, reset in a forked child."""
+    global _SKILL_EMBEDDING_EXECUTOR
+    with _SKILL_EMBEDDING_EXECUTOR_LOCK:
+        if _SKILL_EMBEDDING_EXECUTOR is None:
+            _SKILL_EMBEDDING_EXECUTOR = ThreadPoolExecutor(
+                max_workers=_SYNC_EMBEDDING_CONCURRENCY,
+                thread_name_prefix="skill-embedding",
+            )
+        return _SKILL_EMBEDDING_EXECUTOR
+
+
+def _forget_skill_embedding_executor_in_child() -> None:
+    """A forked child has no executor threads: drop the inherited executor and lock."""
+    global _SKILL_EMBEDDING_EXECUTOR, _SKILL_EMBEDDING_EXECUTOR_LOCK
+    _SKILL_EMBEDDING_EXECUTOR = None
+    _SKILL_EMBEDDING_EXECUTOR_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_skill_embedding_executor_in_child)
 
 
 def _is_async_callable(function: Any) -> bool:
@@ -260,7 +256,7 @@ class SkillRegistry:
     def __init__(
         self,
         namespace: str = "default",
-        embedding_model: str | Any = "sentence-transformers/all-mpnet-base-v2",
+        embedding_model: str | Any = SKILL_EMBEDDING_MODEL,
         dimension: int = 768,
         redis_url: str | None = None,
         persistence_path: Path | None = None,
@@ -272,7 +268,7 @@ class SkillRegistry:
 
         Args:
             namespace: Namespace for skill isolation (org_id/agent_id)
-            embedding_model: Model for vector search
+            embedding_model: Model for vector search (default: ``SKILL_EMBEDDING_MODEL`` setting)
             dimension: Embedding dimension
             redis_url: Redis URL for storage
             persistence_path: Path for file-based persistence
@@ -286,6 +282,7 @@ class SkillRegistry:
         # Embedding
         self._embedding_model_name = embedding_model
         self._embedding_model = None
+        self._model_tag: str | None = None  # trusted model name recorded next to persisted vectors
         self._disk_lock = asyncio.Lock()
         self.dimension = dimension
 
@@ -295,6 +292,7 @@ class SkillRegistry:
         # the parent's model during inference and never releases it.
         self._encoder_lease: Any | None = None
         self._borrowed_encoder_lease: Any | None = None
+        self._borrowed_from: str | None = None
 
         # Storage
         self.redis_url = redis_url
@@ -349,6 +347,11 @@ class SkillRegistry:
             return
 
         self.logger.info("Configuring SkillRegistry...")
+        self._setup_failed = False
+        previous_model = self._embedding_model
+
+        named = embedding_model is None and isinstance(self._embedding_model_name, str)
+        self._model_tag = self._embedding_model_name if named else None
 
         try:
             # Initialize embedding model.  An injected object is resolved
@@ -389,7 +392,7 @@ class SkillRegistry:
                         except ImportError:
                             self.logger.warning("sentence-transformers not available")
                 if self._embedding_model is not None:
-                    self._validate_model_dimension()
+                    await self._validate_model_dimension()
             finally:
                 self._record_encoder_acquisition(
                     reused=reused,
@@ -399,6 +402,7 @@ class SkillRegistry:
             # Initialize FAISS
             if FAISS_AVAILABLE:
                 self._faiss_index = faiss.IndexFlatIP(self.dimension)
+                self._skill_ids = []
                 self.logger.info(f"FAISS index created, dim={self.dimension}")
 
             # Initialize Redis
@@ -424,6 +428,9 @@ class SkillRegistry:
             # Redis connection; the original error stays visible.  The store
             # is marked so a later cleanup never overwrites persisted files
             # with the empty in-memory state.
+            self._embedding_model = previous_model
+            self._faiss_index = None
+            self._skill_ids = []
             self._setup_failed = True
             await self._release_setup_resources()
             raise
@@ -434,16 +441,21 @@ class SkillRegistry:
         self._configured = True
         self.logger.info(f"SkillRegistry configured: {len(self._skills)} skills loaded")
 
-    def _validate_model_dimension(self) -> None:
-        """Read the actual encoder dimension when supported and require it positive.
-
-        SentenceTransformer-style models report their dimension through
-        ``get_sentence_embedding_dimension()``; plain callables keep the
-        constructor-provided ``dimension`` contract untouched.
-        """
+    async def _validate_model_dimension(self) -> None:
+        """Dimension from get_sentence_embedding_dimension(), else one probe embedding; probe failure keeps the constructor value."""
         get_dimension = getattr(self._embedding_model, "get_sentence_embedding_dimension", None)
         if callable(get_dimension):
             self.dimension = int(get_dimension())
+        else:
+            # Probe the model by embedding a fixed text and measuring the vector length
+            try:
+                probe = await self._embedding_value("dimension probe")
+                # Use numpy's size to handle both 1D vectors and 2D batches
+                self.dimension = np.asarray(probe).size
+            except Exception as e:
+                self.logger.warning(
+                    f"Dimension probe failed for namespace {self.namespace!r}: {e}; keeping constructor dimension {self.dimension}"
+                )
         if not isinstance(self.dimension, int) or self.dimension <= 0:
             raise ValueError(f"Embedding dimension must be a positive integer, got {self.dimension!r}")
 
@@ -498,41 +510,50 @@ class SkillRegistry:
         return embedding
 
     async def _run_gated(self, function: Any, *args: Any, **kwargs: Any) -> Any:
-        """Run one synchronous encoder call under the shared gate and lease pin."""
-        model = self._embedding_model
+        """Run one sync call on the bounded executor; with a lease reserve a pin first and release_if_unclaimed() on any error."""
+        loop = asyncio.get_running_loop()
+        executor = _skill_embedding_executor()
         lease = self._encoder_lease if self._encoder_lease is not None else self._borrowed_encoder_lease
+        context = contextvars.copy_context()
         if lease is None:
-            return await asyncio.to_thread(_run_sync_embedding, model, function, *args, **kwargs)
-        # Reserve the pin before submission; the worker releases it in its
-        # own finally path, so a cancelled awaiter cannot free busy weights.
-        pin = lease.use()
+            return await loop.run_in_executor(executor, functools.partial(context.run, function, *args, **kwargs))
         try:
-            return await asyncio.to_thread(self._run_pinned_sync, pin, model, function, args, kwargs)
+            pin = lease.use()
+        except RuntimeError as exc:
+            if self._encoder_lease is None:
+                raise RuntimeError(
+                    f"Skill store {self.namespace!r} cannot embed: "
+                    f"the shared encoder borrowed from {self._borrowed_from!r} was released"
+                ) from exc
+            raise RuntimeError(
+                f"Skill store {self.namespace!r} cannot embed: its encoder lease was released by cleanup()"
+            ) from exc
+        try:
+            return await loop.run_in_executor(
+                executor, context.run, self._run_pinned_sync, pin, function, args, kwargs
+            )
         except BaseException:
             # Submission failed or the awaiter was cancelled before the
-            # worker started: release the reservation here.  Once the worker
-            # has started it owns the pin and this release is a no-op.
-            self._release_pin_if_idle(pin)
+            # worker claimed the pin: release the reservation here.  Once the
+            # worker has claimed it, the worker owns the release and this is
+            # a no-op.
+            pin.release_if_unclaimed()
             raise
 
     @staticmethod
-    def _run_pinned_sync(pin: Any, model: Any, function: Any, args: tuple, kwargs: dict) -> Any:
-        """Worker body: hold the lease pin for the whole gated call."""
-        # Mark ownership BEFORE running: from here on the worker holds the pin
-        # and a cancelled awaiter must never release it mid-inference.
-        pin._skill_worker_started = True
-        with pin:
-            return _run_sync_embedding(model, function, *args, **kwargs)
-
-    @staticmethod
-    def _release_pin_if_idle(pin: Any) -> None:
-        """Release a reserved pin only when no worker has started it yet."""
-        if getattr(pin, "_skill_worker_started", False):
-            return
+    def _run_pinned_sync(pin: SkillEncoderPin, function: Any, args: tuple, kwargs: dict) -> Any:
+        """Worker body: claim() or raise RuntimeError; release() in finally."""
+        if not pin.claim():
+            raise RuntimeError("skill embedding cancelled before start")
         try:
-            pin.__exit__(None, None, None)
-        except Exception:
-            pass
+            return function(*args, **kwargs)
+        finally:
+            pin.release()
+
+    def borrow_encoder_from(self, parent: "SkillRegistry") -> None:
+        """Pin the parent's owned lease during this store's inference without owning it; record parent.namespace."""
+        self._borrowed_encoder_lease = parent._encoder_lease
+        self._borrowed_from = parent.namespace if parent._encoder_lease is not None else None
 
     async def embed_text(self, text: str) -> np.ndarray:
         """Return a normalized embedding without blocking the event loop."""
@@ -678,7 +699,7 @@ class SkillRegistry:
         )
 
         # Generate embedding
-        embedding = await self._embed(skill.searchable_text + " " + content[:500])
+        embedding = await self._embed(self._embedding_text(skill, content))
         skill.embedding = embedding.tolist()
 
         # Store
@@ -756,14 +777,14 @@ class SkillRegistry:
         skill.updated_at = datetime.now()
 
         # Update embedding
-        embedding = await self._embed(skill.searchable_text + " " + content[:500])
+        embedding = await self._embed(self._embedding_text(skill, content))
         skill.embedding = embedding.tolist()
 
         # Store version
         self._versions[skill.skill_id].append(version)
 
         # Update FAISS (replace embedding)
-        await self._update_faiss_embedding(skill.skill_id, embedding)
+        self._rebuild_faiss_index()
 
         # Persist
         await self._persist_skill(skill)
@@ -772,21 +793,8 @@ class SkillRegistry:
         self.logger.info(f"Created version {new_version_number} for {skill.skill_id} ({name})")
         return skill, version
 
-    async def read_skill(
-        self,
-        skill_id: str,
-        version: int | None = None,
-    ) -> str:
-        """
-        Read skill content, reconstructing from diffs if needed.
-
-        Args:
-            skill_id: Skill to read
-            version: Specific version (None for latest)
-
-        Returns:
-            Reconstructed content
-        """
+    async def _reconstruct_content(self, skill_id: str, version: int | None = None) -> str:
+        """Rebuild a version's content from its diffs without counting an access; KeyError as read_skill."""
         if skill_id not in self._skills:
             raise KeyError(f"Skill not found: {skill_id}")
 
@@ -809,10 +817,12 @@ class SkillRegistry:
             else:
                 content = apply_unified_diff(content, v.content)
 
-        # Update access count
-        skill = self._skills[skill_id]
-        skill.access_count += 1
+        return content
 
+    async def read_skill(self, skill_id: str, version: int | None = None) -> str:
+        """Read skill content, reconstructing from diffs if needed, and count one access."""
+        content = await self._reconstruct_content(skill_id, version)
+        self._skills[skill_id].access_count += 1
         return content
 
     async def search_skills(
@@ -824,6 +834,9 @@ class SkillRegistry:
         max_results: int = 5,
         *,
         query_embedding: np.ndarray | None = None,
+        min_similarity: float | None = None,
+        exclude_names: Collection[str] = (),
+        count_access: bool = True,
     ) -> list[SkillSearchResult]:
         """
         Search for relevant skills.
@@ -881,11 +894,19 @@ class SkillRegistry:
             if tags and not any(t in skill.metadata.tags for t in tags):
                 continue
 
+            # Apply similarity and name filters before reading content
+            similarity = float(distance)
+            if min_similarity is not None and similarity < min_similarity:
+                continue
+            if skill.metadata.name in exclude_names:
+                continue
+
             # Get content
-            content = await self.read_skill(skill_id)
+            content = await self._reconstruct_content(skill_id)
+            if count_access:
+                self._skills[skill_id].access_count += 1
 
             # Calculate relevance
-            similarity = float(distance)
             usefulness = skill.usefulness_score
             relevance = 0.7 * similarity + 0.3 * (usefulness / 10.0)
 
@@ -1108,22 +1129,27 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
             )
         return skills
 
-    async def _update_faiss_embedding(
-        self,
-        skill_id: str,
-        embedding: np.ndarray,
-    ) -> None:
-        """Update embedding in FAISS (rebuild index for simplicity)."""
+    @staticmethod
+    def _embedding_text(skill: Skill, content: str) -> str:
+        """Text a skill's vector is computed from."""
+        return skill.searchable_text + " " + content[:500]
+
+    def _index_vector(self, skill_id: str, embedding: list[float]) -> None:
+        """Append one normalized row and its id, keeping FAISS rows and ``_skill_ids`` aligned."""
+        row = np.array(embedding, dtype=np.float32).reshape(1, -1)
+        faiss.normalize_L2(row)
+        self._faiss_index.add(row)
+        self._skill_ids.append(skill_id)
+
+    def _rebuild_faiss_index(self) -> None:
+        """Rebuild from the in-memory vectors (a flat index cannot replace a row in place)."""
         if self._faiss_index is None:
             return
-
-        # FAISS doesn't support in-place updates easily
-        # For production, consider using IndexIDMap
-        # For now, we just add (duplicates handled by search filtering)
-        faiss.normalize_L2(embedding.reshape(1, -1))
-        self._faiss_index.add(embedding.reshape(1, -1))
-        if skill_id not in self._skill_ids:
-            self._skill_ids.append(skill_id)
+        self._faiss_index.reset()
+        self._skill_ids = []
+        for skill_id, skill in self._skills.items():
+            if skill.embedding and len(skill.embedding) == self.dimension:
+                self._index_vector(skill_id, skill.embedding)
 
     async def _persist_skill(self, skill: Skill) -> None:
         """Persist skill to storage."""
@@ -1150,7 +1176,13 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
         # One save at a time, snapshotting inside the lock so the newest state wins;
         # the writes run off the event loop.
         async with self._disk_lock:
-            skills_data = {k: v.to_dict() for k, v in self._skills.items()}
+            skills_data = {}
+            for skill_id, skill in self._skills.items():
+                record = skill.to_dict()
+                if skill.embedding:
+                    record["embedding"] = skill.embedding
+                    record["embedding_model"] = self._model_tag
+                skills_data[skill_id] = record
             versions_data = {skill_id: [v.to_dict() for v in versions] for skill_id, versions in self._versions.items()}
             await asyncio.to_thread(_write_json_atomic, self.persistence_path / "skills.json", skills_data)
             await asyncio.to_thread(_write_json_atomic, self.persistence_path / "versions.json", versions_data)
@@ -1161,7 +1193,9 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
         Restore is staged: every persisted non-empty embedding vector is
         validated against the configured dimension *before* any row is added
         to the private index, so a dimension mismatch raises ``ValueError``
-        without publishing partial state.
+        without publishing partial state. Records this store wrote (they carry
+        ``embedding_model``) are re-embedded instead when the model changed,
+        as are skills saved without a vector.
         """
         if not self.persistence_path:
             return
@@ -1184,33 +1218,46 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
 
         # Validate every persisted non-empty vector in the raw JSON records
         # before committing anything or touching the private index.
-        staged_rows: list[tuple[str, np.ndarray]] = []
         for skill_id, record in skills_data.items():
             raw_vector = record.get("embedding") if isinstance(record, dict) else None
             if not raw_vector:
+                continue
+            own_record = "embedding_model" in record
+            if own_record and record["embedding_model"] != self._model_tag:
                 continue
             try:
                 embedding = np.asarray(raw_vector, dtype=np.float32)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"Persisted embedding for skill {skill_id!r} is not numeric") from exc
             if embedding.ndim != 1 or embedding.size != self.dimension:
+                if own_record:
+                    continue
                 raise ValueError(
                     f"Persisted embedding dimension mismatch for skill {skill_id!r}: "
                     f"expected {self.dimension}, got {embedding.size if embedding.ndim == 1 else embedding.shape}"
                 )
-            staged_rows.append((skill_id, embedding))
+            staged_skills[skill_id].embedding = embedding.tolist()
 
         # Commit staged state only after every validation passed.
         self._skills = staged_skills
         if versions_file.exists():
             self._versions = staged_versions
 
-        # Rebuild FAISS index
-        if self._faiss_index is not None and staged_rows:
-            for skill_id, embedding in staged_rows:
-                faiss.normalize_L2(embedding.reshape(1, -1))
-                self._faiss_index.add(embedding.reshape(1, -1))
-                self._skill_ids.append(skill_id)
+        await self._embed_missing_skills()
+        self._rebuild_faiss_index()
+
+    async def _embed_missing_skills(self) -> None:
+        """Embed loaded skills that have no usable vector; a failure leaves that skill unindexed."""
+        if self._embedding_model is None or self._faiss_index is None:
+            return
+        for skill_id, skill in self._skills.items():
+            if skill.embedding:
+                continue
+            try:
+                content = await self._reconstruct_content(skill_id)
+                skill.embedding = (await self._embed(self._embedding_text(skill, content))).tolist()
+            except Exception as exc:  # noqa: BLE001 - one bad skill must not fail configure()
+                self.logger.warning("Skill %r left unindexed: %s", skill.metadata.name, exc)
 
     async def cleanup(self) -> None:
         """Cleanup resources.
@@ -1236,10 +1283,6 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
                     await lease.release()
                 except Exception:
                     self.logger.warning("Failed to release shared skill encoder lease", exc_info=True)
-            # Drop our references, then reclaim gate entries whose model has
-            # fully drained so the gate map never outlives the last owner.
-            lease = None
-            _reclaim_sync_embedding_gates()
 
 
 def create_skill_registry(

@@ -9,12 +9,13 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from itertools import chain
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Mapping, Optional, Set, Tuple
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
-from parrot.flows.dev_loop.task_scheduler import TaskRef  # verified: task_scheduler.py:25
+from parrot.flows.dev_loop.task_scheduler import TaskRef, is_exclusive_batch, partition_wave
 from parrot.flows.dev_loop.sdd_coder.models import PlanChunk, PlannedTask, RosterConfig, RosterSeat, SeatProbeResult
-from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment, ComplexityPolicy
+from parrot.flows.dev_loop.sdd_coder.complexity_models import CheapModelIdentity, ComplexityAssessment, ComplexityPolicy
 from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
 
 SmokeFn = Callable[[RosterSeat, str], Awaitable[bool]]
@@ -24,6 +25,65 @@ _KEY_RULES: Dict[str, tuple[str, ...]] = {
     "google_antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
 }
 _CLI_RULES: Dict[str, str] = {"codex": "codex", "google_coding": "agy"}
+_LOGGER = logging.getLogger(__name__)
+_SMOKE_HTTP_TIMEOUT_S = 4.0
+"""Bound of the nova smoke POST (FEAT-1050 M8); below RosterConfig.smoke_timeout_s's minimum (5 s)."""
+_UNKNOWN_MODEL_MARKERS: tuple[str, ...] = (
+    "isn't supported",
+    "not supported",
+    "unsupported",
+    "does not exist",
+    "not found",
+    "unknown model",
+    "invalid model",
+)
+
+
+async def default_smoke(seat: RosterSeat, model: str) -> bool:
+    """Engine default ``SmokeFn`` (FEAT-1050 M8): does the seat's endpoint serve *model*?
+
+    Args:
+        seat: The roster seat to smoke-check.
+        model: The model ID to verify.
+
+    Returns:
+        True when the endpoint is reachable and serves the model (2xx, transient errors).
+        False when the model is unknown/unsupported (404, 401, 403, 400 with model name in body).
+        False when the API key or base URL cannot be resolved.
+    """
+    if (seat.backend or "") != "nova":
+        return True
+    import aiohttp  # noqa: PLC0415 — lazy, like the dev_loop HTTP nodes
+
+    from parrot.flows.dev_loop.dispatchers.nova import NovaCodeDispatcher  # noqa: PLC0415 — like agy in _probe_one
+    from parrot.flows.dev_loop.models.nova import bare_model_id  # noqa: PLC0415
+
+    try:
+        api_key = NovaCodeDispatcher._resolve_bedrock_api_key()
+        base_url = NovaCodeDispatcher._resolve_base_url(model)
+    except Exception as exc:  # noqa: BLE001 — an unresolvable key or endpoint makes the seat unusable
+        _LOGGER.warning("nova smoke: cannot resolve the endpoint for %r: %s", model, exc)
+        return False
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    payload = {"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_SMOKE_HTTP_TIMEOUT_S)) as session:
+            async with session.post(url, json=payload, headers=headers) as resp:
+                status = resp.status
+                body = (await resp.text(errors="replace"))[:4000] if status == 400 else ""
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        _LOGGER.warning("nova smoke: %s for %r failed (%s); transient, seat kept", url, model, type(exc).__name__)
+        return True
+    if 200 <= status < 300:
+        return True
+    text = body.lower()
+    names_model = model.lower() in text or bare_model_id(model).lower() in text
+    if status in (401, 403, 404) or (status == 400 and names_model and any(m in text for m in _UNKNOWN_MODEL_MARKERS)):
+        _LOGGER.warning("nova smoke: %s answered HTTP %s for %r; seat unavailable", url, status, model)
+        return False
+    _LOGGER.warning("nova smoke: %s answered HTTP %s for %r; transient, seat kept", url, status, model)
+    return True
 
 
 class RosterProbe:
@@ -254,6 +314,11 @@ class RosterProbe:
         )
 
 
+def _seat_identity(seat: RosterSeat) -> Tuple[str, str]:
+    """The ``(backend, model)`` pair a policy names a seat by; native seats use ``backend="native"``."""
+    return ("native" if seat.kind == "native" else (seat.backend or ""), seat.model or "")
+
+
 def is_strong_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
     """Return True when `seat` is one of `policy.strong_models` (FEAT-987).
 
@@ -269,8 +334,124 @@ def is_strong_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
     Returns:
         True when the seat is a strong seat.
     """
-    backend = "native" if seat.kind == "native" else (seat.backend or "")
-    return any((sm.backend, sm.model) == (backend, seat.model or "") for sm in policy.strong_models)
+    identity = _seat_identity(seat)
+    return any((sm.backend, sm.model) == identity for sm in policy.strong_models)
+
+
+def is_cheap_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
+    """Return True when `seat` is one of `policy.cheap_models` (FEAT-1047).
+
+    A seat is cheap when its exact `(backend, model)` pair -- `backend="native"`
+    for `kind="native"` seats -- matches a configured cheap-model identity. A
+    cheap seat is preferred for fully measured zero-point standard tasks and
+    admitted, under its ceiling, for low-scoring standard tasks.
+
+    Args:
+        seat: The roster seat to test.
+        policy: The complexity policy holding `cheap_models`.
+
+    Returns:
+        True when the seat is a cheap seat.
+    """
+    return _cheap_identity(seat, policy) is not None
+
+
+def _cheap_identity(seat: RosterSeat, policy: ComplexityPolicy) -> Optional[CheapModelIdentity]:
+    """The `policy.cheap_models` entry matching *seat*'s exact `(backend, model)` pair, if any."""
+    identity = _seat_identity(seat)
+    return next((cm for cm in policy.cheap_models if (cm.backend, cm.model) == identity), None)
+
+
+def _ceiling(identity: CheapModelIdentity, policy: ComplexityPolicy) -> int:
+    """*identity*'s own `max_points` (explicit zero included), else the policy-wide ceiling."""
+    return identity.max_points if identity.max_points is not None else policy.cheap_max_points
+
+
+def routing_band(
+    assessment: ComplexityAssessment, policy: ComplexityPolicy
+) -> Literal["trivial", "cheap_eligible", "plain_only"] | None:
+    """Apply §2 to validated evidence. Fail closed on inconsistent scored metrics.
+
+    Derive a routing band from a validated complexity assessment and active policy.
+    Band calculation is independent of seat health, preference and live pricing.
+
+    Args:
+        assessment: The validated complexity assessment with scored metrics.
+        policy: The complexity policy with `cheap_models` and band definitions.
+
+    Returns:
+        - None when no cheap policy is configured, or for complex/unknown tasks.
+        - "trivial" for fully measured standard-zero tasks.
+        - "cheap_eligible" for standard tasks with positive scores under all ceilings.
+        - "plain_only" for other measured standard tasks.
+
+    Raises:
+        ValueError: When standard evidence is inconsistent (missing scored metrics
+            with state "ok" or "not_applicable", or component points not matching
+            the assessment's total_points).
+    """
+    # No cheap policy → no band
+    if not policy.cheap_models:
+        return None
+
+    # Complex/unknown tasks never get a band
+    if assessment.classification in ("complex", "unknown"):
+        return None
+
+    # Only standard tasks can have a band
+    if assessment.classification != "standard":
+        return None
+
+    # Collect scored metric keys from policy.bands
+    scored_keys = set(policy.bands.keys())
+
+    # Check that all scored metrics have valid evidence (ok or not_applicable)
+    # and collect component points for verification
+    total_component_points = 0
+    for key in scored_keys:
+        evidence = assessment.evidence.metrics.get(key)
+        if evidence is None:
+            # Missing scored metric evidence is inconsistent
+            raise ValueError(f"missing scored metric evidence for {key!r}")
+        if evidence.state not in ("ok", "not_applicable"):
+            # unknown state is inconsistent for standard tasks
+            raise ValueError(f"scored metric {key!r} has state {evidence.state!r}, expected ok or not_applicable")
+        # A missing score is missing evidence, never a measured zero.
+        if key not in assessment.component_points:
+            raise ValueError(f"missing component points for scored metric {key!r}")
+        total_component_points += assessment.component_points[key]
+
+    # Verify component points match total_points
+    if total_component_points != assessment.total_points:
+        raise ValueError(
+            f"component points ({total_component_points}) do not match total_points ({assessment.total_points})"
+        )
+
+    # Now determine the band
+    # Trivial: fully measured zero (all metrics ok or not_applicable, total_points == 0)
+    if assessment.total_points == 0:
+        # Check that all metrics are either ok or not_applicable (already verified above)
+        # and that there are no unknown states
+        return "trivial"
+
+    # Positive scores: check if cheap_eligible or plain_only
+    # cheap_eligible: positive, every component below two, at least one configured ceiling admits
+    # plain_only: other measured standard
+
+    # Check if any two-point component exists
+    has_two_point_component = any(assessment.component_points.get(key, 0) >= 2 for key in scored_keys)
+
+    if has_two_point_component:
+        return "plain_only"
+
+    # Check if at least one cheap identity admits (under its ceiling)
+    # A cheap identity admits if its max_points ceiling (policy or per-identity) is >= total_points
+    # and there's no two-point veto
+    if any(_ceiling(cm, policy) >= assessment.total_points for cm in policy.cheap_models):
+        return "cheap_eligible"
+
+    # No cheap identity admits, or all have zero ceiling but total_points > 0
+    return "plain_only"
 
 
 def eligible_seats(
@@ -290,52 +471,47 @@ def eligible_seats(
     unmeasured task may well be a complex one, so it is routed conservatively
     rather than defaulting to the full roster.
 
-    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s
-    dispatch-time admission check, which rejects BOTH classifications on a
-    non-strong seat. While this function was the looser of the two, `plan()`
-    handed every `unknown` task to a standard MCP seat that dispatch then
-    refused with `complex_model_unavailable`, and `_eligible_retry_labels` --
-    which derives its restricted retry set from right here -- resolved to the
-    full roster, so the retry ladder rotated through the same ineligible seats
-    and never reached a strong one. Such tasks were permanently undispatchable.
+    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s admission check: complex/unknown on a
+    non-strong seat is refused (`complex_model_unavailable`), and so is a standard task on a strong seat
+    (`standard_seat_unavailable`, FEAT-987) unless the attempt is a FEAT-1040 escalation (`escalated_from`). While this
+    function was the looser of the two, every `unknown` task was planned onto a seat that dispatch refused.
+
+    Retries use this filter only when `policy.strong_models` is empty. Otherwise `_eligible_retry_labels` returns the
+    strong seats for every classification (FEAT-1040), so a failed standard task escalates to a strong seat.
 
     Never matches a seat nickname or an inferred alias, and never overrides
     seat availability or suspension: `seats` is expected to already be the
     caller's available/unsuspended subset.
+
+    FEAT-1047 (spec §2, AC3): for a `standard` task a cheap seat is admitted
+    only under its individual ceiling -- the per-identity `max_points` when
+    set (an explicit zero narrows the identity to fully measured zero-point
+    tasks), otherwise the policy-wide `cheap_max_points` -- compared against
+    the assessment's `total_points` with an explicit ``is not None`` check,
+    so a configured ceiling of 0 still admits measured zeroes while an
+    unconfigured (None) ceiling admits nothing. The ceiling is enforced with
+    the same fail-closed rule dispatch-time admission uses: preference is a
+    subset of permission and never bypasses it.
     """
     if assessment.classification == "standard":
-        return [seat for seat in seats if not is_strong_seat(seat, policy)]
-
-    strong_keys = {(sm.backend, sm.model) for sm in policy.strong_models}
-    out: List[RosterSeat] = []
-    for seat in seats:
-        backend = "native" if seat.kind == "native" else (seat.backend or "")
-        if (backend, seat.model or "") in strong_keys:
+        # The band carries the two-point veto and the evidence checks; inconsistent
+        # evidence fails closed for cheap seats only.
+        try:
+            band = routing_band(assessment, policy)
+        except ValueError:
+            band = None
+        out: List[RosterSeat] = []
+        for seat in seats:
+            if is_strong_seat(seat, policy):
+                continue
+            identity = _cheap_identity(seat, policy)
+            if identity is not None:
+                if band not in ("trivial", "cheap_eligible") or assessment.total_points > _ceiling(identity, policy):
+                    continue
             out.append(seat)
-    return out
+        return out
 
-
-def eligible_seats_for_tier(
-    tier: str, seats: List[RosterSeat], policy: ComplexityPolicy, config: RosterConfig
-) -> List[RosterSeat]:
-    """Seat hint for an expert tier (FEAT-890 AC11); unknown tier -> standard.
-
-    The tier is mapped through ``config.expert_tier_seats``:
-
-    * ``complex``: reuse :func:`eligible_seats` with a synthetic complex assessment
-      (only strong-model seats).
-    * ``standard``: plain seats only, in roster order.
-    * ``cheap``: plain seats only, in roster order. Seats carry no cost data, so
-      there is no further ordering among the plain seats.
-
-    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s
-    dispatch-time admission check.
-    """
-    hint = config.expert_tier_seats.get(tier, "standard")
-    if hint == "complex":
-        synthetic = ComplexityAssessment.model_construct(classification="complex")
-        return eligible_seats(synthetic, seats, policy)
-    return [seat for seat in seats if not is_strong_seat(seat, policy)]
+    return [seat for seat in seats if is_strong_seat(seat, policy)]
 
 
 def available_seats(roster: RosterConfig, results: List[SeatProbeResult]) -> List[RosterSeat]:
@@ -349,13 +525,131 @@ def available_seats(roster: RosterConfig, results: List[SeatProbeResult]) -> Lis
     return out
 
 
+def _is_weighted(ring: List[RosterSeat]) -> bool:
+    """Whether *ring* needs quota accounting; all-one and all-zero rings keep plain successor rotation."""
+    return {seat.weight for seat in ring} not in (set(), {0}, {1})
+
+
+def reservation_order(ring: List[RosterSeat], used: Mapping[str, int]) -> List[RosterSeat]:
+    """Selection order of one ring: seats with quota left, then spent ones, then zero-weight seats.
+
+    Ring order is kept inside each group. An all-one ring is returned as it is.
+
+    Args:
+        ring: One reservation ring, head first.
+        used: label -> turns consumed in the current weighted cycle.
+
+    Returns:
+        The seats in the order a selector must try them.
+    """
+    if not _is_weighted(ring):
+        return list(ring)
+    return sorted(ring, key=lambda seat: int(used.get(seat.label, 0) >= seat.weight) if seat.weight else 2)
+
+
+def advance_reservation_ring(
+    rings: List[List[RosterSeat]],
+    label: str,
+    used: Optional[Dict[str, int]] = None,
+    live: Optional[Set[str]] = None,
+) -> None:
+    """Record one turn of *label* in its ring.
+
+    A weighted seat stays at the head until its quota is spent; otherwise the ring
+    starts at the seat's successor. A cycle ends once the positive live seats took as
+    many turns as their weights add up to; turns beyond a quota are carried into the
+    next cycle and unused quota is dropped.
+
+    Args:
+        rings: Reservation rings, rotated in place.
+        label: The selected seat.
+        used: label -> consumed turns, updated in place; ``None`` rotates only.
+        live: Labels that can still be selected; ``None`` means every seat.
+    """
+    for ring in rings:
+        for index, seat in enumerate(ring):
+            if seat.label != label:
+                continue
+            if used is not None and seat.weight and _is_weighted(ring):
+                used[label] = used.get(label, 0) + 1
+                keep = used[label] < seat.weight
+                active = [s for s in ring if s.weight and (live is None or s.label in live)]
+                # Counted in turns, not per seat: an ineligible or busy seat that never spends its
+                # quota must not keep the cycle open and freeze the weights of the others.
+                if sum(used.get(s.label, 0) for s in active) >= sum(s.weight for s in active):
+                    for member in ring:
+                        carried = min(member.weight, used.pop(member.label, 0) - member.weight)
+                        if carried > 0:
+                            used[member.label] = carried
+                if keep:
+                    ring[:] = ring[index:] + ring[:index]
+                    return
+            ring[:] = ring[index + 1 :] + ring[: index + 1]
+            return
+
+
 class ChunkAssigner:
     """Distinct-seat chunking with a rotating start index (spec G2)."""
 
-    def __init__(self, seats: List[RosterSeat]) -> None:
+    def __init__(
+        self,
+        seats: List[RosterSeat],
+        *,
+        start: int = 0,
+        reservation_rings: Optional[List[List[RosterSeat]]] = None,
+        reservation_used: Optional[Mapping[str, int]] = None,
+        live_labels: Optional[Set[str]] = None,
+    ) -> None:
+        """Build an assigner over the seats that can take a task now.
+
+        Args:
+            seats: Free seats tasks may be placed on.
+            start: Rotation position of the first chunk (pool-less, all-one path).
+            reservation_rings: A pool's rings; `assign` projects on a copy.
+            reservation_used: The pool's consumed weighted turns, projected on a copy.
+            live_labels: Healthy ring seats, busy ones included; ``None`` means every ring seat.
+        """
         if not seats:
             raise ValueError("ChunkAssigner needs at least one seat")
-        self._seats, self._start = list(seats), 0
+        self._seats, self._start = list(seats), start % len(seats)
+        # A pool-less weighted assigner has no admission hook: it owns one ring and advances it itself.
+        self._owns_ring = reservation_rings is None and _is_weighted(self._seats)
+        self._reservation_rings = [list(seats)] if self._owns_ring else reservation_rings
+        self._used: Dict[str, int] = dict(reservation_used or {})
+        self._live = live_labels
+
+    @property
+    def start(self) -> int:
+        """Rotation position of the next chunk, so a rebuilt assigner can carry it on."""
+        return self._start
+
+    @property
+    def seat_labels(self) -> Set[str]:
+        """Labels of the seats this assigner can place a task on."""
+        return {seat.label for seat in self._seats}
+
+    def placeable_labels(self, allowed: Optional[Set[str]]) -> Set[str]:
+        """Free seats of *allowed* a task may be placed on, honouring zero weight.
+
+        While a healthy allowed seat of positive weight exists, busy or not, only
+        positive seats qualify, so the result is empty when all of them are busy.
+
+        Args:
+            allowed: The task's eligible labels; ``None`` means unrestricted.
+
+        Returns:
+            The labels that can take the task now.
+        """
+        free = self.seat_labels if allowed is None else allowed & self.seat_labels
+        known = chain(self._seats, chain.from_iterable(self._reservation_rings or []))
+        positive = {
+            seat.label
+            for seat in known
+            if seat.weight and (self._live is None or seat.label in self._live or seat.label in self.seat_labels)
+        }
+        if positive if allowed is None else positive & allowed:
+            return free & positive
+        return free
 
     def assign(
         self,
@@ -363,12 +657,17 @@ class ChunkAssigner:
         task_files: Dict[str, str],
         *,
         eligible_labels: Optional[Dict[str, Set[str]]] = None,
+        preferred_labels: Optional[Dict[str, Set[str]]] = None,
     ) -> List[PlanChunk]:
-        """Sort by id; each exclusive task alone first, then shared chunk k = shared[k*n:(k+1)*n];
+        """Batches come from `partition_wave` (id order, each exclusive task alone first);
+        the parallel batch is re-chunked as shared[k*n:(k+1)*n];
         task j ↦ seats[(start+j) % n]; start
         advances by one for each chunk produced, so consecutive chunks begin on a
         different seat even when every chunk is a full `n`-sized batch (a `+= len(chunk)`
         step would be a no-op mod `n` whenever the batch is full-sized).
+
+        Execution pools supply reservation rings instead: each placement advances its
+        own group in a plan-local projection. Only admission advances the pool.
 
         `eligible_labels`, when given, maps each wave task's ID to the set of seat
         labels it may be dispatched to (spec "Models and dispatch rules"): every
@@ -378,28 +677,45 @@ class ChunkAssigner:
         next task's only eligible seats are already used in the current chunk,
         that chunk is closed early and a new one (on the next rotation) continues
         with that task, rather than ever dispatching it to an ineligible seat.
+
+        `preferred_labels` (FEAT-1047, spec §2: trivial standard tasks prefer a
+        cheap seat), when given, maps a task's ID to the seat labels it prefers.
+        Preference is a subset of permission and never bypasses it: at each seat
+        search the unused ``preferred ∩ allowed`` seats are scanned first, in the
+        same cyclic rotation order, and only when that intersection is empty does
+        the ordinary unused-allowed pass run -- so an occupied cheap seat never
+        closes a chunk while free plain capacity remains, and a preferred label
+        outside the allowed set is never assigned. An empty preferred set means
+        "no preference", never "unrestricted".
         """
         if eligible_labels is not None:
             for task in wave:
                 if not eligible_labels.get(task.id):
                     raise ValueError(f"task {task.id!r} has no eligible seat labels")
 
+        rings, used = self._reservation_rings, self._used
+        if rings is not None and not self._owns_ring:
+            rings, used = [ring.copy() for ring in rings], dict(used)
         n = len(self._seats)
-        ordered = sorted(wave, key=lambda t: t.id)  # design research S3
         # Exclusive tasks (`parallel: false` under the index's exclusive semantics) get a
         # chunk of their own and come first: the orchestrator dispatches only chunks[0]
         # per round, so an exclusive task queued behind shared batches could starve while
-        # new shared tasks keep unblocking.
-        exclusive = [t for t in ordered if not t.parallel]
-        shared = [t for t in ordered if t.parallel]
-        batches = [[t] for t in exclusive] + [shared[k : k + n] for k in range(0, len(shared), n)]
+        # new shared tasks keep unblocking. `partition_wave` owns that split (FEAT-560 AC-3);
+        # only its parallel batch is re-chunked by seat count here.
+        batches: List[List[TaskRef]] = []
+        for group in partition_wave(wave):
+            if is_exclusive_batch(group):
+                batches.append(group)
+            else:
+                batches.extend(group[k : k + n] for k in range(0, len(group), n))
         chunks: List[PlanChunk] = []
         for batch in batches:
             planned_tasks: List[PlannedTask] = []
             used_labels: Set[str] = set()
             for task in batch:
-                allowed = eligible_labels.get(task.id) if eligible_labels is not None else None
-                seat = self._next_seat(used_labels, allowed)
+                allowed = self.placeable_labels(eligible_labels.get(task.id) if eligible_labels is not None else None)
+                preferred = preferred_labels.get(task.id) if preferred_labels is not None else None
+                seat = self._preferred_seat(used_labels, allowed, preferred, rings, used)
                 if seat is None and planned_tasks:
                     # No unused eligible seat left in this chunk: close it and
                     # retry this task against a freshly-rotated, empty chunk
@@ -408,7 +724,7 @@ class ChunkAssigner:
                     self._start = (self._start + 1) % n
                     planned_tasks = []
                     used_labels = set()
-                    seat = self._next_seat(used_labels, allowed)
+                    seat = self._preferred_seat(used_labels, allowed, preferred, rings, used)
                 if seat is None:
                     raise ValueError(f"no eligible seat available for task {task.id!r}")
                 planned_tasks.append(
@@ -422,24 +738,62 @@ class ChunkAssigner:
                         model=seat.model,
                     )
                 )
+                if rings is not None:
+                    advance_reservation_ring(rings, seat.label, used, self._live)
                 used_labels.add(seat.label)
             if planned_tasks:
                 chunks.append(PlanChunk(index=len(chunks), tasks=planned_tasks))
                 self._start = (self._start + 1) % n
         return chunks
 
-    def _next_seat(self, used_labels: Set[str], allowed: Optional[Set[str]]) -> Optional[RosterSeat]:
+    def _next_seat(
+        self,
+        used_labels: Set[str],
+        allowed: Optional[Set[str]],
+        rings: Optional[List[List[RosterSeat]]],
+        used: Mapping[str, int],
+    ) -> Optional[RosterSeat]:
         """First seat, in current rotation order, not in `used_labels` and (when
         `allowed` is given) within that eligible set."""
         n = len(self._seats)
-        for offset in range(n):
-            candidate = self._seats[(self._start + offset) % n]
-            if candidate.label in used_labels:
+        candidates = (
+            chain.from_iterable(reservation_order(ring, used) for ring in rings)
+            if rings is not None
+            else (self._seats[(self._start + offset) % n] for offset in range(n))
+        )
+        for candidate in candidates:
+            if candidate.label in used_labels or candidate.label not in self.seat_labels:
                 continue
             if allowed is not None and candidate.label not in allowed:
                 continue
             return candidate
         return None
+
+    def _preferred_seat(
+        self,
+        used_labels: Set[str],
+        allowed: Optional[Set[str]],
+        preferred: Optional[Set[str]],
+        rings: Optional[List[List[RosterSeat]]],
+        used: Mapping[str, int],
+    ) -> Optional[RosterSeat]:
+        """First unused preferred ∩ allowed seat, else the ordinary unused allowed seat.
+
+        Preference is a subset of permission (FEAT-1047, spec §2): the preferred
+        scan is restricted to the same `allowed` set the ordinary pass uses, so a
+        preferred label outside the eligible set is never assigned, and an empty
+        intersection falls through to the ordinary pass instead of closing the
+        chunk while free plain capacity remains. Both passes keep the cyclic
+        cursor's rotation order; `self._start` is untouched here -- it advances
+        only when `assign` closes a chunk.
+        """
+        if preferred:
+            narrowed = preferred if allowed is None else (preferred & allowed)
+            if narrowed:
+                seat = self._next_seat(used_labels, narrowed, rings, used)
+                if seat is not None:
+                    return seat
+        return self._next_seat(used_labels, allowed, rings, used)
 
     def retry_seat(
         self, failed_label: str, exclude: Set[str], *, eligible_labels: Optional[Set[str]] = None
@@ -457,6 +811,9 @@ class ChunkAssigner:
         "Probe fallbacks, retry_seat and native preparation apply the same model
         restriction" -- a failed strong-model attempt cannot retry through a
         weak seat).
+
+        Zero-weight seats are candidates only when no positive one is. A weighted
+        assigner picks by remaining quota and counts the retry as a turn.
         """
         n = len(self._seats)
         try:
@@ -464,11 +821,20 @@ class ChunkAssigner:
         except StopIteration:
             failed_index = -1
         excluded = exclude | {failed_label}
+        candidates: List[RosterSeat] = []
         for offset in range(1, n + 1):
             candidate = self._seats[(failed_index + offset) % n]
             if candidate.label in excluded or candidate.kind == "native":
                 continue
             if eligible_labels is not None and candidate.label not in eligible_labels:
                 continue
-            return candidate
-        return None
+            candidates.append(candidate)
+        candidates = [seat for seat in candidates if seat.weight] or candidates
+        if not candidates:
+            return None
+        if not self._owns_ring:
+            return candidates[0]
+        labels = {seat.label for seat in candidates}
+        chosen = next(s for s in reservation_order(self._reservation_rings[0], self._used) if s.label in labels)
+        advance_reservation_ring(self._reservation_rings, chosen.label, self._used)
+        return chosen

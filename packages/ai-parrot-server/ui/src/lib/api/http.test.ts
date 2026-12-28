@@ -1,10 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { authStore } from "$lib/stores/auth.svelte";
 
 import apiClient, {
   createApiClient,
   DEFAULT_API_TIMEOUT_MS,
   extractServerMessage,
 } from "./http";
+
+function rejectedResponse(config: unknown, status: number, data: unknown, statusText = ""): never {
+  throw { config, response: { status, statusText, data } };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
 
 // Adapted verbatim from navigator-frontend-next's src/lib/api/http.test.ts
 // (TASK-2527) — extractServerMessage's logic is unchanged from the source.
@@ -50,5 +61,105 @@ describe("apiClient timeout", () => {
     expect(apiClient.defaults.timeout).toBe(480_000);
     const scoped = createApiClient("https://example.invalid");
     expect(scoped.defaults.timeout).toBe(480_000);
+  });
+});
+
+describe("authenticated request preflight", () => {
+  it("awaits one access-token renewal before dispatching the request", async () => {
+    const client = createApiClient(window.location.origin);
+    let finishRenewal!: (token: string | null) => void;
+    const ensureAccessToken = vi
+      .spyOn(authStore, "ensureAccessToken")
+      .mockImplementation(() => new Promise((resolve) => (finishRenewal = resolve)));
+    const adapter = vi.fn(async (requestConfig) => ({
+      config: requestConfig,
+      data: { ok: true },
+      headers: {},
+      status: 200,
+      statusText: "OK",
+    }));
+    client.defaults.adapter = adapter;
+
+    const request = client.get("/api/v1/private");
+    await vi.waitFor(() => expect(ensureAccessToken).toHaveBeenCalledOnce());
+    expect(adapter).not.toHaveBeenCalled();
+
+    finishRenewal("renewed-token");
+    await request;
+
+    expect(adapter).toHaveBeenCalledOnce();
+    expect(adapter.mock.calls[0][0].headers.Authorization).toBe("Bearer renewed-token");
+  });
+
+  it("keeps ordinary BasicAuth session bearer behavior", async () => {
+    localStorage.setItem("ai_parrot_token", "basic-token");
+    const client = createApiClient(window.location.origin);
+    const adapter = vi.fn(async (requestConfig) => ({
+      config: requestConfig,
+      data: { ok: true },
+      headers: {},
+      status: 200,
+      statusText: "OK",
+    }));
+    client.defaults.adapter = adapter;
+
+    await client.get("/api/v1/private");
+
+    expect(adapter.mock.calls[0][0].headers.Authorization).toBe("Bearer basic-token");
+  });
+
+  it("does not resolve or attach a bearer for a foreign request origin", async () => {
+    const ensureAccessToken = vi.spyOn(authStore, "ensureAccessToken").mockResolvedValue("secret-token");
+    const client = createApiClient(window.location.origin);
+    const adapter = vi.fn(async (requestConfig) => ({
+      config: requestConfig,
+      data: { ok: true },
+      headers: {},
+      status: 200,
+      statusText: "OK",
+    }));
+    client.defaults.adapter = adapter;
+
+    await client.get("https://untrusted.example.test/private");
+
+    expect(ensureAccessToken).not.toHaveBeenCalled();
+    expect(adapter.mock.calls[0][0].headers.Authorization).toBeUndefined();
+  });
+
+  it("keeps policy denial visible without clearing authentication state", async () => {
+    vi.spyOn(authStore, "ensureAccessToken").mockResolvedValue("current-token");
+    const handle401 = vi.spyOn(authStore, "handle401").mockImplementation(() => undefined);
+    const client = createApiClient(window.location.origin);
+    const adapter = vi.fn(async (requestConfig) =>
+      rejectedResponse(requestConfig, 401, { detail: "Policy denied access" }, "Unauthorized"),
+    );
+    client.defaults.adapter = adapter;
+
+    await expect(client.get("/api/v1/restricted")).rejects.toMatchObject({
+      code: "auth",
+      message: "Policy denied access",
+      status: 401,
+    });
+    expect(handle401).not.toHaveBeenCalled();
+    expect(adapter).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["POST", (client: ReturnType<typeof createApiClient>) => client.post("/api/v1/write", { value: "kept" })],
+    [
+      "stream",
+      (client: ReturnType<typeof createApiClient>) => client.get("/api/v1/events", { responseType: "stream" }),
+    ],
+  ])("clears state once and never replays a failed %s request", async (_kind, request) => {
+    vi.spyOn(authStore, "ensureAccessToken").mockResolvedValue("current-token");
+    const handle401 = vi.spyOn(authStore, "handle401").mockImplementation(() => undefined);
+    const client = createApiClient(window.location.origin);
+    const adapter = vi.fn(async (requestConfig) => rejectedResponse(requestConfig, 401, { detail: "expired" }));
+    client.defaults.adapter = adapter;
+
+    await expect(request(client)).rejects.toMatchObject({ code: "auth", status: 401 });
+
+    expect(handle401).toHaveBeenCalledOnce();
+    expect(adapter).toHaveBeenCalledOnce();
   });
 });

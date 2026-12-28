@@ -124,6 +124,36 @@ def _scan_log_for_audit(log: LedgerLog, cursor_offset: int) -> tuple[dict[str, i
     return event_counts, total_events, applied_count, log_size
 
 
+def _jira_auto_eligibility(origin: Path) -> bool | None:
+    """Blocking half of the origin-time Jira gate — run via ``asyncio.to_thread``.
+
+    Applies the primary-checkout switch and tracker/project gate of
+    :func:`parrot.sdd.jira_auto.prepare`.
+
+    Args:
+        origin: Root of the repository the issue originates from.
+
+    Returns:
+        ``True`` for a configured and enabled origin; ``None`` (marker omitted) otherwise,
+        including when the configuration cannot be read.
+    """
+    if not (origin / ".git").exists():
+        return None
+    try:
+        # Imported here so a Jira-side import problem can never lose a source issue.
+        from parrot.sdd.config import load_sdd_config
+        from parrot.sdd.jira_auto import _enabled, _primary_checkout
+
+        primary = _primary_checkout(origin)
+        if not _enabled(primary):
+            return None
+        config = load_sdd_config(primary)
+    except Exception as exc:  # noqa: BLE001 - recording the issue outranks the Jira marker
+        logger.warning("Jira auto-creation not granted to new ledger issue: %s", exc)
+        return None
+    return True if config.issue_tracker == "jira" and config.jira is not None else None
+
+
 def normalize_issue_id(raw: str) -> str:
     """Return ``raw`` prefixed with ``issue:`` unless it already is; strips whitespace.
 
@@ -288,6 +318,7 @@ class LedgerService:
             The deterministic ``issue:<hash>`` id.
         """
         issue_id = compute_issue_id(kind, title, discovered_from)
+        jira_auto_eligible = await asyncio.to_thread(_jira_auto_eligibility, self.shared_root)
         payload = IssueOpenedPayload(
             title=title,
             body=body,
@@ -295,6 +326,7 @@ class LedgerService:
             severity=severity,
             discovered_from=discovered_from,
             about=about or [],
+            jira_auto_eligible=jira_auto_eligible,
         )
         event = LedgerEvent(kind="issue.opened", subject=issue_id, actor=actor, payload=payload.model_dump())
         await append_durably(self.log, event)

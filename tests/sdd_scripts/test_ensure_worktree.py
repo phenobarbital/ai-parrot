@@ -85,6 +85,16 @@ def _default_worktree_root(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("WORKTREE_BASE_PATH", raising=False)
 
 
+def test_help_explains_ignored_local_config(capsys) -> None:
+    """FEAT-1076: --help says a fresh checkout does not inherit ignored local config."""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--help"])
+    assert excinfo.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "does not automatically inherit ignored local config" in text
+    assert "do not copy credentials" in text
+
+
 def test_ensure_creates_worktree_when_absent(tmp_git_repo: Path) -> None:
     """First call creates the branch and the directory and reports created=True."""
     path, created = ensure(_plan(), repo_root=tmp_git_repo)

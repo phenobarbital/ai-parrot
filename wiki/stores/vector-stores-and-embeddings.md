@@ -190,6 +190,17 @@ in `matryoshka_dimensions`.
 `LocalCrossEncoderReranker(config=None, **kwargs)` builds a `RerankerConfig` from kwargs when no config is given.
 `LLMReranker(client, model_name="llm-reranker", **kwargs)`.
 
+### Embedding Registry Cache Key
+
+The `EmbeddingRegistry` cache key is a 6-tuple that includes the provider output dimension as the sixth element:
+
+```python
+CacheKey = Tuple[str, str, Optional[int], Optional[str], Optional[str], Optional[int]]
+# (model_name, model_type, matryoshka_dim, backend, file_name, output_dim)
+```
+
+The `output_dim` element comes from either `output_dimensionality` (for `GoogleEmbeddingModel`) or `dimensions` (for `OpenAIEmbeddingModel`), ensuring that two callers requesting different vector sizes for the same model get separate cached instances. This prevents cache key collisions when models support multiple output dimensions.
+
 ## Usage Examples
 
 Open a store with an embedding model and search it:

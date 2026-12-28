@@ -6,7 +6,8 @@ import html
 import logging
 import re
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from parrot.human import (
@@ -23,9 +24,12 @@ from parrot_tools.odoo.models.entities import StockPicking
 from parrot_tools.odoo.models.envelopes import ModelInfo, ModelOperations, ModelsResult
 from parrot_tools.odoo.toolkit import OdooToolkit, _DEFAULT_KNOWN_MODELS
 
+from . import fieldservice_activities as activities
 from . import fieldservice_returns as returns
-from .models.fieldservice_entities import FsmLocation, FsmOrder
+from .models.fieldservice_entities import FsmActivity, FsmLocation, FsmOrder
 from .models.fieldservice_envelopes import (
+    FsmActivitiesResult,
+    FsmActivityOutcome,
     FsmMoveLine,
     FsmOrderDetail,
     FsmPickingDetail,
@@ -35,6 +39,7 @@ from .models.fieldservice_envelopes import (
     ReturnSummaryLine,
 )
 from .models.fieldservice_inputs import (
+    CompleteFsoActivitiesInput,
     CompleteFsoInput,
     CreateReturnDraftInput,
     GetFsoDetailInput,
@@ -331,6 +336,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
         order = self._to_order(rows[0])
         location, warnings = await self._detail_kiosk(self._m2o_id(rows[0].get("location_id")))
         deliveries, returns = await self._order_pickings(order_id)
+        acts, act_warning = await self._activity_snapshot(order_id)
         return FsmOrderDetail(
             order=order,
             location=location,
@@ -338,7 +344,9 @@ class OdooFieldServiceToolkit(OdooToolkit):
             returns=returns,
             # same predicate as _returns_pending, over the pickings already read (cancelled ones excluded)
             returns_pending=any(p.state not in _CLOSED_PICKING_STATES for p in returns),
-            warnings=warnings,
+            activities=acts,
+            activities_pending=[activities.clean_name(a.name) or f"#{a.id}" for a in activities.pending_required(acts)],
+            warnings=[*warnings, act_warning] if act_warning else warnings,
         )
 
     async def _detail_kiosk(self, location_id: int | None) -> tuple[FsmLocation | None, list[str]]:
@@ -577,52 +585,202 @@ class OdooFieldServiceToolkit(OdooToolkit):
         extra.setdefault("applied", False)
         return FsmStageResult(order_id=order_id, status=status, from_stage=before.get("stage_id"), **extra)
 
-    async def _refuse_complete(self, order_id: int, before: dict[str, Any]) -> FsmStageResult | None:
-        """Read-only refusals evaluated before anyone is asked to approve; None means "may proceed"."""
+    async def _activity_snapshot(self, order_id: int) -> tuple[list[FsmActivity], str | None]:
+        """(activities, warning) — warning ∈ {None, 'activities_unsupported', 'activities_unreadable'} (§2.1).
+
+        Probes fsm.activity and fsm.order.order_activity_ids via _get_fields_metadata (only successes are cached),
+        reads the relation with its own _read_one('fsm.order', order_id, ['order_activity_ids']) and the activities
+        with activities.read_activities; returned ids != that list → 'activities_unreadable'.
+        Never touches _ORDER_FIELDS or _read_order_stage.
+        """
+        try:
+            status = activities.support_status(await self._get_fields_metadata("fsm.activity"))
+        except Exception as exc:  # noqa: BLE001 — a failed probe is "unreadable", retried on the next call
+            status = activities.support_status(exc)
+        if status != "supported":
+            return [], f"activities_{status}"
+        try:
+            order_meta = await self._get_fields_metadata("fsm.order")
+            if not isinstance(order_meta, Mapping) or "order_activity_ids" not in order_meta:
+                return [], "activities_unsupported"
+            row = await self._read_one("fsm.order", order_id, ["order_activity_ids"])
+            acts = await activities.read_activities(self._execute, order_id)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("activities unreadable for order %s: %s", order_id, type(exc).__name__)
+            return [], "activities_unreadable"
+        if {a.id for a in acts} != set(row.get("order_activity_ids") or []):
+            return [], "activities_unreadable"
+        return acts, None
+
+    async def _order_refusal(
+        self,
+        order_id: int,
+        before: dict[str, Any],
+        *,
+        tool: Literal["complete", "activities"],
+        with_activities: bool,
+        check_person: bool = True,
+    ) -> tuple[str, list[str]] | None:
+        """§2.3 table minus returns_pending; awaits _stage_flags (:538). None = may proceed."""
         company = self._m2o_id(before.get("company_id"))
         if self._company_id is not None and company != self._company_id:
-            return self._stage_result(order_id, "error", before, warnings=["out_of_company"])
+            return "error", ["out_of_company"]
         name, closed = await self._stage_flags(before.get("stage_id"))
         if closed and name == "Completed":
-            return self._stage_result(order_id, "already_complete", before, stage_id=before.get("stage_id"))
+            if tool == "complete" and not with_activities:
+                return "already_complete", []
+            return "conflict", ["order_closed"]
         if closed:
-            return self._stage_result(order_id, "conflict", before, warnings=["order_closed_not_completed"])
+            return "conflict", ["order_closed_not_completed" if tool == "complete" else "order_closed"]
+        if check_person and self._m2o_id(before.get("person_id")) is None:
+            return "denied", ["no_representative"]
+        return None
+
+    async def _refuse_complete(
+        self, order_id: int, before: dict[str, Any], activity_ids: Sequence[int] = ()
+    ) -> FsmStageResult | None:
+        """Read-only refusals evaluated before anyone is asked to approve; None means "may proceed"."""
+        refusal = await self._order_refusal(
+            order_id, before, tool="complete", with_activities=bool(activity_ids), check_person=False
+        )
+        if refusal is not None:
+            status, warnings = refusal
+            extra = {"stage_id": before.get("stage_id")} if status == "already_complete" else {}
+            return self._stage_result(order_id, status, before, warnings=warnings, **extra)
         if await self._returns_pending(order_id):
             return self._stage_result(order_id, "blocked", before, warnings=["returns_pending"])
-        if self._m2o_id(before.get("person_id")) is None:
+        if self._m2o_id(before.get("person_id")) is None:  # after returns_pending, as before FEAT-1044
             return self._stage_result(order_id, "denied", before, warnings=["no_representative"])
         return None
 
-    async def _state_changed_since(self, order_id: int, before: dict[str, Any]) -> bool:
+    async def _state_changed_since(self, order_id: int, before: dict[str, Any], *, check_returns: bool = True) -> bool:
         """True when stage, representative or company moved, or a return became pending, since *before*."""
         current = await self._read_order_stage(order_id)
         for key in ("stage_id", "person_id", "company_id"):
             if self._m2o_id(current.get(key)) != self._m2o_id(before.get(key)):
                 return True
-        return await self._returns_pending(order_id)
+        return await self._returns_pending(order_id) if check_returns else False
+
+    async def _activities_gate(
+        self,
+        order_id: int,
+        before: dict[str, Any],
+        acts: list[FsmActivity],
+        warning: str | None,
+        ids: list[int],
+    ) -> FsmStageResult | None:
+        """§2.4 refusals for complete_fso, evaluated before approval; None = may proceed."""
+        if warning and ids:
+            return self._stage_result(order_id, "error", before, warnings=[warning])
+        if warning:
+            return None  # Odoo stays the authority; the gate only saves a wasted approval
+        refusal = activities.refuse_activities(acts, ids, require_all_required=True)
+        if refusal is None:
+            return None
+        status, warnings, detail = refusal
+        return self._stage_result(order_id, status, before, warnings=warnings, detail=detail)
+
+    @staticmethod
+    def _flag_author(outcomes: list[FsmActivityOutcome], warning: str | None) -> list[FsmActivityOutcome]:
+        """AC9: a done activity written without a resolved author carries the resolution warning."""
+        if not warning:
+            return outcomes
+        return [
+            o.model_copy(update={"warnings": [*o.warnings, warning]}) if o.outcome == "done" else o for o in outcomes
+        ]
+
+    @staticmethod
+    def _activities_applied(outcomes: Sequence[FsmActivityOutcome]) -> bool | None:
+        """§2.10: True when any outcome is done; None when none is done but one is unknown; else False."""
+        if any(o.outcome == "done" for o in outcomes):
+            return True
+        return None if any(o.outcome == "unknown" for o in outcomes) else False
+
+    def _completion_summary(
+        self,
+        order_id: int,
+        before: dict[str, Any],
+        acts: list[FsmActivity],
+        ids: list[int],
+        rep: str | None,
+        *,
+        completes_order: bool = True,
+    ) -> str:
+        """Single-line approval text naming the order, every activity (with id) and the recorded author (§2.6)."""
+        label = f"{activities.clean_name(before['name'])} " if before.get("name") else ""
+        if not ids:
+            return f"Complete field service order {label}(#{order_id})?"
+        who = rep or "the integration user (representative's user not found)"
+        items = activities.summary_items(acts, ids)
+        head = (
+            f"Complete field service order {label}(#{order_id}) and mark as done"
+            if completes_order
+            else (f"Mark activities of field service order {label}(#{order_id}) as done")
+        )
+        return f"{head}: {items}. Recorded as completed by {who}."
 
     @requires_permission("odoo.write")
     @tool_schema(CompleteFsoInput)
-    async def complete_fso(self, order_id: int) -> FsmStageResult:
-        """Complete a field service order after the representative's approval.
+    async def complete_fso(self, order_id: int, activity_ids: list[int] | None = None) -> FsmStageResult:
+        """Complete a field service order, and mark the listed activities done, after ONE approval.
 
-        Blocked while returns are pending (the warehouse manager closes those orders). Calls
-        ``action_complete`` and verifies the order reached the "Completed" stage; never writes
-        ``stage_id`` directly.
+        Refused before approval while a required activity would remain todo (activities_pending). Blocked while
+        returns are pending. Activities are completed first (read back, never replayed); only when all are done is
+        action_complete called. Never cancels an activity and never writes stage_id directly.
         """
+        ids = CompleteFsoInput(order_id=order_id, activity_ids=activity_ids or []).activity_ids
         before = await self._read_order_stage(order_id)
         if not before:
             return FsmStageResult(order_id=order_id, status="error", applied=False, warnings=["not_found"])
-        refusal = await self._refuse_complete(order_id, before)
+        refusal = await self._refuse_complete(order_id, before, ids)
         if refusal is not None:
             return refusal
+        acts, warning = await self._activity_snapshot(order_id)
+        refusal = await self._activities_gate(order_id, before, acts, warning, ids)
+        if refusal is not None:
+            return refusal
+        extra = ["activities_unreadable"] if warning == "activities_unreadable" else []
         rep_id = self._m2o_id(before.get("person_id")) or 0
-        label = f"{before['name']} " if before.get("name") else ""
-        summary = f"Complete field service order {label}(#{order_id})?"
+        author_id, rep_name, author_warning = (
+            await activities.representative_user(self._execute, rep_id) if ids else (None, None, None)
+        )
+        summary = self._completion_summary(order_id, before, acts, ids, rep_name)
         if not await self._confirm_rep(rep_id, "complete_fso", summary):
-            return self._stage_result(order_id, "denied", before, warnings=["approval_not_granted"])
+            return self._stage_result(order_id, "denied", before, warnings=["approval_not_granted", *extra])
         if await self._state_changed_since(order_id, before):
             return self._stage_result(order_id, "conflict", before, warnings=["stage_changed_after_approval"])
+        outcomes: list[FsmActivityOutcome] = []
+        if ids or warning is None:  # the first snapshot was read: a later change must be noticed
+            after, after_warning = await self._activity_snapshot(order_id)
+            if activities.changed_after_approval(acts, None if after_warning else after, ids, compare_required=True):
+                return self._stage_result(order_id, "conflict", before, warnings=["activities_changed_after_approval"])
+        if ids:
+            outcomes = await activities.apply_activities(
+                self._execute,
+                acts,
+                ids,
+                author_id=author_id,
+                answered=_server_answered,
+                user_message=_user_error_message,
+            )
+            outcomes = self._flag_author(outcomes, author_warning)
+            if any(o.outcome != "done" for o in outcomes):
+                return self._stage_result(
+                    order_id,
+                    "partial",
+                    before,
+                    warnings=extra,
+                    activities=outcomes,
+                    activities_applied=self._activities_applied(outcomes),
+                )
+        result = await self._run_action_complete(order_id, before)
+        update: dict[str, Any] = {"warnings": [*result.warnings, *extra]} if extra else {}
+        if ids:
+            update.update(activities=outcomes, activities_applied=True)
+        return result.model_copy(update=update) if update else result
+
+    async def _run_action_complete(self, order_id: int, before: dict[str, Any]) -> FsmStageResult:
+        """Call ``action_complete`` once and verify it by read-back (unchanged FEAT-936 path)."""
         try:
             await self._execute("fsm.order", "action_complete", [[order_id]])
         except Exception as exc:  # noqa: BLE001 — reported as an outcome, never re-raised or replayed
@@ -675,6 +833,72 @@ class OdooFieldServiceToolkit(OdooToolkit):
             )
         return self._stage_result(
             order_id, "error", before, stage_id=after.get("stage_id"), stage_name=name, warnings=["no_state_change"]
+        )
+
+    async def _activities_preflight(
+        self, order_id: int, ids: list[int]
+    ) -> tuple[dict[str, Any], list[FsmActivity]] | FsmActivitiesResult:
+        """Refusals of complete_fso_activities before anyone is asked (§2.3, §2.4); else (order, snapshot)."""
+
+        def refused(status: str, warnings: list[str], detail: str | None = None) -> FsmActivitiesResult:
+            return FsmActivitiesResult(order_id=order_id, status=status, warnings=warnings, detail=detail)  # type: ignore[arg-type]
+
+        before = await self._read_order_stage(order_id)
+        if not before:
+            return refused("error", ["not_found"])
+        order_refusal = await self._order_refusal(order_id, before, tool="activities", with_activities=True)
+        if order_refusal is not None:
+            return refused(*order_refusal)
+        acts, warning = await self._activity_snapshot(order_id)
+        if warning:
+            return refused("error", [warning])
+        refusal = activities.refuse_activities(acts, ids, require_all_required=False)
+        if refusal is not None:
+            return refused(*refusal)
+        return before, acts
+
+    @requires_permission("odoo.write")
+    @tool_schema(CompleteFsoActivitiesInput)
+    async def complete_fso_activities(self, order_id: int, activity_ids: list[int]) -> FsmActivitiesResult:
+        """Mark activities of a field service order as done after the representative's approval.
+
+        One approval covers the whole batch and names every activity and the user recorded as having completed
+        them. Refused before approval when the order is missing, outside the company, closed or without a
+        representative, or when an id is unknown, not todo or unnamed. Activities are read back after each write
+        and never replayed. This tool never completes the order and never cancels an activity.
+        """
+        ids = CompleteFsoActivitiesInput(order_id=order_id, activity_ids=activity_ids).activity_ids
+        pre = await self._activities_preflight(order_id, ids)
+        if isinstance(pre, FsmActivitiesResult):
+            return pre
+        before, acts = pre
+        rep_id = self._m2o_id(before.get("person_id")) or 0
+        author_id, rep_name, author_warning = await activities.representative_user(self._execute, rep_id)
+        summary = self._completion_summary(order_id, before, acts, ids, rep_name, completes_order=False)
+        if not await self._confirm_rep(rep_id, "complete_fso_activities", summary):
+            return FsmActivitiesResult(order_id=order_id, status="denied", warnings=["approval_not_granted"])
+        if await self._state_changed_since(order_id, before, check_returns=False):
+            return FsmActivitiesResult(order_id=order_id, status="conflict", warnings=["stage_changed_after_approval"])
+        after, after_warning = await self._activity_snapshot(order_id)
+        if activities.changed_after_approval(acts, None if after_warning else after, ids, compare_required=False):
+            return FsmActivitiesResult(
+                order_id=order_id, status="conflict", warnings=["activities_changed_after_approval"]
+            )
+        outcomes = await activities.apply_activities(
+            self._execute, acts, ids, author_id=author_id, answered=_server_answered, user_message=_user_error_message
+        )
+        outcomes = self._flag_author(outcomes, author_warning)
+        if all(o.outcome == "done" for o in outcomes):
+            status = "done"
+        else:
+            status = "error" if outcomes[0].outcome == "error" else "partial"
+        warnings = ["outcome_unknown"] if outcomes[0].outcome == "unknown" else []
+        return FsmActivitiesResult(
+            order_id=order_id,
+            status=status,
+            activities=outcomes,
+            activities_applied=self._activities_applied(outcomes),
+            warnings=warnings,
         )
 
     # ------------------------------------------------------------------ returns (v0.6)

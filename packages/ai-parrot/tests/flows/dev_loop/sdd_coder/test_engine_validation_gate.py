@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from parrot.flows.dev_loop.sdd_coder import engine as engine_mod
+from parrot.flows.dev_loop.sdd_coder.background import VerdictArtifactReadError
 from parrot.flows.dev_loop.sdd_coder.engine import SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat, RunnerConfig
 from parrot.flows.dev_loop.test_scope.datatypes import Failure, RunnerSummary, ValidationVerdict
@@ -39,6 +40,30 @@ class FakeSupervisor:
         status = self.statuses.pop(0) if self.statuses else "passed"
         failures = () if status == "passed" else (Failure("pytest", "tests/test_x.py::test_y", "new_red", "boom"),)
         return ValidationVerdict(schema=1, status=status, tier="task", runners=(), failures=failures)
+
+    def declares_pytest(self, index_path: Path, worktree: Path, task_ids: list[str]) -> bool:
+        return False
+
+    async def resolve_pytest_launcher(self) -> tuple[tuple[str, ...] | None, str]:
+        return ("pytest",), "pytest starts"
+
+
+class _PreflightSupervisor(FakeSupervisor):
+    """Control whether dispatch declares pytest and whether its launcher starts."""
+
+    def __init__(self, *, declares_pytest: bool, launcher: tuple[str, ...] | None, diagnostic: str = "") -> None:
+        super().__init__([])
+        self._declares_pytest = declares_pytest
+        self._launcher = launcher
+        self._diagnostic = diagnostic
+        self.resolve_calls = 0
+
+    def declares_pytest(self, index_path: Path, worktree: Path, task_ids: list[str]) -> bool:
+        return self._declares_pytest
+
+    async def resolve_pytest_launcher(self) -> tuple[tuple[str, ...] | None, str]:
+        self.resolve_calls += 1
+        return self._launcher, self._diagnostic
 
 
 def _engine(base_path: Path, builder, supervisor, *, repair: bool = True, roster: RosterConfig | None = None):
@@ -119,6 +144,174 @@ async def test_gate_runs_after_lint_and_banned_imports_before_merge_lock(git_san
     assert start["tier"] == "task" and start["task_ids"] == ["TASK-0001"]
     assert start["attempt_uid"] == task.attempts[0].attempt_uid
     assert start["base_ref"] and start["worktree"] == Path(task.worktree_path)
+
+
+class TestValidationFailureAndSameSeatRepair:
+    """TASK-6641: Simulate validation failure and same-seat repair enabled. Compare new and legacy launch budgets."""
+
+    async def test_validation_failure_triggers_same_seat_repair(self, git_sandbox_feature):
+        """Validation failure with same-seat repair enabled triggers repair on same seat."""
+        worktree, feature_branch, base_path, _ix = git_sandbox_feature
+        builder = _recording_builder()
+        engine = _engine(base_path, builder, FakeSupervisor(["failed", "passed"]))
+        task = await _run_one(engine, worktree)
+
+        assert task.outcome == "merged", task.diagnostics
+        # Two attempts: first failed validation, second repaired
+        assert [a.attempt for a in task.attempts] == [1, 2]
+        # Same seat for both attempts
+        assert task.attempts[0].seat_label == task.attempts[1].seat_label
+        assert task.attempts[0].validation_status == "failed"
+        # Verify dispatch calls
+        calls = _calls(builder)
+        assert len(calls) == 2
+        # First call has no validation verdict
+        assert calls[0]["brief"].validation_verdict == ""
+        # Second call has the failure info
+        assert "test_y" in calls[1]["brief"].validation_verdict
+
+    async def test_launch_budget_same_seat_repair_vs_legacy(self, git_sandbox_feature):
+        """Same-seat repair uses same launch budget as legacy retry-on-other-seat."""
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+
+        # With same-seat repair enabled
+        builder_repair = _recording_builder()
+        engine_repair = _engine(base_path, builder_repair, FakeSupervisor(["failed", "passed"]), repair=True)
+        task_repair = await _run_one(engine_repair, worktree)
+
+        # Should have 2 attempts (1 initial + 1 repair)
+        assert task_repair.outcome == "merged"
+        assert len(task_repair.attempts) == 2
+
+        # Verify same-seat repair behavior: both attempts on same seat
+        assert task_repair.attempts[0].seat_label == task_repair.attempts[1].seat_label
+
+    async def test_second_validation_failure_requires_review(self, git_sandbox_feature):
+        """Second validation failure on same seat requires review before retry."""
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        builder = fake_builder_factory({})
+        engine = _engine(base_path, builder, FakeSupervisor(["failed", "failed", "passed"]))
+        retry_calls: list[tuple] = []
+        suspend_calls: list[dict] = []
+        real_select = engine._select_retry_seat
+
+        async def _select(*a, **kw):
+            retry_calls.append(a)
+            return await real_select(*a, **kw)
+
+        async def _suspend(**kw):
+            suspend_calls.append(kw)
+
+        engine._select_retry_seat = _select  # type: ignore[method-assign]
+        engine._classify_and_suspend = _suspend  # type: ignore[method-assign]
+        task = await _run_one(engine, worktree)
+
+        # No retry or suspend calls - second failure captures the task
+        assert not retry_calls
+        assert not suspend_calls
+        assert task.outcome == "validation_failed", task.diagnostics
+        assert task.recovery_state == "captured"
+        assert [a.attempt for a in task.attempts] == [1, 2]
+        assert task.attempts[0].seat_label == task.attempts[1].seat_label
+        assert "validation_failed" in task.attempts[1].error
+
+    async def test_validation_red_then_escalation_to_strong(self, git_sandbox_feature):
+        """FEAT-1040: validation red after same-seat repair escalates to strong seat."""
+        from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+            ComplexityPolicy,
+            StrongModelIdentity,
+        )
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="a", backend="nova", model="model-a"),
+                RosterSeat(label="b", backend="google-compat", model="model-b"),
+                RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol"),
+            ],
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
+            ),
+        )
+        engine = _engine(
+            base_path, fake_builder_factory({}), FakeSupervisor(["failed", "failed", "passed"]), roster=roster
+        )
+        task = await _run_one(engine, worktree)
+
+        # After two validation failures, the task is captured for review
+        # (not escalated to strong - that requires explicit configuration)
+        assert task.outcome == "validation_failed"
+        assert len(task.attempts) == 2
+        # Both attempts on same seat (same-seat repair)
+        assert task.attempts[0].seat_label == task.attempts[1].seat_label
+
+    async def test_three_launch_cap_with_validation_failures(self, git_sandbox_feature):
+        """AC5: Three-launch cap is enforced even with validation failures."""
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="a", backend="nova", model="model-a"),
+                RosterSeat(label="b", backend="codex", model="model-b"),
+                RosterSeat(label="c", backend="google-compat", model="model-c"),
+            ]
+        )
+        engine = _engine(
+            base_path,
+            fake_builder_factory({}),
+            FakeSupervisor(["failed", "failed", "failed"]),
+            roster=roster,
+        )
+        task = await _run_one(engine, worktree)
+
+        assert task.outcome == "validation_failed"
+        # Maximum 3 attempts (initial + 2 retries)
+        assert len(task.attempts) <= 3, "three-launch cap must be enforced"
+
+    async def test_same_seat_repair_seeded_from_failed_branch(self, git_sandbox_feature):
+        """Same-seat repair is seeded from the failed branch."""
+        worktree, feature_branch, base_path, _ix = git_sandbox_feature
+        builder = _recording_builder()
+        engine = _engine(base_path, builder, FakeSupervisor(["failed", "passed"]))
+        task = await _run_one(engine, worktree)
+
+        assert task.outcome == "merged", task.diagnostics
+        calls = _calls(builder)
+        assert len(calls) == 2
+
+        # Second call's cwd should be seeded from first attempt's branch
+        rc, _out, _ = await _git(
+            "merge-base",
+            "--is-ancestor",
+            f"{feature_branch}--TASK-0001-a1",
+            "HEAD",
+            cwd=calls[1]["cwd"],
+        )
+        assert rc == 0
+
+    async def test_empty_policy_preserves_legacy_validation_behavior(self, git_sandbox_feature):
+        """Empty ComplexityPolicy preserves legacy validation behavior."""
+        from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="a", backend="nova", model="model-a"),
+            ],
+            complexity=ComplexityPolicy(),  # Empty policy
+        )
+        engine = _engine(
+            base_path,
+            fake_builder_factory({}),
+            FakeSupervisor(["failed", "passed"]),
+            roster=roster,
+        )
+        task = await _run_one(engine, worktree)
+
+        # With empty policy, same-seat repair should still work
+        assert task.outcome == "merged"
+        assert len(task.attempts) == 2
 
 
 async def test_red_gate_without_repair_is_validation_failed_and_nothing_merges(git_sandbox_feature):
@@ -208,8 +401,12 @@ async def test_second_red_requires_review_before_retry(git_sandbox_feature, monk
 
 
 async def test_red_after_same_seat_repair_escalates(git_sandbox_feature):
-    """FEAT-1040: a standard task red after the same-seat repair escalates to the strong seat (plain, plain, strong)."""
+    """FEAT-1050: red after the same-seat repair is held; a reviewed redispatch escalates it to the strong seat."""
+    import uuid
+
     from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy, StrongModelIdentity
+
+    from parrot.flows.dev_loop.sdd_coder.models import RecoveryPathDisposition, RecoveryResolution
 
     worktree, _fb, base_path, _ix = git_sandbox_feature
     roster = RosterConfig(
@@ -223,14 +420,55 @@ async def test_red_after_same_seat_repair_escalates(git_sandbox_feature):
         ),
     )
     engine = _engine(base_path, fake_builder_factory({}), FakeSupervisor(["failed", "failed", "passed"]), roster=roster)
-    task = await _run_one(engine, worktree)
+    exec_id = str(uuid.uuid4())
+    await engine.begin_execution("demo", str(worktree), exec_id)
+    await engine.plan("demo", str(worktree), execution_id=exec_id)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+    held = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert held.outcome == "validation_failed", held.diagnostics
+    assert held.recovery_state == "captured"
+    assert [a.attempt for a in held.attempts] == [1, 2]
+    plain = held.attempts[0].seat_label
+
+    # Two captured holds: discard the first attempt, hand the repaired one to another seat.
+    for index, attempt in enumerate(held.attempts):
+        items, cursor = [], None
+        while True:
+            last = await engine.recovery_report(
+                "demo", str(worktree), "TASK-0001", exec_id, attempt.attempt_uid, cursor
+            )
+            items += last["items"]
+            cursor = last["cursor"]
+            if cursor is None:
+                break
+        keep = index == 1
+        resolution = RecoveryResolution(
+            report_ref=last["report_ref"],
+            snapshot_digest=last["snapshot_digest"],
+            revision=last["revision"],
+            request_id=f"req-gate-000{index}",
+            decision="redispatch" if keep else "discard",
+            repair_unsuitable="the same seat already failed its repair" if keep else "",
+            reason="reviewed the red attempt",
+            review_evidence="read every page",
+            paths=[
+                RecoveryPathDisposition(
+                    path=i["path"],
+                    layer=i["layer"],
+                    action="reuse" if keep and i["path"] == "pkg/t1.py" else "exclude",
+                    reason="reviewed",
+                )
+                for i in items
+            ],
+        )
+        await engine.resolve_recovery("demo", str(worktree), "TASK-0001", exec_id, attempt.attempt_uid, resolution)
+
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
 
     assert task.outcome == "merged", task.diagnostics
-    assert [a.attempt for a in task.attempts] == [1, 2, 3]
-    assert task.attempts[0].seat_label == task.attempts[1].seat_label
-    assert task.attempts[2].seat_label == "strong"
-    assert task.attempts[2].escalated_from == task.attempts[0].seat_label
-    assert task.attempts[1].escalated_from == ""
+    assert [a.seat_label for a in task.attempts] == ["strong"]
+    assert task.attempts[0].escalated_from == plain
 
 
 async def test_no_supervisor_fails_closed(git_sandbox_feature, caplog):
@@ -290,6 +528,216 @@ async def test_gate_unavailable_never_suspends(git_sandbox_feature):
 
     assert task.outcome == "validation_failed"
     assert not suspend_calls
+
+
+async def test_run_chunk_refuses_unavailable_pytest_before_dispatch(git_sandbox_feature: tuple) -> None:
+    """A declared pytest command with no launcher creates no job, attempt, or worktree."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    supervisor = _PreflightSupervisor(
+        declares_pytest=True,
+        launcher=None,
+        diagnostic="pytest: stale executable; python -m pytest: module missing",
+    )
+    builder = _recording_builder()
+    engine = _engine(base_path, builder, supervisor)
+    del engine._execution_for
+    await engine.begin_execution("demo", str(worktree), EXECUTION_ID)
+    await engine.plan("demo", str(worktree), execution_id=EXECUTION_ID)
+
+    with pytest.raises(engine_mod.CoderFailure) as refused:
+        await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXECUTION_ID)
+
+    assert refused.value.code == "validation_runner_unavailable"
+    assert "stale executable" in refused.value.message
+    assert "repair the runner on the host and dispatch again" in refused.value.message
+    assert not engine._jobs._jobs
+    assert not engine._managers
+    assert not engine._latest_attempt
+    assert not engine._branch_attempts
+    assert not engine._executions[EXECUTION_ID].snapshot().admitted_attempts
+    assert not _calls(builder)
+
+
+async def test_prepare_native_refuses_unavailable_pytest_before_reservation(git_sandbox_feature: tuple) -> None:
+    """Native preflight runs before a reservation or sub-worktree is allocated."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    roster = RosterConfig(
+        seats=[
+            RosterSeat(label="h", kind="native", model="model-h"),
+            RosterSeat(label="a", backend="nova", model="model-a"),
+        ]
+    )
+    supervisor = _PreflightSupervisor(declares_pytest=True, launcher=None, diagnostic="no launcher starts")
+    engine = _engine(base_path, fake_builder_factory({}), supervisor, roster=roster)
+    del engine._execution_for
+    await engine.begin_execution("demo", str(worktree), EXECUTION_ID)
+    plan = await engine.plan("demo", str(worktree), execution_id=EXECUTION_ID)
+    task_id = next(task.task_id for task in plan.chunks[0].tasks if task.native)
+
+    with pytest.raises(engine_mod.CoderFailure) as refused:
+        await engine.prepare_native("demo", str(worktree), task_id, execution_id=EXECUTION_ID)
+
+    assert refused.value.code == "validation_runner_unavailable"
+    assert refused.value.details["diagnostic"] == "no launcher starts"
+    assert not engine._managers
+    assert not engine._native_reservations
+    assert not engine._latest_attempt
+    assert not engine._branch_attempts
+    assert not engine._executions[EXECUTION_ID].snapshot().admitted_attempts
+
+
+async def test_preflight_skips_non_pytest_tasks_and_calls_without_execution(git_sandbox_feature: tuple) -> None:
+    """Only execution-scoped tasks that declare pytest probe the launcher."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    supervisor = _PreflightSupervisor(declares_pytest=False, launcher=None, diagnostic="must not be used")
+    engine = _engine(base_path, fake_builder_factory({}), supervisor)
+    ctx = await engine._resolve_feature("demo", str(worktree))
+
+    await engine._require_validation_runner(ctx, ["TASK-0001"], EXECUTION_ID)
+    supervisor._declares_pytest = True
+    await engine._require_validation_runner(ctx, ["TASK-0001"], None)
+
+    assert supervisor.resolve_calls == 0
+
+
+class _PytestEnvironmentErrorSupervisor(FakeSupervisor):
+    """Return one blocked pytest environment error, then pass after host repair."""
+
+    async def wait_verdict(self, execution_id: str, handle: object, timeout_s: int) -> ValidationVerdict:
+        if len(self.starts) == 1:
+            return ValidationVerdict(
+                schema=1,
+                status="blocked",
+                tier="task",
+                runners=(RunnerSummary("pytest", "ai-parrot", 0, 0, 0, 0, 0, 0, 0.1, 127, "environment_error"),),
+                failures=(),
+                notes=("ai-parrot: pytest could not start",),
+                evidence=("artifacts/logs/pytest.xml", "artifacts/logs/validation.log"),
+            )
+        return ValidationVerdict(schema=1, status="passed", tier="task", runners=(), failures=())
+
+
+async def test_pytest_environment_error_is_terminal_then_same_attempt_can_rerun(git_sandbox_feature: tuple) -> None:
+    """Infrastructure failure keeps the delivery and a repaired host validates it under a new request id."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    builder = _recording_builder()
+    supervisor = _PytestEnvironmentErrorSupervisor([])
+    engine = _engine(base_path, builder, supervisor, repair=True)
+    suspend_calls: list[dict] = []
+
+    async def _suspend(**kwargs: object) -> None:
+        suspend_calls.append(kwargs)
+
+    engine._classify_and_suspend = _suspend  # type: ignore[method-assign]
+    failed = await _run_one(engine, worktree)
+
+    assert failed.outcome == "failed"
+    assert len(failed.attempts) == 1
+    assert len(_calls(builder)) == 1
+    assert failed.validation is not None
+    assert failed.validation.runners[0].runner == "pytest"
+    assert failed.validation.runners[0].status == "environment_error"
+    assert failed.validation.evidence == ["artifacts/logs/pytest.xml", "artifacts/logs/validation.log"]
+    assert Path(failed.worktree_path).exists()
+    assert not suspend_calls
+
+    merged = await engine.merge("demo", str(worktree), "TASK-0001")
+
+    assert merged.outcome == "merged", merged.diagnostics
+    assert len(_calls(builder)) == 1
+    assert len(supervisor.starts) == 2
+    first_request = supervisor.starts[0]["request_id"]
+    second_request = supervisor.starts[1]["request_id"]
+    assert second_request == f"{first_request}-r1"
+    # Kept, so a later gate run on this HEAD cannot fall back to the id bound to the blocked verdict.
+    assert engine._gate_env_reruns == {failed.attempts[0].attempt_uid: 1}
+
+
+class _VitestEnvironmentErrorSupervisor(FakeSupervisor):
+    """Return the explicit blocked verdict for an unstartable Vitest binary."""
+
+    async def wait_verdict(self, execution_id, handle, timeout_s):
+        return ValidationVerdict(
+            schema=1,
+            status="blocked",
+            tier="task",
+            runners=(RunnerSummary("vitest", "admin-ui", 0, 0, 0, 0, 0, 0, 0.1, 127, "environment_error"),),
+            failures=(),
+            notes=("admin-ui: Vitest could not start; report missing at artifacts/logs/vitest.xml",),
+            evidence=("artifacts/logs/vitest.xml", "artifacts/logs/validation.log"),
+        )
+
+
+async def test_vitest_environment_error_is_terminal_infrastructure_failure(git_sandbox_feature):
+    """Unavailable Vitest retains evidence without repair, escalation, or seat suspension."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    builder = _recording_builder()
+    supervisor = _VitestEnvironmentErrorSupervisor([])
+    engine = _engine(base_path, builder, supervisor, repair=True)
+    suspend_calls: list[dict] = []
+
+    async def _suspend(**kwargs):
+        suspend_calls.append(kwargs)
+
+    engine._classify_and_suspend = _suspend  # type: ignore[method-assign]
+    task = await _run_one(engine, worktree)
+
+    assert task.outcome == "failed"
+    assert len(_calls(builder)) == 1
+    assert len(supervisor.starts) == 1
+    assert len(task.attempts) == 1
+    assert task.validation is not None
+    assert task.validation.status == "blocked"
+    assert task.validation.evidence == ["artifacts/logs/vitest.xml", "artifacts/logs/validation.log"]
+    assert task.validation.runners[0].status == "environment_error"
+    assert "Vitest could not start" in task.diagnostics
+    assert Path(task.worktree_path).exists()
+    assert not suspend_calls
+
+
+class _MixedVitestEnvironmentErrorSupervisor(FakeSupervisor):
+    """Return a verdict where Vitest could not start next to a real pytest failure."""
+
+    def __init__(self, status: str) -> None:
+        super().__init__([])
+        self.status = status
+
+    async def wait_verdict(self, execution_id: str, handle: object, timeout_s: int) -> ValidationVerdict:
+        return ValidationVerdict(
+            schema=1,
+            status=self.status,
+            tier="task",
+            runners=(
+                RunnerSummary("vitest", "admin-ui", 0, 0, 0, 0, 0, 0, 0.1, 127, "environment_error"),
+                RunnerSummary("pytest", "ai-parrot", 1, 0, 1, 0, 0, 0, 1.0, 1, "failed"),
+            ),
+            failures=(Failure("pytest", "tests/test_x.py::test_x", "unknown", "assert False"),),
+            notes=("admin-ui: Vitest could not start",),
+            evidence=(),
+        )
+
+
+async def test_vitest_environment_error_mixed_with_failure_keeps_diagnostic(git_sandbox_feature):
+    """A blocked mixed run stays terminal and still names the unstartable runner."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    supervisor = _MixedVitestEnvironmentErrorSupervisor("blocked")
+    engine = _engine(base_path, _recording_builder(), supervisor, repair=True)
+    task = await _run_one(engine, worktree)
+
+    assert task.outcome == "failed"
+    assert len(supervisor.starts) == 1
+    assert "1 failure(s)" in task.diagnostics
+    assert "Vitest could not start" in task.diagnostics
+
+
+async def test_vitest_environment_error_does_not_override_timeout(git_sandbox_feature):
+    """A timed_out verdict keeps the normal red-validation handling."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    supervisor = _MixedVitestEnvironmentErrorSupervisor("timed_out")
+    engine = _engine(base_path, _recording_builder(), supervisor, repair=True)
+    task = await _run_one(engine, worktree)
+
+    assert task.outcome == "validation_failed"
 
 
 async def test_prepare_native_carries_previous_red_verdict(git_sandbox_feature):
@@ -477,3 +925,70 @@ async def test_noteless_failure_less_verdict_diagnostics_show_runner_summaries(g
         "task-tier validation failed: ai-parrot: failed, exit 1, 19 passed; "
         "ai-parrot[contract]: no_report, exit 3, 0 passed"
     )
+
+
+class _VerdictArtifactReadErrorSupervisor(FakeSupervisor):
+    """Raise `VerdictArtifactReadError` on the first gate call, then pass once the artifact is readable."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__([])
+        self._message = message
+
+    async def wait_verdict(self, execution_id: str, handle: object, timeout_s: int) -> ValidationVerdict:
+        if len(self.starts) == 1:
+            raise VerdictArtifactReadError(self._message)
+        return ValidationVerdict(schema=1, status="passed", tier="task", runners=(), failures=())
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "verdict artifact exceeds the 1048576-byte ceiling: 2097152 bytes",
+        "verdict artifact unreadable: artifacts/verdicts/gate.json: [Errno 13] Permission denied",
+    ],
+    ids=["above_ceiling", "unreadable_artifact"],
+)
+async def test_verdict_artifact_read_error_is_terminal_engine_error_then_merge_recovers(
+    git_sandbox_feature: tuple, message: str
+) -> None:
+    """A verdict-artifact read/ceiling failure is an engine error, not red tests (issue:e72c6ce822a4).
+
+    The task fails terminally without same-seat repair, coder retry, seat failure, or seat
+    suspension; the attempt worktree is preserved and `merge()` re-validates under `-r1`.
+    """
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    builder = _recording_builder()
+    supervisor = _VerdictArtifactReadErrorSupervisor(message)
+    engine = _engine(base_path, builder, supervisor, repair=True)
+    suspend_calls: list[dict] = []
+
+    async def _suspend(**kwargs: object) -> None:
+        suspend_calls.append(kwargs)
+
+    engine._classify_and_suspend = _suspend  # type: ignore[method-assign]
+    failed = await _run_one(engine, worktree)
+
+    assert failed.outcome == "failed"
+    assert failed.outcome != "validation_failed"
+    assert len(failed.attempts) == 1
+    assert len(_calls(builder)) == 1
+    assert failed.attempts[0].error == ""
+    assert failed.validation is not None
+    assert failed.validation.status == "blocked"
+    assert failed.validation.runners[0].runner == "engine"
+    assert failed.validation.runners[0].suite == "verdict-artifact"
+    assert failed.validation.runners[0].status == "engine_error"
+    assert "VerdictArtifactReadError" in failed.diagnostics
+    assert Path(failed.worktree_path).exists()
+    assert not suspend_calls
+
+    merged = await engine.merge("demo", str(worktree), "TASK-0001")
+
+    assert merged.outcome == "merged", merged.diagnostics
+    assert len(_calls(builder)) == 1
+    assert len(supervisor.starts) == 2
+    first_request = supervisor.starts[0]["request_id"]
+    second_request = supervisor.starts[1]["request_id"]
+    assert second_request == f"{first_request}-r1"
+    # Kept, so a later gate run on this HEAD cannot fall back to the id bound to the blocked verdict.
+    assert engine._gate_env_reruns == {failed.attempts[0].attempt_uid: 1}

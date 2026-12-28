@@ -34,6 +34,8 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -42,12 +44,13 @@ from typing import TYPE_CHECKING, Dict, Literal, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
-from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore
+from parrot.flows.dev_loop.sdd_coder.evidence import MAX_READ_LIMIT, ExecutionEvidenceStore
 from parrot.flows.dev_loop.sdd_coder.optimization_models import BackgroundRegistration, BackgroundStatus, EvidenceRef
 from parrot.flows.dev_loop.test_scope import baseline, green_cache
 from parrot.flows.dev_loop.test_scope import report as test_report
 from parrot.flows.dev_loop.test_scope.contract import (
     contract_from_index_header,
+    is_pytest_invocation,
     load_index_header,
     parse_validation_commands,
 )
@@ -93,10 +96,49 @@ _DEFAULT_BASE_REF = "origin/dev"
 #: registered log file unboundedly, but draining the pipe itself must never
 #: stall waiting on the caller (spec R8: acotar log en disco).
 _MAX_SUPERVISED_LOG_BYTES = 1_048_576
+#: Documented total ceiling for internal multi-page reads of a persisted validation
+#: verdict artifact (1 MiB = 64 pages of `MAX_READ_LIMIT`); agent-facing
+#: `coder_read_artifact` keeps its single-page `MAX_READ_LIMIT` (16 KiB) bound.
+MAX_VERDICT_ARTIFACT_BYTES: int = 1_048_576
 _DRAIN_CHUNK_BYTES = 65536
 #: Grace window between an owned tree's SIGTERM and an escalation to SIGKILL
 #: once a deadline is imposed (spec R8: "terminar árbol propio, esperar reap").
 _TERMINATE_GRACE_SECONDS = 5.0
+#: Bound on one `pytest --version` launcher probe.
+_PYTEST_PROBE_TIMEOUT_S = 20
+
+
+def _probe_pytest_launchers() -> Tuple[Optional[Tuple[str, ...]], str]:
+    """Return the first pytest launcher that starts, or ``None`` plus why each one failed.
+
+    The ``PATH`` pytest comes first (a foreign repository's own venv), then the engine's interpreter, which
+    ``baseline.classify_failures`` already uses. Probed in a fresh private directory: outside the worktree, so that
+    a delivered ``conftest.py`` can never look like a broken runner, and never a shared temp directory, because the
+    probe runs unsandboxed and ``-m`` imports from its working directory.
+    """
+    problems: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="pytest-probe-") as probe_dir:
+        for launcher in (("pytest",), (sys.executable, "-m", "pytest")):
+            try:
+                done = subprocess.run(
+                    [*launcher, "--version"],
+                    cwd=probe_dir,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=_PYTEST_PROBE_TIMEOUT_S,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                problems.append(f"{shlex.join(launcher)}: {exc}")
+                continue
+            if done.returncode == 0:
+                return launcher, ""
+            output = (*done.stderr.splitlines(), *done.stdout.splitlines())
+            output_lines = [line.strip() for line in output if line.strip()]
+            last_line = output_lines[-1] if output_lines else "no output"
+            problems.append(f"{shlex.join(launcher)}: exit {done.returncode}: {last_line}")
+    return None, "; ".join(problems)
 
 
 def _utcnow() -> datetime:
@@ -135,6 +177,14 @@ class BackgroundBudgetExceededError(TimeoutError):
 
     A timeout here is an explicit error, never a terminal state: the caller
     must not interpret it as `finished` or `unknown`.
+    """
+
+class VerdictArtifactReadError(RuntimeError):
+    """Raised when a persisted validation verdict artifact cannot be read or exceeds the ceiling.
+
+    Distinct from red tests: the engine wrote the artifact itself after the validation run
+    settled, so a read, snapshot, decoding, or ceiling failure is an internal engine error
+    rather than a coder failure.
     """
 
 
@@ -254,6 +304,19 @@ class BackgroundRegistry:
             record = _BackgroundRecord(registration=registration, revision_changed_at=_utcnow())
             await asyncio.to_thread(self._write_record, path, record)
             return registration.handle
+
+    async def discard_unspawned(self, execution_id: str, handle: str) -> None:
+        """Forget a still-pending registration of this instance whose selection was rejected."""
+        lock = await self._lock_for(execution_id, handle)
+        async with lock:
+            path = self._record_path(execution_id, handle)
+            record = await asyncio.to_thread(self._read_record, path)
+            if (
+                record is not None
+                and record.state == "pending"
+                and record.registration.owner_instance_id == self.owner_instance_id
+            ):
+                await asyncio.to_thread(path.unlink, True)
 
     async def status(
         self,
@@ -501,6 +564,15 @@ class ValidationSupervisor:
         self._background_tasks: Dict[Tuple[str, str], "asyncio.Task[None]"] = {}
         self._verdict_refs: Dict[Tuple[str, str], EvidenceRef] = {}
 
+    async def resolve_pytest_launcher(self) -> Tuple[Optional[Tuple[str, ...]], str]:
+        """Probe the pytest launchers; the healthy one, or ``None`` plus a diagnostic when none starts."""
+        return await asyncio.to_thread(_probe_pytest_launchers)
+
+    def declares_pytest(self, index_path: Path, worktree: Path, task_ids: Sequence[str]) -> bool:
+        """Return whether any of the tasks' declared validation commands is a pytest command."""
+        commands = self._load_declared_commands(index_path, worktree, task_ids)
+        return any(is_pytest_invocation(command) for command in commands)
+
     async def start(
         self,
         *,
@@ -606,6 +678,8 @@ class ValidationSupervisor:
             # request in this process -- idempotent no-op, never a second spawn.
             return registration
 
+        plan = None
+        launcher: Tuple[str, ...] = ("pytest",)
         try:
             feature_id = await asyncio.to_thread(self._resolve_feature_id, worktree, feature)
             # Task tier runs in a seat-writable attempt worktree: read the runner TOML from the
@@ -660,10 +734,56 @@ class ValidationSupervisor:
                 )
                 return registration
 
+            pytest_invocations = [item for item in plan.invocations if item.argv[:1] == ("pytest",)]
+            if pytest_invocations:
+                resolved, diagnostic = await self.resolve_pytest_launcher()
+                if resolved is None:
+                    await asyncio.to_thread(
+                        self._append_log,
+                        log_path,
+                        self._selection_header(plan) + f"# pytest launcher unavailable: {diagnostic}\n",
+                    )
+                    reports = tuple(
+                        RunReport(
+                            runner="pytest",
+                            suite=test_report.suite_name(invocation),
+                            tests=0,
+                            passed=0,
+                            failed=0,
+                            errors=0,
+                            skipped=0,
+                            duration_s=0.0,
+                            exit_code=127,
+                            status="environment_error",
+                            diagnostic=diagnostic,
+                        )
+                        for invocation in pytest_invocations
+                    )
+                    await self._persist_verdict_and_settle(
+                        execution_id=execution_id,
+                        handle=handle,
+                        log_path=log_path,
+                        verdict=build_verdict(
+                            tier=tier,
+                            reports=reports,
+                            cached=plan.cached,
+                            notes=plan.notes,
+                        ),
+                        outcome="failed",
+                        exit_code=127,
+                    )
+                    return registration
+                launcher = resolved
+                if launcher != ("pytest",):
+                    self.logger.warning("PATH pytest does not start; validating with %s", shlex.join(launcher))
+
+            launched_keys = await asyncio.to_thread(green_cache.target_keys, worktree, plan)
             first, *rest = plan.invocations
             await asyncio.to_thread(self._append_log, log_path, self._selection_header(plan))
-            first, first_argv, first_report = self._prepare_invocation(feature_id, task_ids[0], first, 0)
-            sandboxed_argv = protected_argv(worktree, first_argv)
+            first, first_argv, first_report = self._prepare_invocation(feature_id, task_ids[0], first, 0, launcher)
+            # bwrap's --chdir comes from this path and overrides the subprocess cwd below, so it must be
+            # the invocation's own cwd (a vitest invocation runs from its UI package, not the worktree root).
+            sandboxed_argv = protected_argv(worktree / first.cwd, first_argv)
             await asyncio.to_thread(
                 self._append_log, log_path, f"# $ {shlex.join(first.argv)} (distribution={first.distribution})\n"
             )
@@ -677,10 +797,12 @@ class ValidationSupervisor:
             )
             await self.registry._record_transition(execution_id, handle, state="running", log_path=log_path)
         except Exception:
-            # A spawn/admission failure must never look like a settled
-            # validation: the registry's own record stays `pending` (still
-            # blocking checkpoint/cleanup), and the claim is released so a
-            # later retry under the SAME request_id is not locked out forever.
+            # A request the selection itself rejected can never run: forget it, or
+            # it stays `pending` forever and blocks every checkpoint and cleanup.
+            # A failure past that point (spawn, sandbox) stays registered. The claim
+            # is released either way so the SAME request_id can be retried.
+            if plan is None:
+                await self.registry.discard_unspawned(execution_id, handle)
             await self._release_claim(execution_id, handle)
             self.logger.exception(
                 "validation supervisor failed to admit handle=%s execution_id=%s", handle, execution_id
@@ -698,7 +820,9 @@ class ValidationSupervisor:
                 deadline=deadline,
                 invocation_deadline=first_deadline,
                 remaining_invocations=list(rest),
+                launched_keys=launched_keys,
                 first_invocation=first,
+                launcher=launcher,
                 plan=plan,
                 worktree=worktree,
                 feature_id=feature_id,
@@ -712,6 +836,116 @@ class ValidationSupervisor:
         )
         self._background_tasks[(execution_id, handle)] = task
         return registration
+
+    async def _read_verdict_artifact(self, execution_id: str, artifact_id: str) -> str:
+        """Read all pages of one verdict artifact up to ``MAX_VERDICT_ARTIFACT_BYTES``."""
+        chunks: list[str] = []
+        offset = 0
+        cumulative_bytes = 0
+        first_page_size_bytes: int | None = None
+
+        while True:
+            try:
+                page = await self.store.read_artifact(
+                    execution_id, artifact_id, offset=offset, limit=MAX_READ_LIMIT
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise VerdictArtifactReadError(
+                    f"Failed to read verdict artifact {artifact_id!r} at offset {offset}"
+                ) from exc
+
+            # Validate page structure
+            if not isinstance(page, dict):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} returned non-dict page at offset {offset}"
+                )
+            if "content" not in page or not isinstance(page["content"], str):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} missing or invalid 'content' at offset {offset}"
+                )
+            if "sha256" not in page or not isinstance(page["sha256"], str):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} missing or invalid 'sha256' at offset {offset}"
+                )
+            if "size_bytes" not in page or not isinstance(page["size_bytes"], int) or isinstance(
+                page["size_bytes"], bool
+            ):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} missing or invalid 'size_bytes' at offset {offset}"
+                )
+            if "eof" not in page or not isinstance(page["eof"], bool):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} missing or invalid 'eof' at offset {offset}"
+                )
+
+            page_content = page["content"]
+            page_sha256 = page["sha256"]
+            page_size_bytes = page["size_bytes"]
+            page_eof = page["eof"]
+            next_offset = page.get("next_offset")
+
+            if not page_eof:
+                if (
+                    "next_offset" not in page
+                    or not isinstance(next_offset, int)
+                    or isinstance(next_offset, bool)
+                ):
+                    raise VerdictArtifactReadError(
+                        f"Artifact {artifact_id!r} missing or invalid 'next_offset' at offset {offset}"
+                    )
+
+            # Validate sha256 matches artifact_id on every page
+            if page_sha256 != artifact_id:
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} page sha256 mismatch at offset {offset}: "
+                    f"expected={artifact_id!r}, got={page_sha256!r}"
+                )
+
+            # Validate size_bytes is consistent across pages
+            if first_page_size_bytes is None:
+                first_page_size_bytes = page_size_bytes
+            elif page_size_bytes != first_page_size_bytes:
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} snapshot size changed: first={first_page_size_bytes}, "
+                    f"current={page_size_bytes}"
+                )
+
+            # Validate total size does not exceed ceiling
+            if page_size_bytes > MAX_VERDICT_ARTIFACT_BYTES:
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} size {page_size_bytes} exceeds "
+                    f"MAX_VERDICT_ARTIFACT_BYTES {MAX_VERDICT_ARTIFACT_BYTES}"
+                )
+
+            # Track cumulative UTF-8 bytes
+            content_bytes = page_content.encode("utf-8")
+            cumulative_bytes += len(content_bytes)
+            if cumulative_bytes > MAX_VERDICT_ARTIFACT_BYTES:
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} cumulative UTF-8 bytes {cumulative_bytes} exceeds "
+                    f"MAX_VERDICT_ARTIFACT_BYTES {MAX_VERDICT_ARTIFACT_BYTES}"
+                )
+
+            # Validate cursor monotonicity when not at eof
+            if not page_eof:
+                if not (
+                    isinstance(next_offset, int)
+                    and not isinstance(next_offset, bool)
+                    and offset < next_offset <= page_size_bytes
+                ):
+                    raise VerdictArtifactReadError(
+                        f"Artifact {artifact_id!r} invalid cursor at offset {offset}: "
+                        f"next_offset={next_offset!r}, size_bytes={page_size_bytes}"
+                    )
+
+            chunks.append(page_content)
+
+            if page_eof:
+                break
+
+            offset = next_offset  # type: ignore[assignment]
+
+        return "".join(chunks)
 
     async def wait_verdict(self, execution_id: str, handle: str, timeout_s: float) -> "ValidationVerdict":
         """Block until ``handle`` settles, then return its persisted validation verdict."""
@@ -727,20 +961,38 @@ class ValidationSupervisor:
                 ref_payload = await asyncio.to_thread(json.loads, ref_path.read_text(encoding="utf-8"))
                 artifact_id = str(ref_payload["artifact_id"])
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise RuntimeError(f"validation handle {handle!r} settled without a verdict artifact") from exc
+                raise VerdictArtifactReadError(
+                    f"validation handle {handle!r} settled without a verdict artifact"
+                ) from exc
             if not re.fullmatch(r"[0-9a-f]{64}", artifact_id):
-                raise RuntimeError(f"validation handle {handle!r} has an invalid verdict artifact id")
+                raise VerdictArtifactReadError(
+                    f"validation handle {handle!r} has an invalid verdict artifact id"
+                )
         else:
             artifact_id = evidence_ref.artifact_id
 
-        page = await self.store.read_artifact(execution_id, artifact_id, limit=16384)
-        if not page["eof"]:
-            raise RuntimeError(f"validation verdict artifact {artifact_id!r} exceeds the bounded read budget")
-        envelope = json.loads(str(page["content"]))
+        artifact_content = await self._read_verdict_artifact(execution_id, artifact_id)
+
+        try:
+            envelope = json.loads(artifact_content)
+        except json.JSONDecodeError as exc:
+            raise VerdictArtifactReadError(
+                f"validation verdict artifact {artifact_id!r} is not valid JSON"
+            ) from exc
+
         payload = envelope.get("payload") if isinstance(envelope, dict) else None
         if not isinstance(payload, dict):
-            raise RuntimeError(f"validation verdict artifact {artifact_id!r} has an invalid envelope")
-        verdict = verdict_from_json(payload)
+            raise VerdictArtifactReadError(
+                f"validation verdict artifact {artifact_id!r} has an invalid envelope"
+            )
+
+        try:
+            verdict = verdict_from_json(payload)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise VerdictArtifactReadError(
+                f"validation verdict artifact {artifact_id!r} has invalid payload"
+            ) from exc
+
         return replace(verdict, evidence=(*verdict.evidence, artifact_id))
 
     async def wait(self, execution_id: str, handle: str, timeout_seconds: float) -> bool:
@@ -971,7 +1223,9 @@ class ValidationSupervisor:
         base_ref: str = _DEFAULT_BASE_REF,
         cache_namespace: str = "",
         first_report_path: Optional[Path] = None,
+        launched_keys: Optional[dict[str, str]] = None,
         runner_registry: RunnerRegistry,
+        launcher: Tuple[str, ...] = ("pytest",),
     ) -> None:
         """Run every invocation with its own deadline under the overall cap, then settle."""
         reports: list[RunReport] = []
@@ -988,7 +1242,7 @@ class ValidationSupervisor:
             log_offset = await asyncio.to_thread(lambda: log_path.stat().st_size if log_path.exists() else 0)
             if owned_process is None:
                 invocation, argv, report_path = self._prepare_invocation(
-                    feature_id, (task_ids or ["TASK-0"])[0], invocation, ordinal
+                    feature_id, (task_ids or ["TASK-0"])[0], invocation, ordinal, launcher
                 )
                 if time.monotonic() >= deadline:
                     report = await self._parse_invocation_report(
@@ -1004,12 +1258,14 @@ class ValidationSupervisor:
                     last_exit_code = 124
                     continue
                 try:
-                    sandboxed_argv = protected_argv(worktree, argv)
+                    sandboxed_argv = protected_argv(worktree / invocation.cwd, argv)
                     await asyncio.to_thread(
                         self._append_log,
                         log_path,
                         f"# $ {shlex.join(invocation.argv)} (distribution={invocation.distribution})\n",
                     )
+                    # The header is ours: the adapter must only see what the runner printed.
+                    log_offset = await asyncio.to_thread(lambda: log_path.stat().st_size)
                     owned_process = await asyncio.create_subprocess_exec(
                         *sandboxed_argv,
                         cwd=worktree / invocation.cwd,
@@ -1081,6 +1337,7 @@ class ValidationSupervisor:
                         plan=plan,
                         invocation=invocation,
                         result=result,
+                        launched_keys=launched_keys,
                     )
 
         outcome: Literal["completed", "failed", "timed_out"]
@@ -1102,7 +1359,12 @@ class ValidationSupervisor:
         )
 
     def _prepare_invocation(
-        self, feature_id: str, task_id: str, invocation: "Invocation", ordinal: int
+        self,
+        feature_id: str,
+        task_id: str,
+        invocation: "Invocation",
+        ordinal: int,
+        launcher: Tuple[str, ...] = ("pytest",),
     ) -> tuple["Invocation", list[str], Optional[Path]]:
         """Attach a fresh adapter report path and return the executable argv."""
         report_path: Optional[Path] = None
@@ -1133,6 +1395,8 @@ class ValidationSupervisor:
                 f"--outputFile={report_path}" if argument.startswith("--outputFile=") else argument for argument in argv
             ]
             prepared = replace(prepared, argv=tuple(argv))
+        if argv[:1] == ["pytest"]:
+            argv = [*launcher, *argv[1:]]
         return prepared, argv, report_path
 
     @staticmethod
@@ -1390,6 +1654,7 @@ class ValidationSupervisor:
         plan: "ScopePlan",
         invocation: "Invocation",
         result: Optional[test_report.SuiteResult],
+        launched_keys: Optional[dict[str, str]] = None,
     ) -> None:
         """Record one invocation's node evidence without letting cache I/O affect the gate."""
         if result is None:
@@ -1404,6 +1669,7 @@ class ValidationSupervisor:
             nodes=result.nodes,
             unmapped=result.unmapped,
             baseline_reds=baseline_reds,
+            launched=launched_keys,
         )
 
     @staticmethod
