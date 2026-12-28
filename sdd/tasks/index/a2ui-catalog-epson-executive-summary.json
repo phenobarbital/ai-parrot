@@ -84,7 +84,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -94,9 +94,10 @@
       "parallel": true,
       "assigned_to": null,
       "started_at": "2026-12-28T19:32:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6852-chart-guide-prose.md",
-      "parallelism_notes": "documents targetField/categoryHeader/targetStrip from TASK-6850 and iconMap/totalTile from TASK-6851"
+      "completed_at": "2026-12-28T19:36:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6852-chart-guide-prose.md",
+      "parallelism_notes": "documents targetField/categoryHeader/targetStrip from TASK-6850 and iconMap/totalTile from TASK-6851",
+      "verification": "verified"
     },
     {
       "id": "TASK-6853",
