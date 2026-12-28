@@ -544,13 +544,29 @@ def _check_category_tiles(comp: dict[str, Any], findings: list[_Finding]) -> Non
         return
     default_icon = comp.get("defaultIcon")
     if "defaultIcon" in present and not (isinstance(default_icon, str) and _ICON_NAME_RE.match(default_icon)):
-        _drop_nested(comp, comp, "defaultIcon", INVALID_PROP_VALUE, "defaultIcon must be '<prefix>:<name>'", "defaultIcon", findings)
+        _drop_nested(
+            comp,
+            comp,
+            "defaultIcon",
+            INVALID_PROP_VALUE,
+            "defaultIcon must be '<prefix>:<name>'",
+            "defaultIcon",
+            findings,
+        )
     icon_map = comp.get("iconMap")
     if "iconMap" in present:
         valid = isinstance(icon_map, dict) and len(icon_map) <= 64
         valid = valid and all(isinstance(v, str) and _ICON_NAME_RE.match(v) for v in icon_map.values())
         if not valid:
-            _drop_nested(comp, comp, "iconMap", INVALID_PROP_VALUE, "iconMap must hold at most 64 '<prefix>:<name>' icons", "iconMap", findings)
+            _drop_nested(
+                comp,
+                comp,
+                "iconMap",
+                INVALID_PROP_VALUE,
+                "iconMap must hold at most 64 '<prefix>:<name>' icons",
+                "iconMap",
+                findings,
+            )
 
 
 def _in(value: Any, names: set[str]) -> bool:

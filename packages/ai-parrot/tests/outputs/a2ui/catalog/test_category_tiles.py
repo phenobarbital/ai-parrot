@@ -62,7 +62,13 @@ def test_open_gate_offers_tiles(gate_open):
 
 def test_model_accepts_tiles_with_aliases():
     cfg = StructuredChartConfig.model_validate(
-        {**BASE, "variant": "tiles", "iconMap": {"A": "lucide:briefcase"}, "defaultIcon": "lucide:box", "totalTile": "All"}
+        {
+            **BASE,
+            "variant": "tiles",
+            "iconMap": {"A": "lucide:briefcase"},
+            "defaultIcon": "lucide:box",
+            "totalTile": "All",
+        }
     )
     assert cfg.icon_map == {"A": "lucide:briefcase"} and cfg.default_icon == "lucide:box" and cfg.total_tile == "All"
     assert StructuredChartConfig.model_validate({**BASE, "totalTile": True}).total_tile is True
