@@ -1508,7 +1508,7 @@ def overlay_chain_issues(components: Sequence[Component]) -> list[dict[str, Any]
         for nxt in subtree_opens(content):
             walk(nxt, [*chain, content])
 
-    for opener, contents in own_opens.items():
+    for _opener, contents in own_opens.items():
         for content in contents:
             if content in by_id:
                 walk(content, [])

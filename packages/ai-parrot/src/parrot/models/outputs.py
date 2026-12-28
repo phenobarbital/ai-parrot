@@ -691,7 +691,7 @@ class StructuredChartConfig(BaseModel):
         if rows is None:
             rows = v.get("values")
         if isinstance(cols, list) and isinstance(rows, list):
-            return [dict(zip(cols, r)) if isinstance(r, (list, tuple)) else r for r in rows]
+            return [dict(zip(cols, r, strict=False)) if isinstance(r, (list, tuple)) else r for r in rows]
         # pandas default 'dict' orientation: {col: {row_idx: value}}
         if v and all(isinstance(col_vals, dict) for col_vals in v.values()):
             indices = list(next(iter(v.values())).keys())
