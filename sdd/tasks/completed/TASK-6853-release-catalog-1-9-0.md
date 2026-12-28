@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1091 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 **Spec**: `sdd/specs/a2ui-catalog-epson-executive-summary.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6850, TASK-6851, TASK-6852
@@ -162,10 +162,31 @@ PARROT_CATALOG_VERSION: Final[str] = "1.9.0"   # verified: base.py:56
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (fallback sequential loop; `parrot-sdd-coder` unreachable at launch)
+**Date**: 2026-12-28
+**Implementation commit**: 263741839d
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Notes**: Also carried out FEAT-985 TASK-6201 (Juan's approval; FEAT-985's index and task files were NOT touched).
+- `_interactions.py`: `ENABLED_FEATURES` gains `map-parity`, `report-parity`, `dashboard-parity`, `thermometer-targets`,
+  `category-tiles`; `base.py` `PARROT_CATALOG_VERSION = "1.9.0"` (origin/dev carries 1.8.0, so 1.9.0 is free).
+- `models/outputs.py`: docstring `Attributes:` for the FEAT-985 fields of `MapLayer`, `StructuredMapConfig`,
+  `StructuredChartConfig` plus the FEAT-1091 chart fields (no colour values). Docstrings first, then ONE export.
+- Export run once with `PYTHONPATH=<worktree>/packages/ai-parrot/src PARROT_PROJECT=<worktree>` and an absolute artifact
+  path; `export --check` exit 0; `scripts/a2ui/check_catalog_version.py --base-commit origin/dev` exit 0
+  ("schema changed, version bumped 1.8.0 -> 1.9.0"); `build_guide()` <= `GUIDE_MAX_CHARS` with every gate open.
+- Tests: closed-path tests kept and pinned to `GATES_1_8_0` (none deleted); "== committed artifact" assertions moved to the
+  all-open state; `test_export_artifact.py` -> `parrot-catalog@1.9.0` + `test_single_release_opens_five_gates`
+  (TASK-6201's three-gate test extended to the two Epson gates). Wiki "closed" -> "open (1.9.0)".
+- Files outside TASK-6853's table, touched because opening the gates turned them red: the TASK-6201 tests
+  (`test_coverage_parity_gate`, `test_dashboard_parity_gate`, `test_narrative_component`), `test_thermometer_targets`,
+  `test_category_tiles`, `test_chart_guide_segments`, `test_interactions` (1.9.0 gate set), the TASK-6201 wiki page.
+- `test_filterbar_gate.py` was NOT unchanged: it was already red at the feature HEAD (the closed `variant` description
+  leaks the 'tiles' sentence — a closed-gate leak from TASK-6851 in the description only) and the new docstrings change
+  the Chart/Map `description`. Declared reviewed migrations (`variant`, top-level `description` for Chart and Map).
 
-**Deviations from spec**: none
+**Host-deferred (sandbox)**: `test_spec_vendored.py::TestSpecDriftAgainstUpstream::test_spec_drift_against_upstream` ::
+command=pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.py :: prerequisite=network to
+raw.githubusercontent.com (blocked by the sandbox allow list). Tests that create git commits in tmp repos need commit
+signing off in the sandbox (`GIT_CONFIG_*` commit.gpgsign=false), which was used; all passed with it.
+
+**Deviations from spec**: see the out-of-table files above.
