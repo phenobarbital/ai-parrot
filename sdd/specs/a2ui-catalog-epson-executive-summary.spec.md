@@ -11,7 +11,7 @@ docs:
 
 # Feature Specification: A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 
-**Feature ID**: FEAT-1044 (label `a2ui-catalog-epson-executive-summary`)
+**Feature ID**: FEAT-1091 (label `a2ui-catalog-epson-executive-summary`)
 **Date**: 2026-12-17
 **Author**: Emmanuel Arroyo (with Claude)
 **Status**: approved (Emmanuel, 2026-12-17)

@@ -1,6 +1,6 @@
-# TASK-6568: Gate thermometer-targets: targetField, categoryHeader, targetStrip
+# TASK-6850: Gate thermometer-targets: targetField, categoryHeader, targetStrip
 
-**Feature**: FEAT-1044 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
+**Feature**: FEAT-1091 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 **Spec**: `sdd/specs/a2ui-catalog-epson-executive-summary.spec.md`
 **Status**: pending
 **Priority**: high
@@ -25,7 +25,7 @@ Spec §2 'Thermometer targets', Module 1, AC1–AC3.
 - Conformance: drop the props (soft finding) when the gate is closed, when `variant != "thermometer"`, and `targetStrip` without `targetField`.
 - `test_thermometer_targets.py`.
 
-**NOT in scope**: tiles (TASK-6569); prose (TASK-6570); opening the gate (TASK-6571).
+**NOT in scope**: tiles (TASK-6851); prose (TASK-6852); opening the gate (TASK-6853).
 
 ---
 
@@ -109,7 +109,7 @@ from parrot.outputs.a2ui.catalog._model import clear_model_cache                
 
 ### Key Constraints
 - Gate mechanics exactly as FEAT-984 (`micro-charts`) and FEAT-985 (`dashboard-parity`).
-- Never edit `spec/parrot_catalog.json` by hand; only `export.py --write` (TASK-6571).
+- Never edit `spec/parrot_catalog.json` by hand; only `export.py --write` (TASK-6853).
 - No colour values in the new props (DECISION-COLORES); icon names only.
 - Run only this task's own test files (no full suite).
 
@@ -136,7 +136,7 @@ from parrot.outputs.a2ui.catalog._model import clear_model_cache                
 ### `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py` (MODIFY)
 ```python
 # AFTER `MICRO_CHART_VARIANTS: Final[tuple[str, ...]] = ("minibars", "dots", "thermometer")` (verified: :88, occurrences: 1)
-#: FEAT-1044: thermometer targets (closed until navigator-svelte FEAT-1136 renders them).
+#: FEAT-1091: thermometer targets (closed until navigator-svelte FEAT-1171 renders them).
 THERMOMETER_TARGETS: Final[str] = "thermometer-targets"
 THERMOMETER_TARGET_PROPS: Final[tuple[str, ...]] = ("targetField", "categoryHeader", "targetStrip")
 # in offered_schema, next to `if component == "Chart" and MICRO_CHARTS not in ENABLED_FEATURES:` (verified: :536)
@@ -148,7 +148,7 @@ THERMOMETER_TARGET_PROPS: Final[tuple[str, ...]] = ("targetField", "categoryHead
 ### `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py` (MODIFY)
 ```python
 def _check_thermometer_targets(comp: dict[str, Any], findings: list[_Finding]) -> None:
-    """FEAT-1044: thermometer-target props only with the gate open, on variant 'thermometer'; targetStrip needs targetField."""
+    """FEAT-1091: thermometer-target props only with the gate open, on variant 'thermometer'; targetStrip needs targetField."""
     # FILL IN: use _drop_nested(...) with INVALID_PROP_VALUE / UNKNOWN_PROP as _check_dashboard_props does — bounded by AC2, AC3
 # FILL IN: call it from _analyze for Chart components on DEFAULT_CATALOG_ID (next to :806-:811)
 ```
@@ -192,7 +192,7 @@ def test_target_strip_needs_target_field(monkeypatch): ...
 3. Verify the Codebase Contract before writing code.
 4. Implement from the blueprint; complete every `FILL IN`; never change a fixed signature or path.
 5. Run the Validation Commands; commit only the listed files.
-6. Close with `parrot sdd task close TASK-6568 a2ui-catalog-epson-executive-summary verified` and fill in the Completion Note.
+6. Close with `parrot sdd task close TASK-6850 a2ui-catalog-epson-executive-summary verified` and fill in the Completion Note.
 
 ---
 

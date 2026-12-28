@@ -1,18 +1,18 @@
-# TASK-6571: Release catalog 1.9.0: open five gates (FEAT-985 TASK-6201 + FEAT-1044) in one export
+# TASK-6853: Release catalog 1.9.0: open five gates (FEAT-985 TASK-6201 + FEAT-1091) in one export
 
-**Feature**: FEAT-1044 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
+**Feature**: FEAT-1091 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 **Spec**: `sdd/specs/a2ui-catalog-epson-executive-summary.spec.md`
 **Status**: pending
 **Priority**: high
 **Estimated effort**: S (< 2h)
-**Depends-on**: TASK-6568, TASK-6569, TASK-6570
+**Depends-on**: TASK-6850, TASK-6851, TASK-6852
 **Assigned-to**: unassigned
 
 ---
 
 ## Context
 
-Spec Module 4; Juan 2026-12-17: this feature releases 1.9.0 = FEAT-985 TASK-6201 (map-parity, report-parity, dashboard-parity) + thermometer-targets + category-tiles. **BLOCKED-EXTERNAL**: run only when navigator-svelte renders all five gates on `integ/epson-a2ui-svelte` (FEAT-1098 except TASK-6195, FEAT-1136) and `dev` is merged into this branch.
+Spec Module 4; Juan 2026-12-17: this feature releases 1.9.0 = FEAT-985 TASK-6201 (map-parity, report-parity, dashboard-parity) + thermometer-targets + category-tiles. **BLOCKED-EXTERNAL**: run only when navigator-svelte renders all five gates on `integ/epson-a2ui-svelte` (FEAT-1098 except TASK-6195, FEAT-1171) and `dev` is merged into this branch.
 
 ---
 
@@ -23,7 +23,7 @@ Spec Module 4; Juan 2026-12-17: this feature releases 1.9.0 = FEAT-985 TASK-6201
 - Add the five gates to `ENABLED_FEATURES`.
 - `PARROT_CATALOG_VERSION = "1.9.0"`.
 - `python -m parrot.outputs.a2ui.catalog.export --write <spec path>` then `--check`.
-- Apply FEAT-985 TASK-6201's acceptance criteria too; mark TASK-6201 done (by FEAT-1044) when closing.
+- Apply FEAT-985 TASK-6201's acceptance criteria too; mark TASK-6201 done (by FEAT-1091) when closing.
 
 **NOT in scope**: vendoring in svelte (FEAT-1098 TASK-6195) and RB (FEAT-44 TASK-247).
 
@@ -96,7 +96,7 @@ from parrot.outputs.a2ui.catalog._model import clear_model_cache                
 
 ### Key Constraints
 - Gate mechanics exactly as FEAT-984 (`micro-charts`) and FEAT-985 (`dashboard-parity`).
-- Never edit `spec/parrot_catalog.json` by hand; only `export.py --write` (TASK-6571).
+- Never edit `spec/parrot_catalog.json` by hand; only `export.py --write` (TASK-6853).
 - No colour values in the new props (DECISION-COLORES); icon names only.
 - Run only this task's own test files (no full suite).
 
@@ -156,7 +156,7 @@ PARROT_CATALOG_VERSION: Final[str] = "1.9.0"   # verified: base.py:56
 3. Verify the Codebase Contract before writing code.
 4. Implement from the blueprint; complete every `FILL IN`; never change a fixed signature or path.
 5. Run the Validation Commands; commit only the listed files.
-6. Close with `parrot sdd task close TASK-6571 a2ui-catalog-epson-executive-summary verified` and fill in the Completion Note.
+6. Close with `parrot sdd task close TASK-6853 a2ui-catalog-epson-executive-summary verified` and fill in the Completion Note.
 
 ---
 

@@ -1,11 +1,11 @@
-# TASK-6569: Gate category-tiles: Chart variant 'tiles', iconMap, defaultIcon, totalTile
+# TASK-6851: Gate category-tiles: Chart variant 'tiles', iconMap, defaultIcon, totalTile
 
-**Feature**: FEAT-1044 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
+**Feature**: FEAT-1091 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 **Spec**: `sdd/specs/a2ui-catalog-epson-executive-summary.spec.md`
 **Status**: pending
 **Priority**: high
 **Estimated effort**: M (2-4h)
-**Depends-on**: TASK-6568
+**Depends-on**: TASK-6850
 **Assigned-to**: unassigned
 
 ---
@@ -25,7 +25,7 @@ Spec §2 'Category tiles', Module 2, AC4–AC6.
 - `pointClick` accepted on `variant: "tiles"`, still refused on other variants (find where the variant click rule lives; it is described in the `variant` field and in conformance).
 - `test_category_tiles.py`.
 
-**NOT in scope**: thermometer props (TASK-6568); release (TASK-6571).
+**NOT in scope**: thermometer props (TASK-6850); release (TASK-6853).
 
 ---
 
@@ -109,7 +109,7 @@ from parrot.outputs.a2ui.catalog._model import clear_model_cache                
 
 ### Key Constraints
 - Gate mechanics exactly as FEAT-984 (`micro-charts`) and FEAT-985 (`dashboard-parity`).
-- Never edit `spec/parrot_catalog.json` by hand; only `export.py --write` (TASK-6571).
+- Never edit `spec/parrot_catalog.json` by hand; only `export.py --write` (TASK-6853).
 - No colour values in the new props (DECISION-COLORES); icon names only.
 - Run only this task's own test files (no full suite).
 
@@ -128,7 +128,7 @@ from parrot.outputs.a2ui.catalog._model import clear_model_cache                
 # REPLACE the variant Literal (verified: models/outputs.py:544, occurrences: 1)
     variant: Optional[Literal["half", "split", "ranked", "minibars", "dots", "thermometer", "tiles"]] = Field(
 # FILL IN: description adds "'tiles' = one tile per x (sum of y) with an icon; the only variant that emits pointClick."
-# AFTER the TASK-6568 fields:
+# AFTER the TASK-6850 fields:
     icon_map: Optional[dict[str, str]] = Field(default=None, alias="iconMap", max_length=64,
         description="variant 'tiles': x value -> icon name '<prefix>:<name>', e.g. 'lucide:briefcase'.")
     default_icon: Optional[str] = Field(default=None, alias="defaultIcon", pattern=r"^[a-z0-9-]+:[a-z0-9-]+$",
@@ -139,7 +139,7 @@ from parrot.outputs.a2ui.catalog._model import clear_model_cache                
 ```
 ### `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py` (MODIFY)
 ```python
-#: FEAT-1044: category tiles (closed until navigator-svelte FEAT-1136 renders them).
+#: FEAT-1091: category tiles (closed until navigator-svelte FEAT-1171 renders them).
 CATEGORY_TILES: Final[str] = "category-tiles"
 CATEGORY_TILE_PROPS: Final[tuple[str, ...]] = ("iconMap", "defaultIcon", "totalTile")
 CATEGORY_TILE_VARIANTS: Final[tuple[str, ...]] = ("tiles",)
@@ -185,7 +185,7 @@ def test_tiles_allow_point_click(monkeypatch): ...
 3. Verify the Codebase Contract before writing code.
 4. Implement from the blueprint; complete every `FILL IN`; never change a fixed signature or path.
 5. Run the Validation Commands; commit only the listed files.
-6. Close with `parrot sdd task close TASK-6569 a2ui-catalog-epson-executive-summary verified` and fill in the Completion Note.
+6. Close with `parrot sdd task close TASK-6851 a2ui-catalog-epson-executive-summary verified` and fill in the Completion Note.
 
 ---
 

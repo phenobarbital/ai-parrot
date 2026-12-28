@@ -1,11 +1,11 @@
-# TASK-6572: Documentation — thermometer-targets and category-tiles in the A2UI wiki
+# TASK-6854: Documentation — thermometer-targets and category-tiles in the A2UI wiki
 
-**Feature**: FEAT-1044 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
+**Feature**: FEAT-1091 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 **Spec**: `sdd/specs/a2ui-catalog-epson-executive-summary.spec.md`
 **Status**: pending
 **Priority**: medium
 **Estimated effort**: S (< 2h)
-**Depends-on**: TASK-6568, TASK-6569, TASK-6570
+**Depends-on**: TASK-6850, TASK-6851, TASK-6852
 **Assigned-to**: unassigned
 
 ---
@@ -45,7 +45,7 @@ Verified on `integ/epson-a2ui-parrot` @ `ff7068e4e7`.
 
 ### Existing Signatures to Use
 ```python
-# see TASK-6568..6570
+# see TASK-6850..6570
 ```
 
 ### Does NOT Exist
@@ -74,7 +74,7 @@ Verified on `integ/epson-a2ui-parrot` @ `ff7068e4e7`.
 
 ### Key Constraints
 - Gate mechanics exactly as FEAT-984 (`micro-charts`) and FEAT-985 (`dashboard-parity`).
-- Never edit `spec/parrot_catalog.json` by hand; only `export.py --write` (TASK-6571).
+- Never edit `spec/parrot_catalog.json` by hand; only `export.py --write` (TASK-6853).
 - No colour values in the new props (DECISION-COLORES); icon names only.
 - Run only this task's own test files (no full suite).
 
@@ -121,7 +121,7 @@ Append two subsections under the gates/props part of the page.
 3. Verify the Codebase Contract before writing code.
 4. Implement from the blueprint; complete every `FILL IN`; never change a fixed signature or path.
 5. Run the Validation Commands; commit only the listed files.
-6. Close with `parrot sdd task close TASK-6572 a2ui-catalog-epson-executive-summary verified` and fill in the Completion Note.
+6. Close with `parrot sdd task close TASK-6854 a2ui-catalog-epson-executive-summary verified` and fill in the Completion Note.
 
 ---
 
