@@ -39,6 +39,9 @@ FEATURE_REACTIONS: Final[dict[str, frozenset[str]]] = {
 # parrot-catalog 1.8.0 opens ratio-subtotals, grouped-interactions, micro-charts (FEAT-984 TASK-6167/6168/6169),
 # map-regions (FEAT-982 TASK-6175) and drill, tabs, selection (FEAT-983 TASK-6181/6182/6183) in ONE export; the
 # first-shot measurement prerequisite was waived by Juan on 2026-12-06.
+# parrot-catalog 1.9.0 opens map-parity, report-parity and dashboard-parity (FEAT-985 TASK-6201, carried out by
+# FEAT-1091 TASK-6853) plus thermometer-targets and category-tiles (FEAT-1091) in ONE export, after navigator-svelte
+# FEAT-1099, FEAT-1098 and FEAT-1171 rendered all five.
 ENABLED_FEATURES: frozenset[str] = frozenset(
     {
         "cross-filter",
@@ -52,6 +55,11 @@ ENABLED_FEATURES: frozenset[str] = frozenset(
         "drill",
         "tabs",
         "selection",
+        "map-parity",
+        "report-parity",
+        "dashboard-parity",
+        "thermometer-targets",
+        "category-tiles",
     }
 )
 
@@ -86,6 +94,16 @@ MAP_REGION_PROPS: Final[tuple[str, ...]] = ("regions", "regionField", "valueFiel
 MICRO_CHARTS: Final[str] = "micro-charts"
 #: FEAT-984: the Chart variants offered only while ``micro-charts`` is open.
 MICRO_CHART_VARIANTS: Final[tuple[str, ...]] = ("minibars", "dots", "thermometer")
+#: FEAT-1091: thermometer targets (closed until navigator-svelte FEAT-1171 renders them).
+THERMOMETER_TARGETS: Final[str] = "thermometer-targets"
+#: FEAT-1091: Chart props offered only while ``thermometer-targets`` is open.
+THERMOMETER_TARGET_PROPS: Final[tuple[str, ...]] = ("targetField", "categoryHeader", "targetStrip")
+#: FEAT-1091: category tiles (closed until navigator-svelte FEAT-1171 renders them).
+CATEGORY_TILES: Final[str] = "category-tiles"
+#: FEAT-1091: Chart props offered only while ``category-tiles`` is open.
+CATEGORY_TILE_PROPS: Final[tuple[str, ...]] = ("iconMap", "defaultIcon", "totalTile")
+#: FEAT-1091: the Chart variants offered only while ``category-tiles`` is open.
+CATEGORY_TILE_VARIANTS: Final[tuple[str, ...]] = ("tiles",)
 #: FEAT-984 D2: pivot props offered only while ``micro-charts`` is open.
 MICRO_PIVOT_PROPS: Final[tuple[str, ...]] = ("sort", "mutedRows")
 #: FEAT-985 D11: Map styling, layer control, filterable regions (closed until navigator-svelte FEAT-1099 renders them;
@@ -137,6 +155,7 @@ def component_offered(name: str) -> bool:
 _GATE_REQUIRES: Final[dict[str, tuple[str, ...]]] = {
     MAP_PARITY: (MAP_REGIONS,),
     DASHBOARD_PARITY: (MAP_PARITY, REPORT_PARITY),
+    THERMOMETER_TARGETS: (MICRO_CHARTS,),  # the thermometer variant itself is behind micro-charts
 }
 
 
@@ -535,6 +554,13 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
             props["interactions"] = narrowed
     if component == "Chart" and MICRO_CHARTS not in ENABLED_FEATURES:
         _drop_enum_values(props.get("variant"), MICRO_CHART_VARIANTS)
+    if component == "Chart" and not _gate_open(THERMOMETER_TARGETS):
+        for name in THERMOMETER_TARGET_PROPS:
+            props.pop(name, None)
+    if component == "Chart" and not _gate_open(CATEGORY_TILES):
+        _drop_enum_values(props.get("variant"), CATEGORY_TILE_VARIANTS)
+        for name in CATEGORY_TILE_PROPS:
+            props.pop(name, None)
     if component == "DataTable" and isinstance(props.get("groupBy"), dict):
         props["groupBy"]["maxItems"] = max_group_levels()
     if component == "FilterBar" and FILTERBAR_V2 not in ENABLED_FEATURES:

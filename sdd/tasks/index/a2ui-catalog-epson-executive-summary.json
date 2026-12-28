@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "integ/epson-a2ui-parrot",
   "created_at": "2026-12-17T22:09:24+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-28T21:00:22+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -44,16 +44,17 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6850-thermometer-targets-gate.md",
-      "parallelism_notes": "independent first task (models/outputs.py, _interactions.py, _conformance.py)"
+      "started_at": "2026-12-28T19:32:33+00:00",
+      "completed_at": "2026-12-28T19:33:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6850-thermometer-targets-gate.md",
+      "parallelism_notes": "independent first task (models/outputs.py, _interactions.py, _conformance.py)",
+      "verification": "verified"
     },
     {
       "id": "TASK-6851",
@@ -62,7 +63,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -70,10 +71,11 @@
       ],
       "parallel": true,
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6851-category-tiles-gate.md",
-      "parallelism_notes": "TASK-6850 and TASK-6851 both modify models/outputs.py, _interactions.py and _conformance.py (serialize)"
+      "started_at": "2026-12-28T19:32:33+00:00",
+      "completed_at": "2026-12-28T19:34:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6851-category-tiles-gate.md",
+      "parallelism_notes": "TASK-6850 and TASK-6851 both modify models/outputs.py, _interactions.py and _conformance.py (serialize)",
+      "verification": "verified"
     },
     {
       "id": "TASK-6852",
@@ -82,7 +84,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -91,10 +93,11 @@
       ],
       "parallel": true,
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6852-chart-guide-prose.md",
-      "parallelism_notes": "documents targetField/categoryHeader/targetStrip from TASK-6850 and iconMap/totalTile from TASK-6851"
+      "started_at": "2026-12-28T19:32:33+00:00",
+      "completed_at": "2026-12-28T19:36:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6852-chart-guide-prose.md",
+      "parallelism_notes": "documents targetField/categoryHeader/targetStrip from TASK-6850 and iconMap/totalTile from TASK-6851",
+      "verification": "verified"
     },
     {
       "id": "TASK-6853",
@@ -103,7 +106,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -114,9 +117,10 @@
       "parallel": false,
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6853-release-catalog-1-9-0.md",
-      "parallelism_notes": "exclusive: regenerates the shared catalog artifact; opens the gates TASK-6850/6569 define and the prose TASK-6852 adds"
+      "completed_at": "2026-12-28T21:00:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6853-release-catalog-1-9-0.md",
+      "parallelism_notes": "exclusive: regenerates the shared catalog artifact; opens the gates TASK-6850/6569 define and the prose TASK-6852 adds",
+      "verification": "verified"
     },
     {
       "id": "TASK-6854",
@@ -125,7 +129,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -135,10 +139,11 @@
       ],
       "parallel": true,
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6854-docs-catalog-gates.md",
-      "parallelism_notes": "documents the gates of TASK-6850/6569 and the prose of TASK-6852"
+      "started_at": "2026-12-28T19:32:33+00:00",
+      "completed_at": "2026-12-28T19:36:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6854-docs-catalog-gates.md",
+      "parallelism_notes": "documents the gates of TASK-6850/6569 and the prose of TASK-6852",
+      "verification": "verified"
     }
   ]
 }

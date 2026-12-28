@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1091 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 **Spec**: `sdd/specs/a2ui-catalog-epson-executive-summary.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -200,8 +200,8 @@ def test_target_strip_needs_target_field(monkeypatch): ...
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder preflight was unreachable:timeout:90s)
+**Date**: 2026-12-28
+**Notes**: Added 3 StructuredChartConfig fields, THERMOMETER_TARGETS gate (requires micro-charts) with offered_schema strip, and `_check_thermometer_targets` called from the Chart branch of `_check_props` (the path `_analyze` reaches). Closed gate: props dropped as UNKNOWN_PROP. Open gate: off-variant and targetStrip-without-targetField soft-dropped (INVALID_PROP_VALUE). Tests: test_thermometer_targets.py + test_micro_charts.py (25 passed). Lint pass ran (black); residual B905/B007 are pre-existing.
 
-**Deviations from spec**: none
+**Deviations from spec**: check is invoked from `_check_props` Chart branch (next to `_check_dashboard_props`) rather than directly in `_analyze`; same effect.

@@ -448,7 +448,9 @@ def _check_chart_parity(comp: dict[str, Any], findings: list[_Finding]) -> None:
         if key not in comp or _is_binding(comp[key]):
             continue
         problem = _list_problem(key, comp[key], cap)
-        if problem is None and not coloured:
+        # FEAT-1091: on tiles, categoryOrder is the tile order (not a colour assignment), so it needs no colouring.
+        tile_order = key == "categoryOrder" and comp.get("variant") == "tiles"
+        if problem is None and not coloured and not tile_order:
             problem = f"{key} needs category-coloured marks or several series"
         if problem is not None:
             _drop_nested(comp, comp, key, INVALID_PROP_VALUE, problem, key, findings)
@@ -513,6 +515,72 @@ def _check_dashboard_props(comp: dict[str, Any], name: str, findings: list[_Find
     if "legendValues" in comp and not _is_binding(comp["legendValues"]) and comp.get("type") not in ("pie", "donut"):
         _drop_nested(comp, comp, "legendValues", INVALID_PROP_VALUE, "legendValues needs a pie or donut chart",
                      "legendValues", findings)
+
+
+def _check_thermometer_targets(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-1091: thermometer-target props only with the gate open, on variant 'thermometer'; targetStrip needs targetField."""
+    if not _ix._gate_open(_ix.THERMOMETER_TARGETS):
+        return  # closed: the props are not offered, so _check_props already dropped them as UNKNOWN_PROP
+    present = [key for key in _ix.THERMOMETER_TARGET_PROPS if key in comp and not _is_binding(comp[key])]
+    if present and comp.get("variant") != "thermometer":
+        for key in present:
+            _drop_nested(comp, comp, key, INVALID_PROP_VALUE, f"{key} needs variant 'thermometer'", key, findings)
+        return
+    if "targetStrip" in present and not comp.get("targetField"):
+        _drop_nested(
+            comp, comp, "targetStrip", INVALID_PROP_VALUE, "targetStrip needs targetField", "targetStrip", findings
+        )
+
+
+_ICON_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9-]+:[a-z0-9-]+$")
+
+
+def _is_tile_binding(key: str, value: Any) -> bool:
+    """``iconMap`` keys are category values, so a literal map may hold a ``path``/``call`` key; only a real
+    binding (``{"path": "/..."}`` alone, or a ``call`` with ``args``) counts as one (FEAT-1091)."""
+    if key != "iconMap":
+        return _is_binding(value)
+    if not isinstance(value, dict):
+        return False
+    path_binding = set(value) == {"path"} and isinstance(value["path"], str) and value["path"].startswith("/")
+    call_binding = isinstance(value.get("call"), str) and isinstance(value.get("args"), dict)
+    return path_binding or call_binding
+
+
+def _check_category_tiles(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-1091 (gate open): tile props only on variant 'tiles'; icon names are '<prefix>:<name>', iconMap <= 64."""
+    if not _ix._gate_open(_ix.CATEGORY_TILES):
+        return  # closed: the variant value and props are not offered, _check_props already dropped them
+    present = [key for key in _ix.CATEGORY_TILE_PROPS if key in comp and not _is_tile_binding(key, comp[key])]
+    if present and comp.get("variant") != "tiles":
+        for key in present:
+            _drop_nested(comp, comp, key, INVALID_PROP_VALUE, f"{key} needs variant 'tiles'", key, findings)
+        return
+    default_icon = comp.get("defaultIcon")
+    if "defaultIcon" in present and not (isinstance(default_icon, str) and _ICON_NAME_RE.match(default_icon)):
+        _drop_nested(
+            comp,
+            comp,
+            "defaultIcon",
+            INVALID_PROP_VALUE,
+            "defaultIcon must be '<prefix>:<name>'",
+            "defaultIcon",
+            findings,
+        )
+    icon_map = comp.get("iconMap")
+    if "iconMap" in present:
+        valid = isinstance(icon_map, dict) and len(icon_map) <= 64
+        valid = valid and all(isinstance(v, str) and _ICON_NAME_RE.match(v) for v in icon_map.values())
+        if not valid:
+            _drop_nested(
+                comp,
+                comp,
+                "iconMap",
+                INVALID_PROP_VALUE,
+                "iconMap must hold at most 64 '<prefix>:<name>' icons",
+                "iconMap",
+                findings,
+            )
 
 
 def _in(value: Any, names: set[str]) -> bool:
@@ -736,6 +804,8 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
     elif name == "Chart":
         _check_chart_parity(comp, findings)
         _check_dashboard_props(comp, name, findings)
+        _check_thermometer_targets(comp, findings)
+        _check_category_tiles(comp, findings)
     elif name == "KPICard":
         _check_dashboard_props(comp, name, findings)
     elif name == "Narrative":
@@ -860,8 +930,12 @@ def _emitted_events(name: str) -> list[str]:
     return sorted(e for e in events if EVENT_FEATURE.get((name, e)) in _ix.ENABLED_FEATURES)
 
 
-def _variant_problem(comp: dict[str, Any], event: str) -> str | None:
-    """Why ``comp`` does not emit ``event`` (chart type/variant, table variant), else ``None``."""
+def _variant_problem(comp: dict[str, Any], event: str, *, allow_tiles: bool = True) -> str | None:
+    """Why ``comp`` does not emit ``event`` (chart type/variant, table variant), else ``None``.
+
+    FEAT-1091: ``variant: "tiles"`` emits ``pointClick`` only (never ``blankClick``) and never drills
+    (``allow_tiles=False`` from the drill check).
+    """
     name = comp.get("component")
     if name == "Chart":
         ctype = comp.get("type")
@@ -869,7 +943,13 @@ def _variant_problem(comp: dict[str, Any], event: str) -> str | None:
             return "the chart `type` must be a literal string for an interactive chart"
         if ctype not in POINT_CLICK_CHART_TYPES:
             return f"a {ctype!r} chart emits no clicks (clickable: {', '.join(sorted(POINT_CLICK_CHART_TYPES))})"
-        if comp.get("variant") is not None:
+        tiles_click = (
+            allow_tiles
+            and event == "pointClick"
+            and comp.get("variant") == "tiles"
+            and _ix._gate_open(_ix.CATEGORY_TILES)
+        )
+        if comp.get("variant") is not None and not tiles_click:
             return f"a chart with variant {comp.get('variant')!r} emits no clicks"
     elif name == "DataTable" and event == "rowClick":
         variant = comp.get("variant")
@@ -907,7 +987,7 @@ def _check_drill(comp: dict[str, Any]) -> list[dict[str, Any]]:
                 owner,
             )
         )
-    problem = _variant_problem(comp, "pointClick")
+    problem = _variant_problem(comp, "pointClick", allow_tiles=False)
     if problem:
         issues.append(_hard(DRILL_INVALID, f"{where} needs a chart that emits point clicks: {problem}.", owner))
     return issues
@@ -1428,7 +1508,7 @@ def overlay_chain_issues(components: Sequence[Component]) -> list[dict[str, Any]
         for nxt in subtree_opens(content):
             walk(nxt, [*chain, content])
 
-    for opener, contents in own_opens.items():
+    for _opener, contents in own_opens.items():
         for content in contents:
             if content in by_id:
                 walk(content, [])

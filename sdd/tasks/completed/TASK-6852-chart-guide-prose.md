@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1091 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 **Spec**: `sdd/specs/a2ui-catalog-epson-executive-summary.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6850, TASK-6851
@@ -146,8 +146,8 @@ def test_segments_shown_when_open(monkeypatch): ...
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder unreachable at launch)
+**Date**: 2026-12-28
+**Notes**: Added the `⟦thermometer-targets|…⟧` and `⟦category-tiles|…⟧` segments after `⟦dashboard-parity|…⟧` in CHART_INSTRUCTIONS. Tests: test_chart_guide_segments.py (shown only when open; thermometer segment also needs micro-charts; guide fits GUIDE_MAX_CHARS with both gates open) + test_guide.py. Sandbox-deferred: `test_guide.py::test_candidate_commit_uses_the_repo_root_and_flags_a_dirty_tree` fails inside the sandbox because the temp repo inherits the host's commit.gpgsign; it passes (52 passed) with signing disabled via GIT_CONFIG_*, unrelated to this change. The cross-filter segment still says pointClick needs "no variant"; it was left untouched (out of this task's blueprint) while the new tiles segment states tiles emit pointClick.
 
 **Deviations from spec**: none

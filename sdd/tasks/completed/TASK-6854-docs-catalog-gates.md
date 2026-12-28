@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1091 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 **Spec**: `sdd/specs/a2ui-catalog-epson-executive-summary.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6850, TASK-6851, TASK-6852
@@ -129,8 +129,8 @@ Append two subsections under the gates/props part of the page.
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder unreachable at launch)
+**Date**: 2026-12-28
+**Notes**: Two subsections (thermometer-targets, category-tiles incl. the tiles pointClick exception and release 1.9.0 note) added before "Usage Examples" in the A2UI wiki page. No hex values. `parrot sdd techwiki check` → "Docs: required — ok".
 
 **Deviations from spec**: none
