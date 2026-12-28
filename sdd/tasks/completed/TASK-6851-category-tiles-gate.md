@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1091 — A2UI catalog — thermometer targets and category tiles for the Epson Executive Summary
 **Spec**: `sdd/specs/a2ui-catalog-epson-executive-summary.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6850
@@ -193,8 +193,8 @@ def test_tiles_allow_point_click(monkeypatch): ...
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder unreachable at launch)
+**Date**: 2026-12-28
+**Notes**: Added variant 'tiles', iconMap (<=64, validated values), defaultIcon, totalTile to StructuredChartConfig; CATEGORY_TILES gate strips the enum value and props while closed; `_check_category_tiles` soft-drops off-variant/bad-icon props when open. Click rule lives in `_conformance._variant_problem` (Chart branch): 'tiles' exempted while the gate is open, other variants still refused. Tests: test_category_tiles.py + test_micro_charts.py + test_thermometer_targets.py (35 passed).
 
 **Deviations from spec**: none

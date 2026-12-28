@@ -63,7 +63,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -72,9 +72,10 @@
       "parallel": true,
       "assigned_to": null,
       "started_at": "2026-12-28T19:32:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6851-category-tiles-gate.md",
-      "parallelism_notes": "TASK-6850 and TASK-6851 both modify models/outputs.py, _interactions.py and _conformance.py (serialize)"
+      "completed_at": "2026-12-28T19:34:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6851-category-tiles-gate.md",
+      "parallelism_notes": "TASK-6850 and TASK-6851 both modify models/outputs.py, _interactions.py and _conformance.py (serialize)",
+      "verification": "verified"
     },
     {
       "id": "TASK-6852",
