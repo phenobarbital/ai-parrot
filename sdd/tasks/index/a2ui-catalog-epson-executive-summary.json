@@ -44,13 +44,13 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T19:32:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6850-thermometer-targets-gate.md",
       "parallelism_notes": "independent first task (models/outputs.py, _interactions.py, _conformance.py)"
@@ -62,7 +62,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -70,7 +70,7 @@
       ],
       "parallel": true,
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T19:32:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6851-category-tiles-gate.md",
       "parallelism_notes": "TASK-6850 and TASK-6851 both modify models/outputs.py, _interactions.py and _conformance.py (serialize)"
@@ -82,7 +82,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -91,7 +91,7 @@
       ],
       "parallel": true,
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T19:32:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6852-chart-guide-prose.md",
       "parallelism_notes": "documents targetField/categoryHeader/targetStrip from TASK-6850 and iconMap/totalTile from TASK-6851"
@@ -125,7 +125,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -135,7 +135,7 @@
       ],
       "parallel": true,
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-28T19:32:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6854-docs-catalog-gates.md",
       "parallelism_notes": "documents the gates of TASK-6850/6569 and the prose of TASK-6852"
