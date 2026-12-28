@@ -592,6 +592,21 @@ class StructuredChartConfig(BaseModel):
     legend_values: Optional[Literal["value", "pct", "value-pct"]] = Field(
         default=None, alias="legendValues", description="Pie/donut legend rows: value, pct or value-pct."
     )
+    target_field: Optional[str] = Field(
+        default=None,
+        alias="targetField",
+        description="variant 'thermometer': column with each category's target, same unit as y (ratio when percent).",
+    )
+    category_header: Optional[bool] = Field(
+        default=None,
+        alias="categoryHeader",
+        description="variant 'thermometer': draw the x labels as a descriptive bar above the tubes.",
+    )
+    target_strip: Optional[bool] = Field(
+        default=None,
+        alias="targetStrip",
+        description="variant 'thermometer': Target / Delta strip under the tubes; needs targetField.",
+    )
 
     @field_validator("data", mode="before")
     @classmethod

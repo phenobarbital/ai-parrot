@@ -515,6 +515,19 @@ def _check_dashboard_props(comp: dict[str, Any], name: str, findings: list[_Find
                      "legendValues", findings)
 
 
+def _check_thermometer_targets(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-1091: thermometer-target props only with the gate open, on variant 'thermometer'; targetStrip needs targetField."""
+    if not _ix._gate_open(_ix.THERMOMETER_TARGETS):
+        return  # closed: the props are not offered, so _check_props already dropped them as UNKNOWN_PROP
+    present = [key for key in _ix.THERMOMETER_TARGET_PROPS if key in comp and not _is_binding(comp[key])]
+    if present and comp.get("variant") != "thermometer":
+        for key in present:
+            _drop_nested(comp, comp, key, INVALID_PROP_VALUE, f"{key} needs variant 'thermometer'", key, findings)
+        return
+    if "targetStrip" in present and not comp.get("targetField"):
+        _drop_nested(comp, comp, "targetStrip", INVALID_PROP_VALUE, "targetStrip needs targetField", "targetStrip", findings)
+
+
 def _in(value: Any, names: set[str]) -> bool:
     return isinstance(value, str) and value in names
 
@@ -736,6 +749,7 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
     elif name == "Chart":
         _check_chart_parity(comp, findings)
         _check_dashboard_props(comp, name, findings)
+        _check_thermometer_targets(comp, findings)
     elif name == "KPICard":
         _check_dashboard_props(comp, name, findings)
     elif name == "Narrative":
