@@ -44,16 +44,17 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "assigned_to": null,
       "started_at": "2026-12-28T19:32:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6850-thermometer-targets-gate.md",
-      "parallelism_notes": "independent first task (models/outputs.py, _interactions.py, _conformance.py)"
+      "completed_at": "2026-12-28T19:33:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6850-thermometer-targets-gate.md",
+      "parallelism_notes": "independent first task (models/outputs.py, _interactions.py, _conformance.py)",
+      "verification": "verified"
     },
     {
       "id": "TASK-6851",
