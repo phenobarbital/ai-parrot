@@ -90,6 +90,12 @@ MICRO_CHART_VARIANTS: Final[tuple[str, ...]] = ("minibars", "dots", "thermometer
 THERMOMETER_TARGETS: Final[str] = "thermometer-targets"
 #: FEAT-1091: Chart props offered only while ``thermometer-targets`` is open.
 THERMOMETER_TARGET_PROPS: Final[tuple[str, ...]] = ("targetField", "categoryHeader", "targetStrip")
+#: FEAT-1091: category tiles (closed until navigator-svelte FEAT-1171 renders them).
+CATEGORY_TILES: Final[str] = "category-tiles"
+#: FEAT-1091: Chart props offered only while ``category-tiles`` is open.
+CATEGORY_TILE_PROPS: Final[tuple[str, ...]] = ("iconMap", "defaultIcon", "totalTile")
+#: FEAT-1091: the Chart variants offered only while ``category-tiles`` is open.
+CATEGORY_TILE_VARIANTS: Final[tuple[str, ...]] = ("tiles",)
 #: FEAT-984 D2: pivot props offered only while ``micro-charts`` is open.
 MICRO_PIVOT_PROPS: Final[tuple[str, ...]] = ("sort", "mutedRows")
 #: FEAT-985 D11: Map styling, layer control, filterable regions (closed until navigator-svelte FEAT-1099 renders them;
@@ -542,6 +548,10 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         _drop_enum_values(props.get("variant"), MICRO_CHART_VARIANTS)
     if component == "Chart" and not _gate_open(THERMOMETER_TARGETS):
         for name in THERMOMETER_TARGET_PROPS:
+            props.pop(name, None)
+    if component == "Chart" and not _gate_open(CATEGORY_TILES):
+        _drop_enum_values(props.get("variant"), CATEGORY_TILE_VARIANTS)
+        for name in CATEGORY_TILE_PROPS:
             props.pop(name, None)
     if component == "DataTable" and isinstance(props.get("groupBy"), dict):
         props["groupBy"]["maxItems"] = max_group_levels()

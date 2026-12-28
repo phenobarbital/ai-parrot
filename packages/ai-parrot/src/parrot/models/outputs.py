@@ -2,8 +2,12 @@ from typing import List, Optional, Any, Tuple, Union, Callable, Literal, get_typ
 from enum import Enum
 from dataclasses import dataclass, fields, is_dataclass, MISSING
 import json
+import re
 from pydantic import BaseModel, Field, ConfigDict, model_validator, field_validator
 from .basic import OutputFormat
+
+
+_ICON_NAME_RE = re.compile(r"^[a-z0-9-]+:[a-z0-9-]+$")
 
 
 class OutputType(str, Enum):
@@ -541,11 +545,12 @@ class StructuredChartConfig(BaseModel):
         default=None,
         description="Colours bars or gauge bands by tone (goodAt / warnAt / direction).",
     )
-    variant: Optional[Literal["half", "split", "ranked", "minibars", "dots", "thermometer"]] = Field(
+    variant: Optional[Literal["half", "split", "ranked", "minibars", "dots", "thermometer", "tiles"]] = Field(
         default=None,
         description=(
-            "'half' = half gauge (gauge only), 'split' = segmented bar, 'ranked' = top-N list. "
-            "A chart with a variant emits no point clicks."
+            "'half' = half gauge (gauge only), 'split' = segmented bar, 'ranked' = top-N list, "
+            "'tiles' = one tile per x (sum of y) with an icon; the only variant that emits pointClick. "
+            "A chart with any other variant emits no point clicks."
         ),
     )
     limit: Optional[int] = Field(default=None, ge=1, description="Top-N for the `ranked` variant.")
@@ -607,6 +612,34 @@ class StructuredChartConfig(BaseModel):
         alias="targetStrip",
         description="variant 'thermometer': Target / Delta strip under the tubes; needs targetField.",
     )
+    icon_map: Optional[dict[str, str]] = Field(
+        default=None,
+        alias="iconMap",
+        max_length=64,
+        description="variant 'tiles': x value -> icon name '<prefix>:<name>', e.g. 'lucide:briefcase'.",
+    )
+    default_icon: Optional[str] = Field(
+        default=None,
+        alias="defaultIcon",
+        pattern=r"^[a-z0-9-]+:[a-z0-9-]+$",
+        description="variant 'tiles': icon for values missing from iconMap.",
+    )
+    total_tile: Optional[Union[bool, str]] = Field(
+        default=None,
+        alias="totalTile",
+        description="variant 'tiles': add a highlighted total tile; a string sets its label.",
+    )
+
+    @field_validator("icon_map")
+    @classmethod
+    def _check_icon_map_names(cls, v: Optional[dict[str, str]]) -> Optional[dict[str, str]]:
+        """Every ``iconMap`` value must be an icon name ``<prefix>:<name>`` (icon names only, never colours)."""
+        if v is None:
+            return v
+        for key, icon in v.items():
+            if not _ICON_NAME_RE.match(icon):
+                raise ValueError(f"iconMap[{key!r}] must match '<prefix>:<name>' (lowercase), got {icon!r}")
+        return v
 
     @field_validator("data", mode="before")
     @classmethod
