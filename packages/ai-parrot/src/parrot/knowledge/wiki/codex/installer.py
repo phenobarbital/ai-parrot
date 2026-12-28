@@ -590,8 +590,8 @@ def install_codex_integration(
 
     Note:
         Seeding `.parrot/mcp-toolkits.yaml` sections no longer happens
-        here — use `parrot toolkits install` (FEAT-570). This command
-        only reconciles whatever the toolkit config already declares.
+        here — use `parrot toolkits install` (FEAT-570). For existing
+        sdd-coder seats, unavailable Codex IDs are migrated within their family.
     """
     root = root.resolve()
     state_root = shared_state_root(root)
@@ -624,8 +624,13 @@ def install_codex_integration(
 
     from parrot.mcp.toolkit_config import load_toolkits_config
 
-    if not load_toolkits_config(root).toolkits:
+    toolkits = load_toolkits_config(root).toolkits
+    if not toolkits:
         actions.append("no local MCP toolkits configured — add them with: parrot toolkits install")
+    elif "sdd-coder" in toolkits and toolkits["sdd-coder"].enabled:
+        from .roster import reconcile_codex_roster
+
+        actions.extend(reconcile_codex_roster(root))
     return actions
 
 

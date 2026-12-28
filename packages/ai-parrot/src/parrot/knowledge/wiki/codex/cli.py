@@ -105,7 +105,11 @@ def install(
     token_env: Optional[str],
     portable: Optional[bool],
 ) -> None:
-    """Install WikiToolkit and Bookstore MCP servers and skills for Codex."""
+    """Install WikiToolkit and Bookstore MCP servers and skills for Codex.
+
+    Refresh unavailable sdd-coder Codex models using newer versions of the same
+    family listed by `codex debug models`. Existing available models stay pinned.
+    """
     root = _resolve_root(path_)
     try:
         state_root = shared_state_root(root)
@@ -129,7 +133,10 @@ def install(
         raise click.ClickException(str(exc)) from exc
 
     for action in actions:
-        click.echo(f"  ✓ {action}")
+        if action.startswith("warning:"):
+            click.secho(f"  {action}", fg="yellow", err=True)
+        else:
+            click.echo(f"  ✓ {action}")
 
     if tool_guards:
         # Lazy import: core must not hard-depend on ai-parrot-tools.

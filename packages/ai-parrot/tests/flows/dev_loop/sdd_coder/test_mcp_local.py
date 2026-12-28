@@ -20,6 +20,8 @@ EXPECTED = {
         "cleanup",
         "record_feedback",
         "record_review",
+        "record_candidate",
+        "condense_validation",
         "feedback_report",
         # FEAT-559 M4: the three new execution lifecycle/suspension tools.
         "begin_execution",
