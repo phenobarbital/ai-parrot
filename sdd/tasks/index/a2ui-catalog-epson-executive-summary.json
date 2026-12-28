@@ -120,7 +120,7 @@
       "completed_at": "2026-12-28T21:00:22+00:00",
       "file": "sdd/tasks/completed/TASK-6853-release-catalog-1-9-0.md",
       "parallelism_notes": "exclusive: regenerates the shared catalog artifact; opens the gates TASK-6850/6569 define and the prose TASK-6852 adds",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6854",

@@ -189,4 +189,6 @@ command=pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.
 raw.githubusercontent.com (blocked by the sandbox allow list). Tests that create git commits in tmp repos need commit
 signing off in the sandbox (`GIT_CONFIG_*` commit.gpgsign=false), which was used; all passed with it.
 
+**Host validation (2026-12-28, Claude for Emmanuel)**: the host-deferred upstream drift test passes on the host (`test_spec_vendored.py -k upstream`: 1 passed); with it, 270 catalog tests pass. Verification upgraded to verified.
+
 **Deviations from spec**: see the out-of-table files above.
