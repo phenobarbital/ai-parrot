@@ -27,10 +27,12 @@ GATES_1_8_0 = frozenset(
         "ratio-subtotals", "grouped-interactions", "micro-charts", "map-regions", "drill", "tabs", "selection",
     }
 )
+#: parrot-catalog 1.9.0 = 1.8.0 plus the five gates opened in one export (FEAT-985 TASK-6201 + FEAT-1091 TASK-6853).
+GATES_1_9_0 = GATES_1_8_0 | {"map-parity", "report-parity", "dashboard-parity", "thermometer-targets", "category-tiles"}
 
 
 def test_phase1_gate_open():
-    assert ix.ENABLED_FEATURES == GATES_1_8_0
+    assert ix.ENABLED_FEATURES == GATES_1_9_0
     assert ix.shipped_reactions() == {"setFilter", "clear", "select", "selectTab", "openOverlay", "back", "drillInto"}
 
 
@@ -117,7 +119,7 @@ def test_fixture_restores_state(enable_all_features):
 def test_state_restored_after_fixtures():
     from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 
-    assert ix.ENABLED_FEATURES == GATES_1_8_0
+    assert ix.ENABLED_FEATURES == GATES_1_9_0
     assert "drill" in ix.offered_schema("Chart", CHART_SCHEMA)["properties"]  # drill opened in 1.8.0
 
 

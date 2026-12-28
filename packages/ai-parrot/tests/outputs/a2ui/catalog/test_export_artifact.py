@@ -46,7 +46,7 @@ def test_artifact_validates_and_carries_the_version():
     schema = load_spec("catalog_definition")
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls(schema, registry=schema_registry()).validate(document)
-    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.8.0"
+    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.9.0"
 
 
 def test_lock_is_consistent_with_the_artifact():
@@ -407,3 +407,37 @@ def test_artifact_carries_the_1_5_0_vocabulary():
     assert all(f'"{v}"' in chart_json for v in ("minibars", "dots", "thermometer"))
     pivot_json = json.dumps(components["DataTable"]["properties"]["pivot"])
     assert '"sort"' in pivot_json and '"mutedRows"' in pivot_json
+
+
+def test_single_release_opens_five_gates():
+    """FEAT-985 D19 + FEAT-1091: five gates open together in one minor; the committed artifact carries them."""
+    from parrot.outputs.a2ui.catalog import export
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+    from parrot.outputs.a2ui.catalog.parrot.guide import GUIDE_MAX_CHARS, build_guide
+
+    five = {ix.MAP_PARITY, ix.REPORT_PARITY, ix.DASHBOARD_PARITY, ix.THERMOMETER_TARGETS, ix.CATEGORY_TILES}
+    assert five <= ix.ENABLED_FEATURES
+    assert PARROT_CATALOG_VERSION == "1.9.0"
+    artifact, lock = export.render_artifact()
+    assert artifact == ARTIFACT.read_text(encoding="utf-8")
+    assert lock == LOCK.read_text(encoding="utf-8")
+    assert len(build_guide()) <= GUIDE_MAX_CHARS
+    document = json.loads(artifact)
+    text = json.dumps(document)
+    for needle in ("categoryOrder", "aggregate", "sparkline", "compare", "Narrative", "targetField", "iconMap", '"tiles"'):
+        assert needle in text, needle
+    assert "categoryColors" not in text
+    overlay_args = document["functions"]["openOverlay"]["properties"]["args"]["properties"]
+    assert overlay_args["size"]["enum"] == ["narrow", "wide"]
+    # the exported docstrings document every field the release adds (no colour values)
+    chart_description = document["components"]["Chart"]["description"]
+    for name in ("category_order", "neutral_values", "legend_position", "series_domain", "tone", "legend_values",
+                 "target_field", "category_header", "target_strip", "icon_map", "default_icon", "total_tile"):
+        assert name in chart_description, name
+    map_description = document["components"]["Map"]["description"]
+    for name in ("legend_placement", "base_layer_attribution", "framing"):
+        assert name in map_description, name
+    layer_description = document["components"]["Map"]["$defs"]["MapLayer"]["description"]
+    for name in ("label", "category_order", "neutral_values", "intensity_field", "marker_shape", "toggle", "visible",
+                 "aggregate", "tone", "split_fields", "split_domain"):
+        assert name in layer_description, name
