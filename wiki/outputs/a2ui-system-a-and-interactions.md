@@ -500,6 +500,36 @@ The ungated `photo_gallery` example is fixture-only too.
 `ratio-subtotals` and `grouped-interactions` are opened later by a one-line `ENABLED_FEATURES` change once
 navigator-svelte computes Σn/Σd and emits group-row clicks.
 
+### Thermometer targets (`thermometer-targets`, closed; requires `micro-charts`)
+
+FEAT-1091. Three Chart props that only mean something with `variant: "thermometer"`: `targetField` (the column holding
+each category's target, same unit as `y`; a ratio when `valueFormat` is `percent`), `categoryHeader` (draw the `x`
+labels as a descriptive bar above the tubes) and `targetStrip` (a Target / Delta strip under the tubes; needs
+`targetField`). The gate is `THERMOMETER_TARGETS` in `_interactions.py`, with `THERMOMETER_TARGET_PROPS`; it requires
+`micro-charts` through `_GATE_REQUIRES`, because the thermometer variant itself is behind that gate.
+
+- **Closed:** `offered_schema` pops the three props, so conformance drops them as `UNKNOWN_PROP`.
+- **Open:** `_check_thermometer_targets` soft-drops (`INVALID_PROP_VALUE`) the props off `variant: "thermometer"`, and
+  `targetStrip` without `targetField`. Findings are soft; nothing fails hard.
+
+### Category tiles (`category-tiles`, closed)
+
+FEAT-1091. `variant: "tiles"` draws one tile per `x` with the sum of `y` and an icon. Props: `iconMap` (`x` value ->
+icon name `<prefix>:<name>`, e.g. `lucide:briefcase`, at most 64 entries), `defaultIcon` (same pattern, for values
+missing from `iconMap`) and `totalTile` (`true`, or a string for the label of a highlighted total tile). Icon names
+only: the props never carry a colour value. The gate is `CATEGORY_TILES`, with `CATEGORY_TILE_PROPS` and
+`CATEGORY_TILE_VARIANTS`.
+
+- **Closed:** `offered_schema` drops the `tiles` enum value and the three props.
+- **Open:** `_check_category_tiles` soft-drops the props off `variant: "tiles"` and any icon name that is not
+  `<prefix>:<name>` (or an `iconMap` over 64 entries). `StructuredChartConfig` validates the same patterns.
+- **Click exception:** every other `variant` emits no point clicks (`_variant_problem` refuses `pointClick` on it),
+  but `tiles` is the one variant that does emit `pointClick` (for example `openOverlay` with the people list), while
+  `category-tiles` is open.
+
+Both gates are opened together with the other pending gates by the catalog 1.9.0 regeneration (TASK-6853), once
+navigator-svelte renders them; until then they are closed and the exported artifact is unchanged.
+
 ## Usage Examples
 
 ```python
