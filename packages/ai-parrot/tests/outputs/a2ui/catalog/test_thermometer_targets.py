@@ -14,6 +14,10 @@ from parrot.outputs.a2ui.models import Component
 
 LLM = ProducerOrigin.LLM
 PROPS = {"targetField", "categoryHeader", "targetStrip"}
+GATES_1_8_0 = frozenset(
+    {"cross-filter", "filterbar-v2", "nested-grouping", "overlays", "ratio-subtotals", "grouped-interactions",
+     "micro-charts", "map-regions", "drill", "tabs", "selection"}
+)
 
 
 def _chart(**kw) -> Component:
@@ -25,6 +29,15 @@ def _strip(**kw):
     comp = out[0]
     comp = comp if isinstance(comp, dict) else comp.model_dump(by_alias=True, exclude_none=True)
     return comp, findings
+
+
+@pytest.fixture
+def gate_closed(monkeypatch):
+    """The 1.8.0 production state: every FEAT-1091 gate closed (the closed path stays tested)."""
+    clear_model_cache()
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0)
+    yield
+    clear_model_cache()
 
 
 @pytest.fixture
@@ -53,21 +66,20 @@ def test_fields_validate_with_aliases():
 def test_gate_constants_and_production_state():
     assert ix.THERMOMETER_TARGETS == "thermometer-targets"
     assert set(ix.THERMOMETER_TARGET_PROPS) == PROPS
-    assert ix.THERMOMETER_TARGETS not in ix.ENABLED_FEATURES  # closed until navigator-svelte renders them
+    assert ix.THERMOMETER_TARGETS in ix.ENABLED_FEATURES  # open since catalog 1.9.0 (navigator-svelte FEAT-1171)
 
 
 def test_full_schema_carries_the_props():
     assert PROPS <= set(CHART_SCHEMA["properties"])
 
 
-def test_gate_closed_strips_props():
-    clear_model_cache()
+def test_gate_closed_strips_props(gate_closed):
     offered = ix.offered_schema("Chart", CHART_SCHEMA)
     assert not PROPS & set(offered["properties"])
     assert PROPS <= set(CHART_SCHEMA["properties"])  # the input is never mutated
 
 
-def test_gate_closed_drops_props_from_a_component():
+def test_gate_closed_drops_props_from_a_component(gate_closed):
     comp, findings = _strip(variant="thermometer", targetField="t", targetStrip=True)
     assert not PROPS & set(comp)
     assert findings

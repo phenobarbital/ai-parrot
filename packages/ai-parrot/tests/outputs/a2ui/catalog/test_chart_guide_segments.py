@@ -8,25 +8,31 @@ from parrot.outputs.a2ui.catalog.parrot.guide import GUIDE_MAX_CHARS, build_guid
 
 TARGETS = "`targetField`"
 TILES = "`iconMap`"
+#: The 1.8.0 production set (every FEAT-1091 gate closed); the closed path stays tested by pinning it.
+GATES_1_8_0 = frozenset(
+    {"cross-filter", "filterbar-v2", "nested-grouping", "overlays", "ratio-subtotals", "grouped-interactions",
+     "micro-charts", "map-regions", "drill", "tabs", "selection"}
+)
 
 
 def test_segments_are_authored_in_the_raw_text():
     assert "⟦thermometer-targets|" in CHART_INSTRUCTIONS and "⟦category-tiles|" in CHART_INSTRUCTIONS
 
 
-def test_segments_hidden_while_closed():
+def test_segments_hidden_while_closed(monkeypatch):
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0)
     text = ix.render_instructions(CHART_INSTRUCTIONS)
     assert TARGETS not in text and TILES not in text and "⟦" not in text
 
 
 def test_thermometer_segment_shown_when_open(monkeypatch):
-    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {ix.MICRO_CHARTS, ix.THERMOMETER_TARGETS})
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0 | {ix.THERMOMETER_TARGETS})
     text = ix.render_instructions(CHART_INSTRUCTIONS)
     assert TARGETS in text and "`targetStrip`" in text and TILES not in text
 
 
 def test_tiles_segment_shown_when_open(monkeypatch):
-    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {ix.CATEGORY_TILES})
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0 | {ix.CATEGORY_TILES})
     text = ix.render_instructions(CHART_INSTRUCTIONS)
     assert TILES in text and "`totalTile`" in text and TARGETS not in text
 
@@ -37,5 +43,11 @@ def test_thermometer_segment_needs_micro_charts(monkeypatch):
 
 
 def test_guide_fits_with_both_gates_open():
-    features = frozenset(ix.ENABLED_FEATURES | {ix.THERMOMETER_TARGETS, ix.CATEGORY_TILES})
+    features = frozenset(GATES_1_8_0 | {ix.THERMOMETER_TARGETS, ix.CATEGORY_TILES})
     assert len(build_guide(features)) <= GUIDE_MAX_CHARS
+
+
+def test_segments_shown_in_the_released_catalog():
+    text = ix.render_instructions(CHART_INSTRUCTIONS)
+    assert TARGETS in text and TILES in text and "⟦" not in text
+    assert len(build_guide()) <= GUIDE_MAX_CHARS

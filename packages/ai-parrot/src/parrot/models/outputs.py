@@ -404,6 +404,25 @@ class StructuredChartConfig(BaseModel):
             plotted against the same scale as a count of events sits flat on
             the floor of the chart and shows nothing. Declaring it beats
             leaving a renderer to guess which series share a scale.
+        category_order: Category values in colour-assignment order (theme categorical
+            role; the first 8 are coloured, the rest 'Others').
+        neutral_values: Category values drawn in the theme's neutral colour.
+        legend_position: Legend placement, "bottom" or "right".
+        series_domain: Colour domain (a category column name) the series belong to.
+        tone: Single theme hue for a chart without per-category colours:
+            "primary", "neutral", "positive" or "negative".
+        legend_values: Values shown next to each legend entry: "value", "pct" or
+            "value-pct".
+        target_field: Variant "thermometer": column with each category's target, in
+            the unit of ``y``.
+        category_header: Variant "thermometer": draw the x labels as a descriptive bar
+            above the tubes.
+        target_strip: Variant "thermometer": Target / Delta strip under the tubes;
+            needs ``target_field``.
+        icon_map: Variant "tiles": x value to icon name ('<prefix>:<name>').
+        default_icon: Variant "tiles": icon for values missing from ``icon_map``.
+        total_tile: Variant "tiles": add a highlighted total tile; a string sets its
+            label.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -892,6 +911,22 @@ class MapLayer(BaseModel):
             canonical CSS color name (e.g. ``"red"``, ``"blue"``) or a hex string
             (e.g. ``"#1f77b4"``). ``None`` = the frontend uses its default marker
             color.
+        label: Display name of the layer (legend, layer control); default is ``layer``.
+        category_order: ``color_field`` values in colour-assignment order (theme
+            categorical role; the first 8 are coloured, the rest 'Others').
+        neutral_values: ``color_field`` values drawn in the theme's neutral colour.
+        intensity_field: Region layers with ``color_field``: numeric 0..1 column
+            lightening or darkening each region's hue.
+        marker_shape: Point marker shape, "dot" or "flag".
+        toggle: List the layer in the map's layer control.
+        visible: Initial visibility of a toggle layer; default true.
+        aggregate: Region layers: group the filtered rows by ``region_field`` into a
+            hue and measures.
+        tone: Single hue of a region layer without ``color_field``/``split_fields``
+            (theme role).
+        split_fields: Insets framings: vertical bands per region, widths proportional
+            to these numeric fields.
+        split_domain: Colour domain (a category column name) of the band labels.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -1063,6 +1098,9 @@ class StructuredMapConfig(BaseModel):
         title: Short map title.
         description: Short prose description.
         explanation: Longer LLM-authored prose explanation of the spatial result.
+        legend_placement: Legend placement, "overlay" or "side".
+        base_layer_attribution: Attribution text of the base layer.
+        framing: "geo" (default) or a static insets picture of region layers.
     """
 
     model_config = ConfigDict(populate_by_name=True)

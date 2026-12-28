@@ -393,13 +393,14 @@ Instruction prose uses conjunctions such as `⟦cross-filter+!grouped-interactio
    "args": {"column": "region", "values": [{"path": "/$event/row/region"}]}}}}}
 ```
 
-## Catalog 1.9.0 candidate (FEAT-985: coverage, report and dashboard parity — closed)
+## Catalog 1.9.0 (FEAT-985: coverage, report and dashboard parity — open)
 
-FEAT-985 adds the props a coverage map, a report table/donut and a dashboard need, behind **three closed gates**:
-`map-parity`, `report-parity` and `dashboard-parity`. While they are closed the exported artifact, its lock and every
-instruction text are byte-identical to 1.8.0: `offered_schema` strips each prop (and the `$defs` / enum values they
-add), conformance drops each one as `UNKNOWN_PROP`, and the `⟦gate|…⟧` guide segments are hidden. The release opens all
-three together (one `ENABLED_FEATURES` change plus the 1.9.0 regeneration, D19). **No prop takes a colour value**: colours
+FEAT-985 adds the props a coverage map, a report table/donut and a dashboard need, behind **three gates**:
+`map-parity`, `report-parity` and `dashboard-parity`, **open since parrot-catalog 1.9.0** (one `ENABLED_FEATURES`
+change plus one regeneration, D19, carried out by FEAT-1091 TASK-6853 together with `thermometer-targets` and
+`category-tiles`). While a gate is closed (the 1.8.0 state the closed-path tests pin) the exported artifact, its lock
+and every instruction text are byte-identical to 1.8.0: `offered_schema` strips each prop (and the `$defs` / enum
+values they add), conformance drops each one as `UNKNOWN_PROP`, and the `⟦gate|…⟧` guide segments are hidden. **No prop takes a colour value**: colours
 are tenant theme roles (primary / neutral / categorical / intensity / positive / negative). `categoryColors` is
 **refused** by design: it is in no schema and conformance drops it as `UNKNOWN_PROP` in every phase.
 
@@ -407,7 +408,7 @@ The gates nest through `_interactions._GATE_REQUIRES`, read at call time by `_ga
 `map-regions`; `dashboard-parity` needs `map-parity` and `report-parity`. `render_instructions` resolves each term with
 `_gate_open`, so a `⟦map-parity|…⟧` segment hides exactly like the props.
 
-### Map parity (`map-parity`, closed; requires `map-regions`)
+### Map parity (`map-parity`, open (1.9.0); requires `map-regions`)
 
 `MapLayer` gains `label`, `category_order` (`categoryOrder`, ≤ 64 strings), `neutral_values` (`neutralValues`, ≤ 8),
 `intensity_field` (`intensityField`, a numeric 0..1 column lightening/darkening each region's hue), `marker_shape`
@@ -428,7 +429,7 @@ The D6 filter rule **replaces** "page and overlay filters do not narrow the map"
 narrows a Map only when it lists the Map in `targets`, and then each layer whose rows carry the filter's column (others
 untouched); overlay filters follow the same rule. While the gate is closed the old sentence stays (`⟦overlays+!map-parity|…⟧`).
 
-### Report parity (`report-parity`, closed)
+### Report parity (`report-parity`, open (1.9.0))
 
 `StructuredChartConfig` gains `category_order` / `neutral_values` (same caps), `legend_position` (`legendPosition`,
 'bottom' | 'right'), `series_domain` (`seriesDomain`, the category column the `y` series come from) and widens
@@ -438,7 +439,7 @@ untouched); overlay filters follow the same rule. While the gate is closed the o
 count. The gate constant is `REPORT_PARITY`; the helpers `_check_report_table` and `_check_chart_parity` live in
 `_conformance.py`.
 
-### Dashboard parity (`dashboard-parity`, closed; requires both)
+### Dashboard parity (`dashboard-parity`, open (1.9.0); requires both)
 
 - `KPICard.sparkline` ('bars' | 'line'; needs `series`) — the gate's schema marker.
 - `StructuredChartConfig.tone` (`primary | neutral | positive | negative`, single-series non-category charts only) and
@@ -500,7 +501,7 @@ The ungated `photo_gallery` example is fixture-only too.
 `ratio-subtotals` and `grouped-interactions` are opened later by a one-line `ENABLED_FEATURES` change once
 navigator-svelte computes Σn/Σd and emits group-row clicks.
 
-### Thermometer targets (`thermometer-targets`, closed; requires `micro-charts`)
+### Thermometer targets (`thermometer-targets`, open (1.9.0); requires `micro-charts`)
 
 FEAT-1091. Three Chart props that only mean something with `variant: "thermometer"`: `targetField` (the column holding
 each category's target, same unit as `y`; a ratio when `valueFormat` is `percent`), `categoryHeader` (draw the `x`
@@ -512,7 +513,7 @@ labels as a descriptive bar above the tubes) and `targetStrip` (a Target / Delta
 - **Open:** `_check_thermometer_targets` soft-drops (`INVALID_PROP_VALUE`) the props off `variant: "thermometer"`, and
   `targetStrip` without `targetField`. Findings are soft; nothing fails hard.
 
-### Category tiles (`category-tiles`, closed)
+### Category tiles (`category-tiles`, open (1.9.0))
 
 FEAT-1091. `variant: "tiles"` draws one tile per `x` with the sum of `y` and an icon. Props: `iconMap` (`x` value ->
 icon name `<prefix>:<name>`, e.g. `lucide:briefcase`, at most 64 entries), `defaultIcon` (same pattern, for values
@@ -527,8 +528,8 @@ only: the props never carry a colour value. The gate is `CATEGORY_TILES`, with `
   but `tiles` is the one variant that does emit `pointClick` (for example `openOverlay` with the people list), while
   `category-tiles` is open.
 
-Both gates are opened together with the other pending gates by the catalog 1.9.0 regeneration (TASK-6853), once
-navigator-svelte renders them; until then they are closed and the exported artifact is unchanged.
+Both gates were opened together with the three FEAT-985 gates by the catalog 1.9.0 regeneration (FEAT-1091 TASK-6853),
+after navigator-svelte FEAT-1171 rendered them; the closed path is still tested by pinning the 1.8.0 gate set.
 
 ## Usage Examples
 
@@ -563,8 +564,8 @@ scripts/a2ui/measure_first_shot.py --features cross-filter`; `--dry-run` exercis
   and `report-parity` (and `map-parity` needs `map-regions`).
 - **DataAgent sees the new Chart fields regardless of gates.** `bots/data.py` builds `StructuredChartConfig` directly, so
   its model gets `categoryOrder`, `tone`, ... even while closed; the catalog strip and conformance are what hide them.
-- The FEAT-985 release opens all three gates together with the 1.9.0 regeneration (D19); until then this page's
-  "closed" status holds and `Narrative` does not exist for validation.
+- The FEAT-985 release opened all three gates together with the 1.9.0 regeneration (D19); `Narrative` is offered and
+  validated since 1.9.0 (a catalog pinned to the 1.8.0 gate set again hides it).
 
 ## Related
 

@@ -16,6 +16,10 @@ from parrot.outputs.a2ui.models import Component
 LLM = ProducerOrigin.LLM
 PROPS = {"iconMap", "defaultIcon", "totalTile"}
 BASE = {"type": "bar", "x": "k", "y": ["v"]}
+GATES_1_8_0 = frozenset(
+    {"cross-filter", "filterbar-v2", "nested-grouping", "overlays", "ratio-subtotals", "grouped-interactions",
+     "micro-charts", "map-regions", "drill", "tabs", "selection"}
+)
 
 
 def _variant_values(schema: dict) -> set[str]:
@@ -35,6 +39,15 @@ def _strip(**kw):
 
 
 @pytest.fixture
+def gate_closed(monkeypatch):
+    """The 1.8.0 production state: every FEAT-1091 gate closed (the closed path stays tested)."""
+    clear_model_cache()
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0)
+    yield
+    clear_model_cache()
+
+
+@pytest.fixture
 def gate_open(monkeypatch):
     clear_model_cache()
     monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {ix.CATEGORY_TILES})
@@ -45,11 +58,10 @@ def gate_open(monkeypatch):
 def test_gate_constants_and_production_state():
     assert ix.CATEGORY_TILES == "category-tiles"
     assert set(ix.CATEGORY_TILE_PROPS) == PROPS and ix.CATEGORY_TILE_VARIANTS == ("tiles",)
-    assert ix.CATEGORY_TILES not in ix.ENABLED_FEATURES  # closed until navigator-svelte renders it
+    assert ix.CATEGORY_TILES in ix.ENABLED_FEATURES  # open since catalog 1.9.0 (navigator-svelte FEAT-1171)
 
 
-def test_tiles_gated():
-    clear_model_cache()
+def test_tiles_gated(gate_closed):
     offered = ix.offered_schema("Chart", CHART_SCHEMA)
     assert "tiles" not in _variant_values(offered) and not PROPS & set(offered["properties"])
     assert "tiles" in _variant_values(CHART_SCHEMA) and PROPS <= set(CHART_SCHEMA["properties"])
@@ -85,7 +97,7 @@ def test_icon_names_and_map_size():
     assert len(StructuredChartConfig.model_validate({**BASE, "iconMap": ok}).icon_map) == 64
 
 
-def test_gate_closed_drops_variant_and_props():
+def test_gate_closed_drops_variant_and_props(gate_closed):
     comp, findings = _strip(variant="tiles", iconMap={"A": "lucide:box"}, totalTile=True)
     assert "variant" not in comp and not PROPS & set(comp)
     assert findings
