@@ -73,3 +73,11 @@ Do not change `ComplexityPolicy` or any Python file: the code default stays 0.
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_mcp_local.py -q`
 
 ## Completion Note
+
+Both shipped YAML files set `cheap_max_points: 1` and the wiki page states the code default (0) and the shipped
+value (1). No Python file changed. Merge validation `84a676aa:HF2:merge` passed (exit 0, 2 tests); the coder also
+reported 254 passed across `test_mcp_local.py`, `test_roster.py` and `test_toolkit.py`. No review fixes.
+
+Reuse Assessment: edits the existing `complexity.cheap_max_points` key; no new code.
+
+Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1
