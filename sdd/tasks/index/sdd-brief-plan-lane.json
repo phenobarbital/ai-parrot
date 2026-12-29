@@ -123,14 +123,14 @@
       "feature_id": "FEAT-1092",
       "feature": "sdd-brief-plan-lane",
       "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: the index header field `spec` already exists; no other task modifies sdd-done.md.",
       "assigned_to": null,
-      "started_at": "2026-12-29T00:23:56+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6859-sdd-done-indexed-document.md"
     },
@@ -141,7 +141,7 @@
       "feature_id": "FEAT-1092",
       "feature": "sdd-brief-plan-lane",
       "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -152,7 +152,7 @@
       "parallel": true,
       "parallelism_notes": "names sdd/templates/plan.md from TASK-6856, the .plan.md path of BriefMeta.brief_path from TASK-6855, and runs jira prepare on a plan, accepted since TASK-6858 (jira_auto.py)",
       "assigned_to": null,
-      "started_at": "2026-12-29T00:23:56+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6860-sdd-brief-plan-lane-procedure.md"
     },
@@ -163,7 +163,7 @@
       "feature_id": "FEAT-1092",
       "feature": "sdd-brief-plan-lane",
       "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -173,7 +173,7 @@
       "parallel": true,
       "parallelism_notes": "documents step 7b of sdd-brief.md from TASK-6860 and the closing step of sdd-done.md from TASK-6859; shares tests/sdd_scripts/test_sdd_brief_command_contract.py with TASK-6860",
       "assigned_to": null,
-      "started_at": "2026-12-29T00:23:56+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6861-plan-lane-docs.md"
     }
