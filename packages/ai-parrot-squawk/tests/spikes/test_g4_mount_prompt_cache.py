@@ -13,7 +13,7 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("PARROT_SPIKE") != "1" or os.environ.get("PARROT_TEST_REAL_LLM") != "1",
     reason="spike: set PARROT_SPIKE=1 and PARROT_TEST_REAL_LLM=1",
 )
-SPIKE = Path(__file__).resolve().parents[4] / "sdd/state/FEAT-746/spikes/G4-mount-prompt-cache/spike.py"
+SPIKE = Path(__file__).with_name("g4_mount_prompt_cache.py")
 
 
 def _load_spike():
