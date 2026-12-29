@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1093 — Acceptance and coverage for sdd-done
 **Spec**: `sdd/specs/sdd-acceptance.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6864
@@ -235,5 +235,15 @@ Use the test cases and fixtures in the file blocks above. Test immutable replay,
 
 ## Completion Note
 
-(Pending. Earlier blockers on check identity, freshness, a missing import, deferred check binding and the
-history schema were resolved by the owner on 2026-12-29; see Key Constraints and spec §2.)
+
+- Task: TASK-6866
+- Feature: sdd-acceptance
+- Implementation SHA: 41196a0033e2aedd4dbb321ca04c035bfcdd4835
+- Closed at (UTC): 2026-12-29T14:25:44+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 · Duration: 660s · Tokens: n/a |
