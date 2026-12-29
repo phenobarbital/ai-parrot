@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scripts.sdd.brief_meta import parse_brief
+import pytest
+from pydantic import ValidationError
+
+from scripts.sdd.brief_meta import BriefMeta, parse_brief
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TEMPLATE = _REPO_ROOT / "sdd/templates/brief.md"
@@ -62,3 +65,36 @@ def test_template_carries_group_keys() -> None:
 
     assert "ledger_issues: []" in frontmatter
     assert "claim_actor: null" in frontmatter
+
+
+def _meta(**extra: object) -> dict[str, object]:
+    """Minimal valid brief frontmatter, plus ``extra`` keys."""
+    return {
+        "kind": "brief",
+        "slug": "demo-fix",
+        "key": "abc123",
+        "base_branch": "dev",
+        "source": {"type": "text", "ref": "demo"},
+        "created": "2026-12-29",
+        **extra,
+    }
+
+
+def test_brief_lane_defaults_to_brief() -> None:
+    """FEAT-1092 AC3: frontmatter without ``lane`` keeps the regular brief path."""
+    meta = BriefMeta.model_validate(_meta())
+    assert meta.lane == "brief"
+    assert meta.brief_path == "sdd/briefs/demo-fix.brief.md"
+
+
+def test_brief_lane_plan_moves_the_document_path() -> None:
+    """FEAT-1092 AC3: ``lane: plan`` only changes the document path."""
+    meta = BriefMeta.model_validate(_meta(lane="plan"))
+    assert meta.brief_path == "sdd/briefs/demo-fix.plan.md"
+    assert meta.index_path == "sdd/briefs/demo-fix.index.json"
+
+
+def test_brief_lane_rejects_unknown() -> None:
+    """FEAT-1092 AC3: any other lane fails validation."""
+    with pytest.raises(ValidationError):
+        BriefMeta.model_validate(_meta(lane="other"))
