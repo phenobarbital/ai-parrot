@@ -119,3 +119,12 @@ def test_plan_lane_is_documented() -> None:
         if line.startswith("| `/sdd-brief <source>` |")
     )
     assert "--plan" in row
+
+
+def test_plan_lane_stages_only_existing_paths_and_revalidates_review_fixes() -> None:
+    """AC9: an inline run has no tasks/ directory to stage, and review fixes are validated before the push."""
+    lane = _plan_lane()
+    assert "`sdd/briefs/<slug>/tasks/` only for *Launch worker*" in lane
+    assert "stop and do not push" in lane
+    assert "Commit the fixes and run step 3 again" in lane
+    assert "Commit what lint changed" not in lane

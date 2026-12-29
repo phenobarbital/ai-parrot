@@ -150,6 +150,9 @@ no worktree.
    - The index has exactly one task, `HOTFIX-<KEY>-1`. For *Implement here* its `file` is the plan itself and
      nothing is written under `sdd/briefs/<slug>/tasks/`. For *Launch worker* write one task file from
      `sdd/templates/task.md` as step 10 does and point `file` at it: the coder engine cannot read a plan.
+   - Step 11 stages `sdd/briefs/<slug>.plan.md`, `sdd/briefs/<slug>.index.json` and the Jira intent, plus
+     `sdd/briefs/<slug>/tasks/` only for *Launch worker*: `git add` refuses a missing path and then stages
+     nothing. When `git add` or `git commit` fails, stop and do not push.
    - The commit message is `sdd: add plan for <KEY> — <slug>`.
 4. ***Launch worker***: continue at step 12, unchanged.
 5. ***Implement here***, inside `<wt>`:
@@ -160,12 +163,15 @@ no worktree.
       plan lists; a new file is a departure and is added to its table first.
    3. Run every `## Validation Commands` entry, then `parrot sdd lint check --worktree <wt> --base
       origin/<base_branch> --path <file>` (repeat `--path` per listed file) and `parrot sdd lint apply` with the
-      same arguments. Commit what lint changed and rerun the validation commands.
+      same arguments. `lint apply` commits its own edits: read its report and exit code, then rerun the
+      validation commands.
    4. When the index header says `review_profile: full`, run one `code-reviewer` subagent with a neutral brief: the
       diff, the plan's requirements and the question whether the diff satisfies them, never your own assessment.
       Mark each finding CONFIRM (fix it), REJECT (with the reason) or ESCALATE (ask the owner). `light` skips this.
+      Commit the fixes and run step 3 again. Do not go on while an escalated finding is unanswered.
    5. Fill in `## Completion Note`, run `parrot sdd task close HOTFIX-<KEY>-1 <slug> verified` from `<wt>`, and
-      check that `git -C <wt> status --short` lists the plan and the index as staged. Commit
+      check that `git -C <wt> status --short` lists the plan and the index as staged and no other tracked change.
+      Commit
       `sdd: complete HOTFIX-<KEY>-1 — <title>` and push the branch.
    6. Skip step 12 and finish with `/sdd-done <KEY>`, which opens the PR; never open it here.
 
