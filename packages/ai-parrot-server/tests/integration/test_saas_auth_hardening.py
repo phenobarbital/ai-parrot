@@ -45,12 +45,15 @@ from datetime import UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import jwt
 import pytest
-from aiohttp import web
+from aiohttp import WSMsgType, WSServerHandshakeError, web
 from navigator_auth import AuthHandler
+from navigator_auth.abac.context import bearer_context_from_claims
 from navigator_auth.conf import AUTH_SESSION_OBJECT, exclude_list
 from parrot import conf
 from parrot.auth.permission import PermissionContext, UserSession
+from parrot.core.ws_auth import TokenValidator
 from parrot.handlers.crew.execution_handler import CrewExecutionHandler
 from parrot.handlers.crew.execution_history_handler import CrewExecutionHistoryHandler
 from parrot.handlers.crew.handler import CrewHandler
@@ -808,3 +811,172 @@ class TestWsTurnRevalidation:
         assert second[0]["message"] == message
         assert stream_boundary.bot.turns == 1
         assert stream_boundary.bot.tool_calls == 1
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1089 AC 8: the stream WebSocket admits only the user's own Navigator
+# token and validates it again with the active IdP before every turn.
+# ---------------------------------------------------------------------------
+
+
+_RESOURCE_URL = "https://agents.example.test"
+_OWN_CLAIMS = {"user_id": "alice", "jti": "own-1"}
+_FOREIGN_CREDENTIALS = {
+    "delegated": {
+        "user_id": "alice",
+        "jti": "oauth-1",
+        "client_id": "third-party",
+        "aud": ["user", _RESOURCE_URL],
+        "scope": "default read write",
+    },
+    "machine": {"jti": "app-1", "client_id": "service", "aud": "app"},
+    "impersonation": {**_OWN_CLAIMS, "act": {"user_id": "admin"}},
+    "no_subject": {"jti": "anonymous-1"},
+}
+
+
+class _Idp:
+    """Controllable IdP: real JWT signatures under a key a test can retire."""
+
+    def __init__(self) -> None:
+        self.key = "k1" * 32
+
+    def token(self, claims: dict) -> str:
+        return jwt.encode(claims, self.key, algorithm="HS256")
+
+    def decode_token(self, code: str):
+        return None, jwt.decode(code, self.key, algorithms=["HS256"], options={"verify_aud": False})
+
+
+class _IdpAuth:
+    """The parts of navigator-auth's handler that decide whether a token is admitted."""
+
+    def __init__(self) -> None:
+        self._idp = _Idp()
+        self.revoked = False
+        self.unavailable = False
+        self.enabled = True
+
+    async def _token_is_revoked(self, payload: dict) -> bool:
+        if self.unavailable:
+            raise web.HTTPServiceUnavailable(reason="Authentication temporarily unavailable")
+        return self.revoked
+
+    async def _user_enabled(self, request: web.Request, payload: dict) -> bool:
+        return self.enabled
+
+    async def get_session_user(self, session):
+        return SimpleNamespace(id="alice")
+
+
+@pytest.fixture
+def token_boundary(monkeypatch, stream_boundary):
+    """``stream_boundary`` where a bearer header is admitted the way navigator-auth does.
+
+    The middleware accepts any correctly signed token, delegated ones included,
+    and the service has a resource URL: only the stream handler can refuse them.
+    """
+    auth = _IdpAuth()
+    stream_boundary.app["auth"] = auth
+    stream_boundary.app["authdb"] = object()
+    monkeypatch.setattr("parrot.handlers.navigator_access.config", SimpleNamespace(get=lambda key: _RESOURCE_URL))
+
+    @web.middleware
+    async def _bearer_auth(request: web.Request, handler):
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        if scheme == "Bearer":
+            _, claims = auth._idp.decode_token(code=token)
+            request["auth_mechanism"] = "bearer"
+            request["userdata"] = claims
+            request["auth_bearer_context"] = bearer_context_from_claims(claims)
+        return await handler(request)
+
+    stream_boundary.app.middlewares.append(_bearer_auth)
+    stream_boundary.auth = auth
+    return stream_boundary
+
+
+def _credentials(transport: str, token: str) -> dict:
+    """``ws_connect`` arguments presenting ``token`` as a header or a subprotocol."""
+    if transport == "header":
+        return {"headers": {"Authorization": f"Bearer {token}"}}
+    return {"protocols": ("jwt", token)}
+
+
+class TestStreamWsOwnTokenOnly:
+    """Delegated and machine credentials never open the socket; a lost token never runs a turn."""
+
+    @pytest.mark.parametrize("transport", ["header", "subprotocol"])
+    @pytest.mark.parametrize("kind", list(_FOREIGN_CREDENTIALS))
+    async def test_foreign_credential_is_refused(self, aiohttp_client, token_boundary, transport, kind):
+        token = token_boundary.auth._idp.token(_FOREIGN_CREDENTIALS[kind])
+        client = await aiohttp_client(token_boundary.app)
+
+        with pytest.raises(WSServerHandshakeError) as refused:
+            await client.ws_connect("/bots/bot-1/stream/ws", **_credentials(transport, token))
+
+        assert refused.value.status == 401
+        token_boundary.app["bot_manager"].get_user_bot.assert_not_awaited()
+
+    @pytest.mark.parametrize("transport", ["header", "subprotocol"])
+    @pytest.mark.parametrize("failure", ["revoked", "retired_key", "idp_unavailable", "user_disabled"])
+    async def test_stream_ws_rechecks_each_turn(self, aiohttp_client, token_boundary, transport, failure):
+        auth = token_boundary.auth
+        token = auth._idp.token(_OWN_CLAIMS)
+        client = await aiohttp_client(token_boundary.app)
+
+        async with client.ws_connect("/bots/bot-1/stream/ws", **_credentials(transport, token)) as ws:
+            await ws.receive_json(timeout=5)
+            first = await _ws_turn(ws)
+            if failure == "revoked":
+                auth.revoked = True
+            elif failure == "retired_key":
+                auth._idp.key = "k2" * 32
+            elif failure == "idp_unavailable":
+                auth.unavailable = True
+            else:
+                auth.enabled = False
+            second = await _ws_turn(ws)
+            closing = await ws.receive(timeout=5)
+
+        assert first[-1]["type"] == "stream_complete"
+        assert [(frame["type"], frame["message"]) for frame in second] == [("error", "Access denied")]
+        assert (closing.type, closing.data) == (WSMsgType.CLOSE, 1008)
+        assert token_boundary.bot.turns == 1
+        assert token_boundary.bot.tool_calls == 1
+
+    async def test_new_socket_after_refusal_starts_clean(self, aiohttp_client, token_boundary):
+        auth = token_boundary.auth
+        client = await aiohttp_client(token_boundary.app)
+        old_token = auth._idp.token(_OWN_CLAIMS)
+        auth._idp.key = "k2" * 32
+
+        with pytest.raises(Exception):
+            await client.ws_connect("/bots/bot-1/stream/ws", **_credentials("subprotocol", old_token))
+        async with client.ws_connect(
+            "/bots/bot-1/stream/ws", **_credentials("header", auth._idp.token(_OWN_CLAIMS))
+        ) as ws:
+            await ws.receive_json(timeout=5)
+            frames = await _ws_turn(ws)
+
+        assert frames[-1]["type"] == "stream_complete"
+        assert token_boundary.bot.turns == 1
+
+
+class TestTokenValidatorFailsClosed:
+    """An injected validator's rejection is final; Navigator needs the request."""
+
+    async def test_injected_rejection_does_not_reach_the_idp(self):
+        auth = _IdpAuth()
+        request = SimpleNamespace(app={"auth": auth})
+        token = auth._idp.token(_OWN_CLAIMS)
+
+        assert await TokenValidator(validator_func=lambda _: None).validate(token, request=request) is None
+        assert (await TokenValidator().validate(token, request=request)).user_id == "alice"
+
+    async def test_navigator_token_without_request_is_refused(self):
+        from navigator_auth.conf import AUTH_JWT_ALGORITHM, SECRET_KEY
+
+        token = jwt.encode(_OWN_CLAIMS, SECRET_KEY, algorithm=AUTH_JWT_ALGORITHM)
+
+        assert await TokenValidator().validate(token) is None
