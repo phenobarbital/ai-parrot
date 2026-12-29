@@ -226,7 +226,7 @@
       "feature_id": "FEAT-1095",
       "feature": "a2ui-catalog-section-cards",
       "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -241,8 +241,9 @@
       ],
       "assigned_to": null,
       "started_at": "2026-12-29T21:13:23+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6887-docs-wiki.md"
+      "completed_at": "2026-12-29T21:53:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6887-docs-wiki.md",
+      "verification": "verified"
     }
   ]
 }
