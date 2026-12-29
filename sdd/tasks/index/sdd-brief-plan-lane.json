@@ -1,0 +1,177 @@
+{
+  "feature": "sdd-brief-plan-lane",
+  "feature_id": "FEAT-1092",
+  "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-29T00:20:45+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/sdd_scripts/test_brief_template_contract.py",
+          "tests/sdd_scripts/test_brief_scaffold_integration.py",
+          "tests/sdd_scripts/test_sdd_brief_command_contract.py",
+          "tests/sdd_scripts/test_sdd_brief_twin_contract.py",
+          "tests/sdd_scripts/test_sdd_done_brief_contract.py",
+          "tests/sdd_scripts/test_check_asset_sync.py",
+          "packages/ai-parrot/tests/sdd/test_brief_flow_meta.py",
+          "packages/ai-parrot/tests/sdd/test_jira_auto.py",
+          "packages/ai-parrot/tests/sdd/test_installer.py",
+          "packages/ai-parrot/tests/sdd/test_no_repo_script_refs.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:37b4a7ccb90a7b54055dbde206a21b17332443cee08f8dae325ff9108d9ea269"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6855",
+      "slug": "brief-meta-lane-field",
+      "title": "BriefMeta lane field and document path",
+      "feature_id": "FEAT-1092",
+      "feature": "sdd-brief-plan-lane",
+      "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: adds BriefMeta.lane in brief_meta.py; no other task modifies that file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6855-brief-meta-lane-field.md"
+    },
+    {
+      "id": "TASK-6856",
+      "slug": "plan-template",
+      "title": "Plan template, shipped asset and scaffold round trip",
+      "feature_id": "FEAT-1092",
+      "feature": "sdd-brief-plan-lane",
+      "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6855"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs BriefMeta.lane from TASK-6855 (packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py); both modify tests/sdd_scripts/test_brief_template_contract.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6856-plan-template.md"
+    },
+    {
+      "id": "TASK-6857",
+      "slug": "worktree-sync-plan-base",
+      "title": "Resolve the base branch of a plan-lane worktree",
+      "feature_id": "FEAT-1092",
+      "feature": "sdd-brief-plan-lane",
+      "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: parse() already ignores unknown keys, so worktree_sync.py needs no symbol from the other tasks.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6857-worktree-sync-plan-base.md"
+    },
+    {
+      "id": "TASK-6858",
+      "slug": "jira-intent-plan-source",
+      "title": "Accept a plan as a Jira intent source",
+      "feature_id": "FEAT-1092",
+      "feature": "sdd-brief-plan-lane",
+      "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: only the suffix check in jira_auto.py changes; lane is ignored by parse_brief when absent.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6858-jira-intent-plan-source.md"
+    },
+    {
+      "id": "TASK-6859",
+      "slug": "sdd-done-indexed-document",
+      "title": "/sdd-done reads the document the brief index names",
+      "feature_id": "FEAT-1092",
+      "feature": "sdd-brief-plan-lane",
+      "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: the index header field `spec` already exists; no other task modifies sdd-done.md.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6859-sdd-done-indexed-document.md"
+    },
+    {
+      "id": "TASK-6860",
+      "slug": "sdd-brief-plan-lane-procedure",
+      "title": "/sdd-brief --plan procedure",
+      "feature_id": "FEAT-1092",
+      "feature": "sdd-brief-plan-lane",
+      "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6855",
+        "TASK-6856",
+        "TASK-6858"
+      ],
+      "parallel": true,
+      "parallelism_notes": "names sdd/templates/plan.md from TASK-6856, the .plan.md path of BriefMeta.brief_path from TASK-6855, and runs jira prepare on a plan, accepted since TASK-6858 (jira_auto.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6860-sdd-brief-plan-lane-procedure.md"
+    },
+    {
+      "id": "TASK-6861",
+      "slug": "plan-lane-docs",
+      "title": "Documentation — wiki/sdd-tooling/sdd/plan-lane.md",
+      "feature_id": "FEAT-1092",
+      "feature": "sdd-brief-plan-lane",
+      "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6859",
+        "TASK-6860"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents step 7b of sdd-brief.md from TASK-6860 and the closing step of sdd-done.md from TASK-6859; shares tests/sdd_scripts/test_sdd_brief_command_contract.py with TASK-6860",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6861-plan-lane-docs.md"
+    }
+  ]
+}
