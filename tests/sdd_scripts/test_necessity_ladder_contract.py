@@ -76,7 +76,7 @@ class TestNecessityLadderContract:
             (
                 "| Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |",
                 "Totals: <M> modules — reuse <a>",
-                "- [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites",
+                "- [ ] **AC4** No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites",
             ),
             where,
         )
