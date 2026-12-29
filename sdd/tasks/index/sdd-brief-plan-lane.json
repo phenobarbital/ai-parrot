@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-29T00:20:45+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-29T12:48:52+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -165,7 +165,7 @@
       "feature_id": "FEAT-1092",
       "feature": "sdd-brief-plan-lane",
       "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -176,8 +176,9 @@
       "parallelism_notes": "documents step 7b of sdd-brief.md from TASK-6860 and the closing step of sdd-done.md from TASK-6859; shares tests/sdd_scripts/test_sdd_brief_command_contract.py with TASK-6860",
       "assigned_to": null,
       "started_at": "2026-12-29T12:43:59+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6861-plan-lane-docs.md"
+      "completed_at": "2026-12-29T12:48:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6861-plan-lane-docs.md",
+      "verification": "verified"
     }
   ]
 }
