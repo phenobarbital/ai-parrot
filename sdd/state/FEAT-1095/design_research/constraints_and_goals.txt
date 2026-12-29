@@ -1,0 +1,14 @@
+- No ai-parrot release from us: Juan / Jesús publish versions. We open the PRs; prod gets it on their release.
+- parrot capability-gate pattern (FEAT-1091): a new capability ships closed, svelte renders it, then one export
+  opens it with a `PARROT_CATALOG_VERSION` bump (today `1.9.0`) and a regenerated `spec/parrot_catalog.json` +
+  lock.
+- Report Builder: `MAX_NAMED_DATASETS = 5` per page; detached panels hold at most `MAX_PANEL_WIDGETS = 6`
+  widgets; members reuse the page's named datasets (they do not count against the cap).
+- Mobile-first: verified at 375 px; no horizontal scroll; touch targets ≥ 44 px.
+- Renderer: semantic tokens only (no hex), dark/light parity, `ds-ratchet` must not regress.
+- Section cards work in every look (v1 and v2); v2 only styles them like the mock.
+- Every inner chart/table keeps its own interactions, widget menu (⋮: export, agent thread, expand) and data.
+- Title notes and totals follow the surface filters (cross-filter), like `KPICard.aggregate` does.
+- Branches: new Epson branches off `dev` in each repo; commits/pushes autonomous; PRs to `dev` only after asking.
+
+---
