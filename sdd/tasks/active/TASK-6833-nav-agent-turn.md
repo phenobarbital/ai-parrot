@@ -123,3 +123,14 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 ## Completion Note
 
 Pendiente de implementación y evidencia de validación.
+
+
+### Orchestrator note (2026-12-29): BLOCKED, needs a spec owner decision
+
+The coder (gpt-6.2-sol) stopped before editing. AC 5 requires no history write on denial. Denial at turn
+admission can be met in agent.py. Denial of a tool mid-turn cannot: `AbstractBot.ask_stream`
+(packages/ai-parrot/src/parrot/bots/base.py, around line 3127) saves partial output itself, and at least one
+client collects dispatch exceptions and continues the tool loop (ai-parrot-client-google client.py, around
+line 5446, per the coder; not re-verified). Decide: (a) AC 5 covers admission only, or (b) authorize a shared
+denial check before persistence, which extends this task beyond agent.py. TASK-6834, 6837, 6842 and 6849
+depend on this task.

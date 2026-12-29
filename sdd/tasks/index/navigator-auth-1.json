@@ -261,7 +261,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "blocked",
       "priority": "high",
       "effort": "M",
       "depends_on": [
