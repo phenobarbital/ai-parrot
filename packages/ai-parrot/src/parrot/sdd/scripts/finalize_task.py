@@ -337,7 +337,7 @@ def _note_section_span(text: str) -> tuple[int, int, int] | None:
     """
     start = body = None
     offset = 0
-    for raw, line in zip(text.splitlines(keepends=True), _mask_fences(text).split("\n")):
+    for raw, line in zip(text.splitlines(keepends=True), _mask_fences(text).split("\n"), strict=False):
         if start is None:
             if _NOTE_HEADING.match(line):
                 start, body = offset, offset + len(line)
