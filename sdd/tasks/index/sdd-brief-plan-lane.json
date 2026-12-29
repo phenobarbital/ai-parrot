@@ -84,7 +84,7 @@
       "feature_id": "FEAT-1092",
       "feature": "sdd-brief-plan-lane",
       "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -92,8 +92,9 @@
       "parallelism_notes": "No dependency: parse() already ignores unknown keys, so worktree_sync.py needs no symbol from the other tasks.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:23:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6857-worktree-sync-plan-base.md"
+      "completed_at": "2026-12-29T00:30:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6857-worktree-sync-plan-base.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6858",
