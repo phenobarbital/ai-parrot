@@ -196,6 +196,10 @@ do not run task closure again on base_branch and do not clean worktrees with unk
      even with `--force`: no feature push, PR, completion stamp or worktree removal; run the `on_failure`
      hooks as in step 4.6 before stopping
    - exit 2 (invalid) or 3 (stale): no writes and no allocation; correct the input and verify again
+   - `check` writes nothing: on exit 0 of a required feature (not `--dry-run`, `completed_at` unset), if the
+     latest `acceptance_rounds` event of any `obligation_key` lacks `outcome: passed`, run the `apply` call
+     below with `"packets": []` to record it, then verify again at the new HEAD and re-run `check`; a
+     `No blocked plan to apply.` answer means nothing could be recorded, so warn and continue
    - exit 1: send `{"verification": <same input>, "packets": [...]}` on stdin to
      `parrot sdd converge apply --feature <FEAT> --worktree <worktree> --base-checkout <base-checkout> --report-id <digest> --json`
      (`<base-checkout>`: a clean checkout of `base_branch`, not the feature worktree; a `missing` result

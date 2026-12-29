@@ -482,7 +482,7 @@ HEAD, the `report_id` and the evidence references as a `## Acceptance` section t
 
 | `ACCEPT_EXIT` (required feature) | Meaning | Action |
 |---|---|---|
-| `0` | clear, possibly with `unevidenced` warnings | continue to Step 6; recheck in 6.1 |
+| `0` | clear, possibly with `unevidenced` warnings | record a passed recheck (below), continue to Step 6; recheck in 6.1 |
 | `1` | actionable gaps | apply (below), then stop |
 | `2` | invalid input or mapping | no writes; report the diagnostics, stop, correct and rerun |
 | `3` | stale HEAD, index, spec mapping or dirty tracked files | no writes; rebuild the input from a fresh verification |
@@ -491,7 +491,20 @@ HEAD, the `report_id` and the evidence references as a `## Acceptance` section t
 opens a PR, stamps completion or removes the worktree. Before stopping, run the `on_failure` hooks
 (non-blocking, exit code ignored): `write_hook_context "acceptance check blocked"; parrot sdd closeout run --event on_failure --context "$HOOKS_DIR/context.json" --root "$WORKTREE_PATH" || true`
 
-**Apply (exit 1 only, never under `--dry-run`)** needs no confirmation. Write
+**Record a passed recheck (exit 0, required feature, never under `--dry-run`).** `check` writes nothing,
+so a repaired failure stays open in `acceptance_rounds` until `apply` records it:
+
+```bash
+jq '[.acceptance_rounds // [] | group_by(.obligation_key)[] | last | select(.outcome != "passed")] | length' \
+    "$WORKTREE_PATH/$INDEX"
+```
+
+On a nonzero count with `completed_at` unset, run the `apply` call below with `"packets": []` and this
+report ID. It commits only the recheck events (`paused`, no `task_ids`). That commit moves HEAD, so run
+the declared commands again, rebuild the input and check once more before continuing. If `apply` answers
+`No blocked plan to apply.`, nothing could be recorded: keep it as a warning and continue.
+
+**Apply (exit 1, never under `--dry-run`)** needs no confirmation. Write
 `$ACCEPT_DIR/apply.json` as `{"verification": <the same input>, "packets": [...]}`, then:
 
 ```bash
