@@ -201,6 +201,26 @@
       "completed_at": "2026-12-29T13:01:40+00:00",
       "file": "sdd/tasks/completed/TASK-6874-plan-lane-inline-commit-and-review-fixes.md",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-6875",
+      "slug": "plan-lane-output-section",
+      "title": "Plan lane — the report names the plan and its real next step",
+      "feature_id": "FEAT-1092",
+      "feature": "sdd-brief-plan-lane",
+      "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
+      "status": "in-progress",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6874"
+      ],
+      "parallel": false,
+      "parallelism_notes": "edits the same command file as TASK-6874; host-applied (protected .claude/commands)",
+      "assigned_to": null,
+      "started_at": "2026-12-29T13:05:28+00:00",
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6875-plan-lane-output-section.md"
     }
   ]
 }
