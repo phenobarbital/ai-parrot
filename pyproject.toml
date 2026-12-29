@@ -192,12 +192,13 @@ override-dependencies = [
 ]
 constraint-dependencies = [
     # Navigator stack floors for every resolution path (incl. transitive pulls
-    # from querysource): older navigator-auth/navigator-session fail to
-    # build on Python 3.13+, older navconfig/asyncdb have a stalled-asyncio bug.
+    # from querysource): older navconfig/asyncdb have a stalled-asyncio bug.
+    # navigator-auth 1.0.x has a pre-auth SQL injection fixed in 1.1.0; 1.1.1
+    # is the supported floor, 2.x is excluded until it is verified.
     "navconfig>=2.5.2",
     "asyncdb>=2.16.2",
-    "navigator-auth>=0.28.8",
-    "navigator-session>=1.0.1",
+    "navigator-auth>=1.1.1,<2",
+    "navigator-session>=1.2.0",
     # Security floors: prevent future resolutions from restoring vulnerable
     # transitive versions. OR-Tools 9.15 supports patched Protobuf 6.33.
     "protobuf>=6.33.5,<6.34",

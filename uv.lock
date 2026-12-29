@@ -49,8 +49,8 @@ constraints = [
     { name = "filelock", specifier = ">=4.3.0" },
     { name = "lxml-html-clean", specifier = ">=0.4.7" },
     { name = "navconfig", specifier = ">=2.5.2" },
-    { name = "navigator-auth", specifier = ">=0.28.8" },
-    { name = "navigator-session", specifier = ">=1.0.1" },
+    { name = "navigator-auth", specifier = ">=1.1.1,<2" },
+    { name = "navigator-session", specifier = ">=1.2.0" },
     { name = "opentelemetry-instrumentation", specifier = ">=0.60b0" },
     { name = "opentelemetry-instrumentation-aiohttp-client", specifier = ">=0.60b0" },
     { name = "opentelemetry-instrumentation-asgi", specifier = ">=0.60b0" },
@@ -961,10 +961,10 @@ requires-dist = [
     { name = "navconfig", extras = ["default"], specifier = ">=2.5.2" },
     { name = "navigator-api", extras = ["google", "uvloop"], marker = "sys_platform != 'darwin' and sys_platform != 'win32'", specifier = ">=3.2.2" },
     { name = "navigator-api", extras = ["locale"], specifier = ">=3.2.2" },
-    { name = "navigator-auth", specifier = ">=0.29.6" },
+    { name = "navigator-auth", specifier = ">=1.1.1,<2" },
     { name = "navigator-eventbus", specifier = ">=0.4.0" },
     { name = "navigator-eventbus", extras = ["grpc"], marker = "extra == 'grpc'" },
-    { name = "navigator-session", specifier = ">=1.0.1" },
+    { name = "navigator-session", specifier = ">=1.2.0" },
     { name = "networkx", specifier = ">=3.0" },
     { name = "networkx", marker = "extra == 'agents'", specifier = ">=3.0" },
     { name = "networkx", marker = "extra == 'agents-lite'", specifier = ">=3.0" },
@@ -1942,7 +1942,7 @@ requires-dist = [
     { name = "async-notify", marker = "extra == 'comm-center'", specifier = ">=1.6.0" },
     { name = "av", marker = "extra == 'screencast'", specifier = ">=13.0.0,<14.0.0" },
     { name = "click", marker = "extra == 'mcp'", specifier = ">=8.1.7" },
-    { name = "navigator-auth", extras = ["passkey"], marker = "extra == 'passkey'", specifier = ">=0.28.9" },
+    { name = "navigator-auth", extras = ["passkey"], marker = "extra == 'passkey'", specifier = ">=1.1.1,<2" },
     { name = "openpyxl", marker = "extra == 'comm-center'", specifier = ">=3.1.2,<=3.1.5" },
     { name = "packaging", specifier = ">=23.0" },
     { name = "pandas", marker = "extra == 'comm-center'", specifier = ">=2.2" },
@@ -8984,12 +8984,13 @@ uvloop = [
 
 [[package]]
 name = "navigator-auth"
-version = "0.29.8"
+version = "1.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiogoogle" },
     { name = "aiohttp" },
     { name = "aiohttp-cors" },
+    { name = "aiosmtplib" },
     { name = "asyncdb" },
     { name = "cryptography" },
     { name = "cython" },
@@ -8997,6 +8998,7 @@ dependencies = [
     { name = "msal" },
     { name = "navconfig" },
     { name = "navigator-api" },
+    { name = "navigator-eventbus" },
     { name = "navigator-session" },
     { name = "okta-jwt-verifier" },
     { name = "pycryptodome" },
@@ -9007,11 +9009,11 @@ dependencies = [
     { name = "python-slugify" },
     { name = "rncryptor" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3c/c5/07f4fb375ff72850dc2c907de448e6196bf91c1e7abf0ff24fb1665703f9/navigator_auth-0.29.8.tar.gz", hash = "sha256:1059da5065341dad5b3377145d88623cbf456ccdc997dc19f2f2e46ff35481be", size = 1345966, upload-time = "2026-12-21T01:47:34.819Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e1/4c/0c40028afafc6cdb252441f56b421f60f6541f3560a346ba27c1037a9e21/navigator_auth-1.1.1.tar.gz", hash = "sha256:fa29177ab10c6ec525357ee6592daf25e9ab7e0b0185ce0755f84512ca531007", size = 1888191, upload-time = "2026-12-29T02:59:35.145Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6a/9e/3a5251e3a8fe4f31632838247e24139c90506387d329ef0add8bd619fdd7/navigator_auth-0.29.8-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:a1609e381f2a9c27d7637f71a55fcb4b8d6bec7cc544a9f9fe7aa8822f65572a", size = 2595461, upload-time = "2026-12-21T01:47:21.408Z" },
-    { url = "https://files.pythonhosted.org/packages/3b/a2/eff69927dcebbadae7b384814a69a45eec3584a631882a58829320340a9e/navigator_auth-0.29.8-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:462312fdcd60af0dd4a27d2932b7a77a8709177eb39b4d0b17320a2c16d1bd8d", size = 2664888, upload-time = "2026-12-21T01:47:25.266Z" },
-    { url = "https://files.pythonhosted.org/packages/a9/f3/b616af93a86e3bd45089787b025b0ab21bf225c6d3a85441234834c5b404/navigator_auth-0.29.8-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:a5408f8d63df1400c140ba1e3f4fed0d8076183d94f4675fcbe6e95186c8af6d", size = 2603852, upload-time = "2026-12-21T01:47:28.972Z" },
+    { url = "https://files.pythonhosted.org/packages/56/83/f0f9dcf1456ce081af1d9f349c8112d79f295a68d503d80d4a104051a53e/navigator_auth-1.1.1-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:dd62903491a8c523633bf72390d09a9845f290da3b38cb29b3fa14e2570e6dba", size = 2829472, upload-time = "2026-12-29T02:59:21.621Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/6c/0951c948a22ee7b5dd5399d8b8908af6678be7fb7bcfa5ccc46de9149fae/navigator_auth-1.1.1-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:66dd16a060a5ce7eec63e9e6f1d1e6f12ee0abfeffa67605030d545536a9c696", size = 2898222, upload-time = "2026-12-29T02:59:25.779Z" },
+    { url = "https://files.pythonhosted.org/packages/27/08/f427542ee4509baca88ccd2ecf45db149cb1135146324b2e0ea03fb8478a/navigator_auth-1.1.1-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:9571206066ebcd176b1f5a20a3f2ee685cd222f9550944caf3eccdbd1721e3c0", size = 2837860, upload-time = "2026-12-29T02:59:29.279Z" },
 ]
 
 [package.optional-dependencies]
@@ -9042,7 +9044,7 @@ grpc = [
 
 [[package]]
 name = "navigator-session"
-version = "1.1.1"
+version = "1.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -9054,9 +9056,9 @@ dependencies = [
     { name = "python-datamodel" },
     { name = "redis" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ac/57/88f5b5c5f06eeca8c7a3bbab44566ebc9cba1d5a806a0771ab3404a7175f/navigator_session-1.1.1.tar.gz", hash = "sha256:391588ca53ec3e9afe63a4adf90effd64ad5d2cfb5b9b2c32043983713f4f003", size = 102519, upload-time = "2026-10-22T22:35:15.58Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/16/41d1c655a596f2f9bf9c2e2a3c47fd1d699289697a7d0cf369b77d5ba6f7/navigator_session-1.2.1.tar.gz", hash = "sha256:b055a62a9812783a5db9b4c186666cd0bf286296a86211db7ca46c76c735b75c", size = 110168, upload-time = "2026-12-23T23:51:17.957Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0f/96/d18fbd9b50e7e38e1c7bc49ba5452853932797a72031308668b5e8fca1bb/navigator_session-1.1.1-py3-none-any.whl", hash = "sha256:aab98281ac47394a41f686b40961ee720dcf13922ed41cde484fd5aed8f76b9c", size = 68064, upload-time = "2026-10-22T22:35:14.449Z" },
+    { url = "https://files.pythonhosted.org/packages/56/81/36707f47b6ed95657ffffd2158faaa754a97e1f42b9305e753b7f05a71c6/navigator_session-1.2.1-py3-none-any.whl", hash = "sha256:e8ed993333f81f0635faf96ba58636de5c4e29d6b30546b1f9c57d44f7e7279e", size = 69534, upload-time = "2026-12-23T23:51:16.824Z" },
 ]
 
 [[package]]
@@ -10288,7 +10290,7 @@ requires-dist = [
     { name = "jsonschema", marker = "extra == 'test'", specifier = ">=4.0" },
     { name = "lxml", specifier = ">=6.1.0" },
     { name = "markdown2", specifier = ">=2.5.0" },
-    { name = "navigator-auth", specifier = ">=0.28.0" },
+    { name = "navigator-auth", specifier = ">=1.1.1,<2" },
     { name = "pycountry", specifier = ">=23.0" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pypdf", marker = "extra == 'test'", specifier = ">=6.21.4" },

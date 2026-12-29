@@ -106,16 +106,11 @@ dependencies = [
     # can't build on Python 3.13+ and navconfig/asyncdb carry a stalled-asyncio
     # bug — never let the resolver fall back to them.
     "navconfig[default]>=2.5.2",
-    # navigator-auth<=0.20.9 passes a `PolicyEffect` enum (not a str) to the
-    # rs_pep Rust engine's `default_effect` arg, causing every ABAC/PBAC
-    # evaluation to fail-closed with a PyO3 TypeError. The latest AI-Parrot
-    # changes additionally require the 0.24.0 API surface; 0.28.0 builds on
-    # Python 3.13+; 0.28.3 keeps abac_middleware after the auth middlewares
-    # when PDP.setup() runs before AuthHandler.setup() (BotManager.setup()
-    # builds PBAC first). Loose upper bound on purpose; only the floor is enforced.
-    "navigator-auth>=0.29.6",
-    "navigator-session>=1.0.1",
-    # navigator-auth>=0.28 pulls pysaml2; pysaml2 7.5.1+ caps pyopenssl<24.3,
+    # navigator-auth floor 1.1.1: 1.0.x has a pre-auth SQL injection (fixed in
+    # 1.1.0) and 1.1.1 ships FEAT-144. 2.x is excluded until it is verified.
+    "navigator-auth>=1.1.1,<2",
+    "navigator-session>=1.2.0",
+    # navigator-auth pulls pysaml2; pysaml2 7.5.1+ caps pyopenssl<24.3,
     # which lets a plain pip resolve down to pyopenssl 22.0 — broken against
     # current cryptography (`lib has no attribute GEN_EMAIL`). The floor steers
     # the resolver to pysaml2 7.5.0 (uncapped).
