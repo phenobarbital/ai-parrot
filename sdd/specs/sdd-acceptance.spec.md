@@ -21,7 +21,7 @@ docs:
 **Feature ID**: FEAT-1093
 **Date**: 2026-12-29
 **Author**: Codex with Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 **Source**: `sdd/proposals/sdd-acceptance.brainstorm.md` (Option B)
 
