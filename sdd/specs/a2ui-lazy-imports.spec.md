@@ -9,7 +9,7 @@ tags: [a2ui, lazy-import, startup, infographic-recipes]
 
 **Feature ID**: FEAT-668
 **Date**: 2026-10-14
-**Author**: Jesus Lara
+**Author**: the maintainers
 **Status**: approved
 **Target version**: next minor
 
@@ -442,7 +442,7 @@ None.
 
 - [x] Should `catalog.base`'s import of `jsonschema` (pulled by `handlers/ui_surfaces.py:45`
       via `CatalogValidationError`) also be deferred? It registers nothing; left out of
-      scope unless importtime shows it matters. — *Owner: Jesus Lara*: left out of scope
+      scope unless importtime shows it matters. — *Owner: the maintainers*: left out of scope
 
 ---
 
@@ -473,4 +473,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-10-14 | Jesus Lara | Initial draft (from sys.meta_path import trace) |
+| 0.1 | 2026-10-14 | the maintainers | Initial draft (from sys.meta_path import trace) |

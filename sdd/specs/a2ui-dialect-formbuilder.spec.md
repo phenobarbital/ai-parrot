@@ -16,7 +16,7 @@ tags: [a2ui, formdesigner, dialect, export, extractor, translator]
 
 **Feature ID**: FEAT-650
 **Date**: 2026-10-10
-**Author**: Jesus Lara
+**Author**: the maintainers
 **Status**: approved
 **Target version**: parrot-formdesigner 1.3.0 / ai-parrot 1.x
 **Brainstorm**: `sdd/proposals/a2ui-dialect-formbuilder.brainstorm.md` (accepted, Option A)
@@ -985,11 +985,11 @@ Verified against: `e0d88994a` (dev, 2026-10-10)
 - [x] Which GET routes honour the dialect flag? — *Resolved in brainstorm*: only `/schema` and `/forms`. `GET /forms/{uid}` ALWAYS returns the raw `FormSchema` (it is the form's identity, used by PUT/PATCH/clone/admin UI).
 - [x] `onSchemaLoaded.schema_overrides` on the A2UI path of `GET /schema`? — *Resolved in brainstorm*: translate them — the A2UI response is a `createSurface` followed by `updateComponents`/`updateDataModel` envelopes derived from the overrides; overrides that cannot be mapped to a component are reported as warnings. (§7 translation table.)
 - [x] Import conflict policy — *Resolved in brainstorm*: 409 unless `?overwrite=true` (CLI `--overwrite`), same contract as `FormRegistry.register(overwrite=...)`; with overwrite the form is replaced and its version bumped.
-- [x] Bulk export granularity + `--all-tenants` — *Resolved by Jesus Lara (spec review 2026-10-10)*: `POST /forms/export` streams NDJSON (never a single array); the HTTP endpoint is single-tenant (route tenant); the CLI takes `--tenant` repeatably and there is NO `--all-tenants` in v1 because `FormRegistry.list_tenants()` is a cache view and `PostgresFormStorage` is per-tenant-schema (codex S7). `--all-tenants` is a follow-up once storage can enumerate tenants.
-- [x] Heuristic extractor: `Text` immediately before an unlabeled input — *Resolved by Jesus Lara (spec review 2026-10-10)*: used as that input's `label` with warning `label_inferred_from_text:<id>`; a `Text` that is the first child of a `Card` is the section title instead (§7 table).
-- [x] HTTP endpoint for JSON-Schema → A2UI translation in v1? — *Resolved by Jesus Lara (spec review 2026-10-10)*: YES — `POST {tp}/forms/translate`, stateless (never persists), body `{schema, form_id?, title?, locale?}`, answers the `createSurface` with the route tenant stamped; lives in M4 next to `export_forms` (§2 wire shapes, §3 M4, AC16).
+- [x] Bulk export granularity + `--all-tenants` — *Resolved by the maintainers (spec review 2026-10-10)*: `POST /forms/export` streams NDJSON (never a single array); the HTTP endpoint is single-tenant (route tenant); the CLI takes `--tenant` repeatably and there is NO `--all-tenants` in v1 because `FormRegistry.list_tenants()` is a cache view and `PostgresFormStorage` is per-tenant-schema (codex S7). `--all-tenants` is a follow-up once storage can enumerate tenants.
+- [x] Heuristic extractor: `Text` immediately before an unlabeled input — *Resolved by the maintainers (spec review 2026-10-10)*: used as that input's `label` with warning `label_inferred_from_text:<id>`; a `Text` that is the first child of a `Card` is the section title instead (§7 table).
+- [x] HTTP endpoint for JSON-Schema → A2UI translation in v1? — *Resolved by the maintainers (spec review 2026-10-10)*: YES — `POST {tp}/forms/translate`, stateless (never persists), body `{schema, form_id?, title?, locale?}`, answers the `createSurface` with the route tenant stamped; lives in M4 next to `export_forms` (§2 wire shapes, §3 M4, AC16).
 - [x] `click` dependency placement — *Resolved via codex S11*: core `dependencies` of parrot-formdesigner, so `parrot_formdesigner.cli` is importable standalone and the `parrot` lazy entry is a thin, cleanly-failing integration.
-- [x] Should `GET /forms` include `dialect` for DB-only rows? — *Resolved by Jesus Lara (spec review 2026-10-10)*: only for in-memory entries; DB-only summary rows omit the key (no `registry.get()` per row, no storage change). Clients needing the value use `GET /forms/{uid}`.
+- [x] Should `GET /forms` include `dialect` for DB-only rows? — *Resolved by the maintainers (spec review 2026-10-10)*: only for in-memory entries; DB-only summary rows omit the key (no `registry.get()` per row, no storage change). Clients needing the value use `GET /forms/{uid}`.
 
 ---
 
@@ -1037,5 +1037,5 @@ Summary: **11** confirmed (S1 partial: projection rejected, test adopted) · **0
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-10-10 | Jesus Lara | Initial draft from accepted brainstorm (Option A); §3 Q&A resolutions folded in; codex design research (11 suggestions) triaged into §2–§8 |
-| 0.2 | 2026-10-10 | Jesus Lara | §8 fully resolved: DB-only rows omit `dialect`; NDJSON + no `--all-tenants` confirmed; `Text`-as-label confirmed; `POST /forms/translate` ADDED to M4 (wire shape, handler, route, AC16) |
+| 0.1 | 2026-10-10 | the maintainers | Initial draft from accepted brainstorm (Option A); §3 Q&A resolutions folded in; codex design research (11 suggestions) triaged into §2–§8 |
+| 0.2 | 2026-10-10 | the maintainers | §8 fully resolved: DB-only rows omit `dialect`; NDJSON + no `--all-tenants` confirmed; `Text`-as-label confirmed; `POST /forms/translate` ADDED to M4 (wire shape, handler, route, AC16) |

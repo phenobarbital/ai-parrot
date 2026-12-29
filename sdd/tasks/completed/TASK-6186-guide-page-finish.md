@@ -15,7 +15,7 @@
 Spec M3 (guide half) and AC4. The agent learns the catalog from `build_guide()`. Its two "Variants" lines for
 `DataTable` and the InfoCard hero must mention the new props. The guide is capped at `GUIDE_MAX_CHARS = 10_500` and,
 with every feature enabled (fixture `enable_all_features`), it is already at **10,496** characters on `dev`
-`0edccf7c99` (measured at task time). **GUIDE_MAX_CHARS must never be raised (Juan's order).** So the additions must be
+`0edccf7c99` (measured at task time). **GUIDE_MAX_CHARS must never be raised (the maintainers' order).** So the additions must be
 paid for by tightening existing wording in the same `_variants()` lines (or other guide prose), never by dropping a
 rule, fact or feature line.
 
@@ -158,7 +158,7 @@ def test_guide_within_budget_all_phases(enable_all_features):
 
 
 def test_budget_constant_not_raised():
-    # FILL IN: assert GUIDE_MAX_CHARS == 10_500 — bounded by Juan's order (never raised).
+    # FILL IN: assert GUIDE_MAX_CHARS == 10_500 — bounded by the maintainers' order (never raised).
     ...
 ```
 

@@ -27,7 +27,7 @@ tags: [a2ui, mermaid, diagrams, parrot-catalog, inline-widgets, renderers]
 
 **Feature ID**: FEAT-753
 **Date**: 2026-10-27
-**Author**: Jesus Lara
+**Author**: the maintainers
 **Status**: approved
 **Target version**: TBD
 **Origin**: NAV-10382 review (2026-10-27) — "mermaid" is on the follow-up list of inline-renderable artifacts; no accepted brainstorm/proposal (spec authored from the ticket review + codebase research)
@@ -1288,21 +1288,21 @@ included: "graph", "show this as a graph" — already a `STRUCTURED_CHART` utter
 - [ ] **Q1 — Route key format.** `MERMAID_DIAGRAM_ROUTE_KEY = "a2ui:MermaidDiagram"` assumes
   FEAT-755 picks string composite keys inside `output_mode_routes` (brainstorm `:405` leaves
   this open vs. a parallel `a2ui_component_routes` field). The utterance tuple is format-agnostic;
-  only the key constant may need renaming when FEAT-755 is specified. — *Owner: Jesus Lara (FEAT-755 author)*
+  only the key constant may need renaming when FEAT-755 is specified. — *Owner: the maintainers (FEAT-755 author)*
 - [ ] **Q2 — `MERMAID_SOURCE_MAX_BYTES = 32 KiB`.** Large ER/class diagrams of real schemas can
   exceed it. Keep 32 KiB (an inline bubble) or 64 KiB? Resolvable in task M1 without design
-  change (one constant + schema `maxLength`). — *Owner: Jesus Lara*
+  change (one constant + schema `maxLength`). — *Owner: the maintainers*
 - [ ] **Q3 — Interactive-HTML lane with a vendored mermaid bundle.** D5 keeps the lane on the code
   block. If a vendored, SRI-pinned `mermaid.min.js` under `formats/assets/` (like Chart.js) is
   acceptable (~2.5 MB per artifact), a follow-up could intercept `MermaidDiagram` there. Not in
-  scope; record the decision. — *Owner: Jesus Lara*
+  scope; record the decision. — *Owner: the maintainers*
 - [ ] **Q4 — Should `diagramType: "unknown"` be rejected for `origin=LLM`?** Today it is allowed
   for both origins (mermaid.js may support a dialect the Python table does not know). Rejecting
   it for LLM would tighten the retry loop at the cost of a maintenance coupling to mermaid releases.
-  Default: allow. — *Owner: Jesus Lara*
+  Default: allow. — *Owner: the maintainers*
 - [ ] **Q5 — Tool name.** `render_mermaid_diagram` vs `mermaid_diagram`. The mapping key is
   `mermaid_diagram`; the LLM-facing `name` is `render_mermaid_diagram` (verb-first like
-  `publish_surface`). Confirm before M4. — *Owner: Jesus Lara*
+  `publish_surface`). Confirm before M4. — *Owner: the maintainers*
 
 ---
 
@@ -1327,5 +1327,5 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-10-27 | Jesus Lara | Initial draft from the NAV-10382 review; codebase contract verified against `b9417f4a0` |
+| 0.1 | 2026-10-27 | the maintainers | Initial draft from the NAV-10382 review; codebase contract verified against `b9417f4a0` |
 | 0.2 | 2026-10-27 | Codex | Address review: statement-boundary validation, update-envelope coverage, SVG label preservation, explicit new test operands, and renderer-specific conformance scope. |

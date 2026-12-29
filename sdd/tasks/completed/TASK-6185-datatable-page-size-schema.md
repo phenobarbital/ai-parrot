@@ -12,16 +12,16 @@
 
 ## Context
 
-Spec M2 (G2, G3, D3, D4, D5, D7). Carlos's long tables show `Showing 300 of 4,812` with **Show more** / **Show all**.
+Spec M2 (G2, G3, D3, D4, D5, D7). the legacy long tables show `Showing 300 of 4,812` with **Show more** / **Show all**.
 `DataTable` only has `totalRows`/`truncated`, which describe a **server** cap. This task hand-adds two presentation props,
 the FEAT-527 way (beside `style`, not derived — `StructuredTableConfig` stays the frontend-agnostic contract):
 
-- `pageSize`: integer 10..1000 (D3). No default (D7, Juan 2026-12-06). Ignored when `truncated`/`totalRows` is set (D4).
+- `pageSize`: integer 10..1000 (D3). No default (D7, the maintainers 2026-12-06). Ignored when `truncated`/`totalRows` is set (D4).
 - `showCount`: boolean, default `false` (D5).
 
 The renderer is navigator-svelte FEAT-1089 M7.
 
-**Version policy (Juan, 2026-12-06):** no version bump, no export (TASK-6188, blocked-external). Do not touch
+**Version policy (the maintainers, 2026-12-06):** no version bump, no export (TASK-6188, blocked-external). Do not touch
 `base.py`, `parrot_catalog.json`, `version.lock` or `test_export_artifact.py`; `test_committed_artifact_is_fresh` is
 expected red until TASK-6188.
 

@@ -12,7 +12,7 @@
 
 ## Context
 
-Implements spec §3 Module 6. **Do not run this task until navigator-svelte renders Section, head icon/meta, ledger shareOf/totalLabel and split clicks** (spec §7 release coupling). Juan / Jesús publish the ai-parrot release.
+Implements spec §3 Module 6. **Do not run this task until navigator-svelte renders Section, head icon/meta, ledger shareOf/totalLabel and split clicks** (spec §7 release coupling). the maintainers publish the ai-parrot release.
 
 ---
 

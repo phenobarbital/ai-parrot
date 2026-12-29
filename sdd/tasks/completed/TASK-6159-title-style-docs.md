@@ -72,7 +72,7 @@ The page has a `### Fixture-only examples` list; do not add an example there (no
 
 ### Steps (in order)
 
-1. Insert the subsection above `### Map bubbles` — because the 1.5.0 Carlos-fidelity props are grouped there and banner/hero are siblings.
+1. Insert the subsection above `### Map bubbles` — because the 1.5.0 the legacy-report author-fidelity props are grouped there and banner/hero are siblings.
 2. Run the validation command.
 
 ### `wiki/outputs/a2ui-system-a-and-interactions.md` (MODIFY)
@@ -84,7 +84,7 @@ The page has a `### Fixture-only examples` list; do not add an example there (no
 
 `InfoCard.titleStyle` picks the hero title face: `plain` (the page's sans heading, upright, no underline) or `editorial`
 (serif, italic, bold, underlined). Omitted means `plain` under System A, so producers set it only for an editorial source.
-FILL IN: one sentence with the survey (14 editorial / 75 plain of Carlos's 89 dashboards), one that it only applies to
+FILL IN: one sentence with the survey (14 editorial / 75 plain of the legacy 89 dashboards), one that it only applies to
 `variant: "hero"` and an invalid value is dropped with `INVALID_PROP_VALUE`, and one naming navigator-svelte FEAT-1086 as the renderer.
 
 ```json

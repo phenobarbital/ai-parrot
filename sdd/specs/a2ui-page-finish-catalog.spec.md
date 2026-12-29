@@ -2,7 +2,7 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot]
-tags: [a2ui, catalog, system-a, fidelity, infocard, datatable, carlos-dashboards]
+tags: [a2ui, catalog, system-a, fidelity, infocard, datatable, legacy-dashboards]
 docs:
   policy: required
   pages: [wiki/outputs/a2ui-system-a-and-interactions.md]
@@ -13,8 +13,8 @@ docs:
 
 **Feature ID**: FEAT-980 (reserved at `dev` `3dec19970d`, label `a2ui-page-finish-catalog`)
 **Date**: 2026-12-06 (rev 0.1)
-**Author**: Claude (for Juan; input is group 1 "page finish" of the 2026-12-06 A2UI re-audit)
-**Status**: approved (Juan, 2026-12-06)
+**Author**: Claude (for the maintainers; input is group 1 "page finish" of the 2026-12-06 A2UI re-audit)
+**Status**: approved (the maintainers, 2026-12-06)
 **Target version**: `parrot-catalog@1.8.0` (after FEAT-979 ships `1.7.0`; FEAT-979 is approved but not yet implemented —
 `titleStyle` is absent at `026b7bc023`)
 **Counterparts**:
@@ -33,16 +33,16 @@ docs:
 
 ### Problem Statement
 
-Group 1 of the re-audit (`fieldsync/artifacts/carlos-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`) lists eight
-"page finish" gaps between Carlos's hand-built dashboards and A2UI reports. Six are renderer behaviour and need no
+Group 1 of the re-audit (`fieldsync/artifacts/legacy-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`) lists eight
+"page finish" gaps between the legacy hand-built dashboards and A2UI reports. Six are renderer behaviour and need no
 catalog change (see FEAT-1089). Two need the agent to say something it cannot say today:
 
-1. **client-logo-header (18 exports, partial).** Eleven of Carlos's exports embed the client logo at the left of the page
+1. **client-logo-header (18 exports, partial).** Eleven of the legacy exports embed the client logo at the left of the page
    header (`.hdr > .hdr-left > img + .sep + eyebrow + h1`, e.g. Directory `425d92a0:194`). `InfoCard` has an `image`
    prop (`CAT/parrot/infocard.py:25`), but the renderer draws it only on default cards, above the title, at 128px tall
    (`InfoCard.svelte:98`). An agent has no way to ask for "the tenant's logo in the hero". An image URL is the wrong
    contract: the agent does not know the tenant's CDN path, and a model-written URL is an injection surface.
-2. **row-count (6) + pagination (6), partial.** Carlos's long tables show `Showing 300 of 4,812` with **Show more** /
+2. **row-count (6) + pagination (6), partial.** the legacy long tables show `Showing 300 of 4,812` with **Show more** /
    **Show all** (Speed to Hire: `PAGE = 300`, the page resets on a filter change). `DataTable` has only `totalRows` /
    `truncated` (`CAT/parrot/datatable.py:157`), which describe a **server** cap. Nothing lets the agent ask for a
    client-side page size on a fully loaded table, or ask for a visible row count when nothing is truncated.
@@ -71,12 +71,12 @@ catalog change (see FEAT-1089). Two need the agent to say something it cannot sa
 | # | Decision | Why |
 |---|---|---|
 | D1 | `logo` is an enum (`tenant`/`none`), not a URL | Agents don't know CDN paths; this removes a URL-injection surface; the image source belongs to the host (tenant branding) |
-| D2 | `logo` is honoured only on `hero` | The re-audit gap is the page header. A logo on a banner or card has no reference in Carlos's exports |
-| D3 | `pageSize` range 10..1000 | Carlos uses 300; below 10 is pointless; above 1000 the table should be server-paged |
+| D2 | `logo` is honoured only on `hero` | The re-audit gap is the page header. A logo on a banner or card has no reference in the legacy exports |
+| D3 | `pageSize` range 10..1000 | the legacy-report author uses 300; below 10 is pointless; above 1000 the table should be server-paged |
 | D4 | `pageSize` is ignored when `truncated`/`totalRows` is set | Those mean a server cap, and mixing the two counts is ambiguous. The guide says so |
-| D5 | `showCount` defaults to `false` | No change for existing reports; Carlos shows the count on long tables only |
-| D6 | No `"program"` token: `logo` is `tenant` or `none` (Q1, Juan 2026-12-06) | `logo: "tenant"` **does show a logo**: the renderer resolves it to the same image `ProgramLogo` shows in the app header today (the per-program CDN branding file `clients/<slug>/branding/sidebar.png`, then the legacy host). So the hero shows the program's logo; there is just no second token for it |
-| D7 | No default `pageSize` (Q2, Juan 2026-12-06) | Paging is explicit; a silent default would change existing reports, and the renderer already virtualises long grids |
+| D5 | `showCount` defaults to `false` | No change for existing reports; the legacy-report author shows the count on long tables only |
+| D6 | No `"program"` token: `logo` is `tenant` or `none` (Q1, the maintainers 2026-12-06) | `logo: "tenant"` **does show a logo**: the renderer resolves it to the same image `ProgramLogo` shows in the app header today (the per-program CDN branding file `clients/<slug>/branding/sidebar.png`, then the legacy host). So the hero shows the program's logo; there is just no second token for it |
+| D7 | No default `pageSize` (Q2, the maintainers 2026-12-06) | Paging is explicit; a silent default would change existing reports, and the renderer already virtualises long grids |
 
 ## 3. Module Breakdown
 
@@ -160,13 +160,13 @@ ruff check packages/ai-parrot/src/parrot/outputs/a2ui/catalog
 ## 8. Open Questions
 
 - [x] Q1 Should `logo` also accept `"program"` (the program logo rather than the client logo), for tenants with several
-  programs? **Recommendation: no, not now.** Carlos's 11 exports all show the client logo, and `tenant` resolves to
-  whatever `ProgramLogo` shows today (per-program CDN branding). — **Accepted by Juan, 2026-12-06** (D6). To be explicit,
+  programs? **Recommendation: no, not now.** the legacy 11 exports all show the client logo, and `tenant` resolves to
+  whatever `ProgramLogo` shows today (per-program CDN branding). — **Accepted by the maintainers, 2026-12-06** (D6). To be explicit,
   because "no" here is easy to misread: **the logo IS shown.** `logo: "tenant"` on the hero renders the program's CDN
   branding logo (the one in the app header). Q1 only declines a *second* token, `"program"`.
 - [x] Q2 Should `pageSize` have a default (e.g. 300) when the table has more than 500 rows? **Recommendation: no.** Keep it
   explicit; the renderer already virtualises long grids, and a silent default changes existing reports. — **Accepted by
-  Juan, 2026-12-06** (D7): no default `pageSize`.
+  the maintainers, 2026-12-06** (D7): no default `pageSize`.
 
 ## Design Compliance
 
@@ -182,8 +182,8 @@ ruff check packages/ai-parrot/src/parrot/outputs/a2ui/catalog
 ## Revision History
 
 - rev 0.1 (2026-12-06): draft from the re-audit's group 1.
-- rev 0.2 (2026-12-06): **approved by Juan.** Q1 and Q2 accepted as recommended (D6, D7); D6 states explicitly that
+- rev 0.2 (2026-12-06): **approved by the maintainers.** Q1 and Q2 accepted as recommended (D6, D7); D6 states explicitly that
   `logo: "tenant"` shows the program's CDN logo. Added the §4 Validation Contract. FEAT-979 (`1.7.0`) is merged, so the
   §6 line numbers moved (re-verified at task time). The `1.8.0` bump/export (M3 version half) is held as blocked-external
-  tonight: catalog version sequencing is decided by Juan after the parallel build. The new test files replace the
+  tonight: catalog version sequencing is decided by the maintainers after the parallel build. The new test files replace the
   edits to the shared test modules named in M4, to keep parallel features out of each other's files.

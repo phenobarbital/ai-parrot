@@ -2,18 +2,18 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot]
-tags: [a2ui, catalog, interactions, drill, tabs, selection, phase-gate, carlos-dashboards]
+tags: [a2ui, catalog, interactions, drill, tabs, selection, phase-gate, legacy-dashboards]
 ---
 
 # Feature Specification: A2UI catalog — drill, tabs and selection phases
 
 **Feature ID**: FEAT-983 (reserved at `dev` `75f988b0be`, label `a2ui-catalog-drill-navigation`)
 **Date**: 2026-12-06
-**Author**: Claude (for Juan)
-**Status**: approved (Juan, 2026-12-06)
+**Author**: Claude (for the maintainers)
+**Status**: approved (the maintainers, 2026-12-06)
 **Target version**: catalog = next minor at implementation time (today `PARROT_CATALOG_VERSION = "1.7.0"`,
 `catalog/base.py:56`). The version is not fixed here: every task that changes the committed artifact is
-version-sequenced by Juan after the 2026-12-06 parallel build (`blocked-external` in the index).
+version-sequenced by the maintainers after the 2026-12-06 parallel build (`blocked-external` in the index).
 **Pairs with**: navigator-svelte FEAT-1090 `a2ui-drill-navigation` (approved, same date). That is the renderer half,
 and it **ships first** (FEAT-950 D16).
 
@@ -30,8 +30,8 @@ gate. Four features are open today (`_interactions.py:39`):
 (`:239-245`) hands them to "master-detail spec", "URL/tabs spec" and "chart-drill spec", and none of those
 specs exists.
 
-The 2026-12-06 re-audit of Carlos's dashboards
-(`fieldsync/artifacts/carlos-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`) blames exactly these closed
+The 2026-12-06 re-audit of the legacy dashboards
+(`fieldsync/artifacts/legacy-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`) blames exactly these closed
 features for four items:
 
 | Item | Dashboards | Status |
@@ -99,7 +99,7 @@ Everything goes through the existing FEAT-950 machinery:
 
 No new mechanism is introduced.
 
-### Decisions (approved, Juan 2026-12-06; §8 records each answer)
+### Decisions (approved, the maintainers 2026-12-06; §8 records each answer)
 
 - **D1 `Chart.drill` is hand-added to the catalog schema, not to `StructuredChartConfig`.**
   - FEAT-950 D10 (`:121`) says the drill spec "adds the field". The same decision also says DataAgent
@@ -220,7 +220,7 @@ No new mechanism is introduced.
 
 ### Module 5: Gate task — open `drill`
 - Precondition: navigator-svelte FEAT-1090 M1, M2 and M5 merged.
-- `ENABLED_FEATURES |= {"drill"}`. First-shot report (E4 + Carlos drill intents × 5 phrasings) ≥ 70 %.
+- `ENABLED_FEATURES |= {"drill"}`. First-shot report (E4 + the legacy-report author drill intents × 5 phrasings) ≥ 70 %.
 
 ### Module 6: Gate task — open `tabs`
 - Precondition: FEAT-1090 M3 and M5 merged. Same evidence rule.
@@ -287,7 +287,7 @@ The three goldens (E4, E-tabs, E-select), exported for navigator-svelte.
   (attempt 1 ≥ 70 %) in the Completion Note.
 - **AC6.** The existing FEAT-950 suites stay green.
 
-> **Waiver (2026-12-06, Juan):** the first-shot measurement prerequisite of AC5 (attempt-1 >= 70 %, TASK-6181/6182/6183) is waived. It was designed for a Gemini Flash agent that is no longer the target. `drill`, `tabs` and `selection` open together with the other pending gates in parrot-catalog 1.8.0.
+> **Waiver (2026-12-06, the maintainers):** the first-shot measurement prerequisite of AC5 (attempt-1 >= 70 %, TASK-6181/6182/6183) is waived. It was designed for a Gemini Flash agent that is no longer the target. `drill`, `tabs` and `selection` open together with the other pending gates in parrot-catalog 1.8.0.
 
 ---
 
@@ -415,21 +415,21 @@ None.
 
 ## 8. Open Questions
 
-All answered by Juan on 2026-12-06; each answer is folded into §2.
+All answered by the maintainers on 2026-12-06; each answer is folded into §2.
 
 - [x] **Q1 — Where `Chart.drill` lives.** Hand-added to `CHART_SCHEMA` like `interactions` (D1), never to
   `StructuredChartConfig`. FEAT-950 D10's wording was amended in the approval commit (FEAT-950 rev 0.9). —
-  *Accepted by Juan, 2026-12-06*
+  *Accepted by the maintainers, 2026-12-06*
 - [x] **Q2 — `drill.aggregate`.** Added, default `sum`. E4 shows `aggregate` only if the first-shot run shows
-  agents need it. — *Accepted by Juan, 2026-12-06*
+  agents need it. — *Accepted by the maintainers, 2026-12-06*
 - [x] **Q3 — `select.context` vs a `DetailPane` component.** `context` now; a `DetailPane` spec only if
-  E-select first-shot falls below 70 %. — *Accepted by Juan, 2026-12-06*
-- [x] **Q4 — Gate order.** `drill` → `tabs` → `selection`. — *Accepted by Juan, 2026-12-06*
+  E-select first-shot falls below 70 %. — *Accepted by the maintainers, 2026-12-06*
+- [x] **Q4 — Gate order.** `drill` → `tabs` → `selection`. — *Accepted by the maintainers, 2026-12-06*
 - [x] **Q5 — Should M1 (`back.widget` strip) ship now, alone?** Yes. The validator half ships tonight; the export
   half changes the committed artifact and is the first version-sequenced export (D4). —
-  *Accepted by Juan, 2026-12-06*
+  *Accepted by the maintainers, 2026-12-06*
 - [x] **Q6 — Hard or soft finding for `x != levels[0]`.** Hard (`DRILL_INVALID`). —
-  *Accepted by Juan, 2026-12-06*
+  *Accepted by the maintainers, 2026-12-06*
 
 ## 9. Design Research Cross-Check
 
@@ -459,4 +459,4 @@ Update the A2UI catalog interaction docs with the drill, tabs and selection sect
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-06 | Claude | Draft from the 2026-12-06 re-audit, group 3 (drill navigation) |
-| 1.0 | 2026-12-06 | Claude | Approved by Juan. Q1–Q6 accepted; FEAT-950 D10 wording amended (rev 0.9); M1 split into a validator half (now) and an export half (version-sequenced); `offered_reaction_args` named; catalog version today is 1.7.0; Validation Contract as a file list |
+| 1.0 | 2026-12-06 | Claude | Approved by the maintainers. Q1–Q6 accepted; FEAT-950 D10 wording amended (rev 0.9); M1 split into a validator half (now) and an export half (version-sequenced); `offered_reaction_args` named; catalog version today is 1.7.0; Validation Contract as a file list |
