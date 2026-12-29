@@ -495,7 +495,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -505,8 +505,9 @@
       "parallelism_notes": "TASK-6843 aporta validate_navigator_token en core.ws_auth.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6844-nav-ws-user.md"
+      "completed_at": "2026-12-29T20:26:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6844-nav-ws-user.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6845",
