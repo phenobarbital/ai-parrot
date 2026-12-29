@@ -262,8 +262,8 @@ Do not push to or merge into the `hotfix_base` branch (`main` by default).
 
 ### 12. Hand Off
 
-Report the worktree path, brief path and materialized task IDs. Unless `--inline` was given, launch the
-worker yourself, detached:
+Report the worktree path, brief path (the plan path with `--plan`) and materialized task IDs. Unless `--inline`
+was given, launch the worker yourself, detached:
 
 ```bash
 parrot sdd launch worker <KEY> --tmux --detach
@@ -290,3 +290,10 @@ Return:
 - Next step: the worker's tmux session — or, when the launch is pending,
   `parrot sdd launch worker <KEY> --tmux --detach`, or manual implementation with `--inline` —
   then `/sdd-done <KEY>`
+
+With `--plan`, once the plan is approved, return the same list with these differences:
+
+- Plan, instead of Brief: `<wt>/sdd/briefs/<slug>.plan.md`
+- Tasks: `HOTFIX-<KEY>-1`
+- Next step: after *Implement here*, only `/sdd-done <KEY>` — the plan is already implemented and pushed. After
+  *Launch worker*, the same next step as above.

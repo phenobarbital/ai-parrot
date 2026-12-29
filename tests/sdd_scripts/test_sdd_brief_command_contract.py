@@ -128,3 +128,14 @@ def test_plan_lane_stages_only_existing_paths_and_revalidates_review_fixes() -> 
     assert "stop and do not push" in lane
     assert "Commit the fixes and run step 3 again" in lane
     assert "Commit what lint changed" not in lane
+
+
+def test_plan_lane_output_names_the_plan_and_the_real_next_step() -> None:
+    """A plan-lane run reports its plan, and an inline one has nothing left but /sdd-done."""
+    text = _text()
+    hand_off = text.split("### 12. Hand Off", 1)[1].split("## Output", 1)[0]
+    assert "brief path (the plan path with `--plan`)" in hand_off
+    output = text.split("## Output", 1)[1]
+    assert "- Brief: `<wt>/sdd/briefs/<slug>.brief.md`" in output
+    assert "- Plan, instead of Brief: `<wt>/sdd/briefs/<slug>.plan.md`" in output
+    assert "after *Implement here*, only `/sdd-done <KEY>`" in output
