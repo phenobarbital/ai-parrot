@@ -79,11 +79,14 @@ def test_to_components_passes_id_strings():
     assert all(c.id != "a" for c in components)
 
 
-@pytest.mark.parametrize("cls,name,props", [
-    (ChartComponent, "Chart", {"type": "bar", "x": "k", "y": ["v"]}),
-    (DataTableComponent, "DataTable", {"columns": [{"key": "a", "label": "A"}]}),
-    (KPICardComponent, "KPICard", {"label": "A", "value": 1}),
-])
+@pytest.mark.parametrize(
+    "cls,name,props",
+    [
+        (ChartComponent, "Chart", {"type": "bar", "x": "k", "y": ["v"]}),
+        (DataTableComponent, "DataTable", {"columns": [{"key": "a", "label": "A"}]}),
+        (KPICardComponent, "KPICard", {"label": "A", "value": 1}),
+    ],
+)
 def test_every_allowed_child_lowers_with_its_id(gate_open, cls, name, props):
     tree = cls().lower(Component(id="child", component=name, **props), {})
     assert tree.id == "child"
