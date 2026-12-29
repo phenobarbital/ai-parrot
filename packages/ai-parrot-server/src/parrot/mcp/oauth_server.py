@@ -275,6 +275,7 @@ class ExternalOAuthValidator:
         self.client_secret = client_secret
         self.resource_server_url = resource_server_url
         self.http_timeout = http_timeout
+        self._cache_enabled = True
         self._token_cache: Dict[str, Dict[str, Any]] = {}
 
     async def validate_token(self, token: str) -> Optional[Dict[str, Any]]:
@@ -320,10 +321,10 @@ class ExternalOAuthValidator:
         Raises:
             Exception on HTTP or validation errors
         """
-        # Check cache first
-        cached = self._token_cache.get(token)
-        if cached and cached.get("_cached_until", 0) > _now():
-            return cached
+        if self._cache_enabled:
+            cached = self._token_cache.get(token)
+            if cached and cached.get("_cached_until", 0) > _now():
+                return cached
 
         # Prepare introspection request
         params = {
@@ -346,7 +347,7 @@ class ExternalOAuthValidator:
                 info = await response.json()
 
         # Cache with TTL
-        if info.get("active"):
+        if self._cache_enabled and info.get("active"):
             exp = info.get("exp", _now() + 60)
             info["_cached_until"] = min(exp, _now() + 300)  # Max 5 min cache
             self._token_cache[token] = info
@@ -624,10 +625,17 @@ class OAuthRoutesMixin:
     def _add_oauth_routes(self, router: web.UrlDispatcher):
         paths = self._oauth_paths()
         router.add_get(paths["discovery"], self._handle_discovery)
-        router.add_get(paths["protected_resource"], self._handle_protected_resource_metadata)
+        router.add_head(paths["protected_resource"], self._handle_protected_resource_metadata)
+        self.register_mount_metadata(router)
         router.add_post(paths["register"], self._handle_registration)
         router.add_get(paths["authorize"], self._handle_authorize)
         router.add_post(paths["token"], self._handle_token)
+
+    def register_mount_metadata(self, router: web.UrlDispatcher) -> None:
+        """Register the mount's public metadata GET independently of issuer routes."""
+        router.add_get(
+            self._oauth_paths()["protected_resource"], self._handle_protected_resource_metadata, allow_head=False
+        )
 
     async def _handle_discovery(self, request: web.Request) -> web.Response:
         """RFC 8414: Authorization Server Metadata."""
@@ -653,9 +661,12 @@ class OAuthRoutesMixin:
         — navigator-auth ships the real builder once FEAT-095 releases, this
         server serves the document.
         """
-        base_url = f"{request.scheme}://{request.host}"
-        resource = self.config.oauth2_resource_server_url or (f"{base_url}{self.base_path}")
-        issuer = self.config.oauth2_issuer_url or base_url
+        resource = self.config.oauth2_resource_server_url
+        issuer = self.config.oauth2_issuer_url
+        if not (resource and issuer):
+            base_url = f"{request.scheme}://{request.host}"
+            resource = resource or f"{base_url}{self.base_path}"
+            issuer = issuer or base_url
         scopes = getattr(self.config, "oauth_scope", None) or []
         return web.json_response(_build_protected_resource_metadata(resource, [issuer], scopes))
 

@@ -41,14 +41,20 @@ carries no OAuth settings of its own.
 """
 
 import logging
+import re
 from dataclasses import replace
 from typing import Any
+from urllib.parse import SplitResult, urlsplit
 
 from aiohttp import web
+from navigator_auth import conf as auth_conf
+from navigator_auth.exclusions import exclude_methods
 from parrot.auth.context import _pctx_var
+from parrot.handlers.navigator_access import MCP_METADATA_CHALLENGES, _add_mcp_metadata_challenge
 from parrot.mcp.agent_resources import ToolPolicyFilter, register_agent_resources
 from parrot.mcp.agent_tools import build_exposure_set
-from parrot.mcp.config import AgentMCPMountConfig, MCPServerConfig
+from parrot.mcp.config import AgentMCPMountConfig, AuthMethod, MCPServerConfig
+from parrot.mcp.oauth_server import WELL_KNOWN_PRM_PATH
 from parrot.mcp.principal_guard import (
     AuditSink,
     PBACGuard,
@@ -75,6 +81,36 @@ _AGGREGATE_BASE_PATH = "/mcp"
 #: valid agent name (agent names are validated against containing "__", so
 #: this can never collide with a real per-agent entry).
 _AGGREGATE_KEY = "__aggregate__"
+_DISCOVERY_AUTH = frozenset({AuthMethod.BEARER, AuthMethod.OAUTH2_EXTERNAL})
+
+
+def _literal_path(path: str) -> bool:
+    """Check that routers, proxies, and exclusions see the same literal path."""
+    return bool(re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)+", path)) and {".", ".."}.isdisjoint(path.split("/"))
+
+
+def _discovery_uri(value: str | None, setting: str) -> SplitResult:
+    """Parse an unambiguous HTTPS URI without logging the configured value."""
+    try:
+        parts = urlsplit(value or "")
+        port = parts.port
+        if (
+            value
+            and all(33 <= ord(char) <= 126 for char in value)
+            and parts.scheme == "https"
+            and parts.hostname
+            and re.fullmatch(r"[A-Za-z0-9.\[\]:-]+", parts.netloc)
+            and (port is None or port > 0)
+            and not parts.netloc.endswith(":")
+            and "?" not in value
+            and "#" not in value
+            and (not parts.path.rstrip("/") or _literal_path(parts.path.removesuffix("/")))
+            and not parts.path.endswith("//")
+        ):
+            return parts
+    except ValueError:
+        pass
+    raise ValueError(f"{setting} must be an unambiguous HTTPS URI")
 
 
 class _AggregateToolProxy:
@@ -168,6 +204,8 @@ class _AgentBoundMCPServer(StreamableHttpMCPServer):
             return error
         resolved = await resolve_principal(request, self._mount._config, audit_hook=self._mount._audit_sink)
         if isinstance(resolved, web.Response):
+            if resolved.status == 401 and self._mount_metadata_url is not None:
+                _add_mcp_metadata_challenge(resolved, self._mount_metadata_url)
             return resolved
         _pctx_var.set(resolved)
         return None
@@ -240,6 +278,8 @@ class _AggregateMCPServer(StreamableHttpMCPServer):
             return error
         resolved = await resolve_principal(request, self._mount._config, audit_hook=self._mount._audit_sink)
         if isinstance(resolved, web.Response):
+            if resolved.status == 401 and self._mount_metadata_url is not None:
+                _add_mcp_metadata_challenge(resolved, self._mount_metadata_url)
             return resolved
         _pctx_var.set(resolved)
         return None
@@ -354,28 +394,85 @@ class AgentMCPMount:
 
         Raises:
             ValueError: If an agent name contains the aggregate separator
-                `__`, or if a mount's base path collides with an already
-                registered route/transport.
+                `__`, a discovery URI is ambiguous, or a mount collides
+                with another route or configured transport.
         """
         for name in self._config.agents:
             if "__" in name:
-                raise ValueError(f"agent name {name!r} contains the aggregate separator " "'__'")
-            path = f"{self._config.base_path}/{name}"
-            self._reject_if_path_claimed(app, path)
-            server_config = self._build_server_config(name, path)
-            server = _AgentBoundMCPServer(server_config, mount=self, agent_name=name, parent_app=app)
-            self._register_agent_tools(server, name)
-            self._last_agent_id[name] = id(self._bots.get_bots()[name])
+                raise ValueError(f"agent name {name!r} contains the aggregate separator '__'")
+        mounts = [(name, f"{self._config.base_path}/{name}") for name in self._config.agents]
+        if self._config.aggregate_enabled:
+            mounts.append((_AGGREGATE_KEY, _AGGREGATE_BASE_PATH))
+        template = self._auth_template or MCPServerConfig()
+        auth_method = template.auth_method
+        claimed_urls = set(app.get(MCP_METADATA_CHALLENGES, {}).values())
+        claimed_paths: set[str] = set()
+        configs: list[tuple[str, MCPServerConfig, str | None]] = []
+
+        public_base = None
+        issuer = template.oauth2_issuer_url
+        if mounts and auth_method in _DISCOVERY_AUTH:
+            resource = _discovery_uri(self._config.resource_server_url, "resource_server_url")
+            if auth_method == AuthMethod.BEARER:
+                issuer = issuer or auth_conf.AUTH_ISSUER_URL
+                if not resource.path.endswith(_AGGREGATE_BASE_PATH):
+                    raise ValueError("Navigator resource_server_url must end in /mcp")
+                proxy_prefix = resource.path.removesuffix(_AGGREGATE_BASE_PATH)
+            else:
+                if resource.path.endswith("/"):
+                    raise ValueError(
+                        "External resource_server_url must use its canonical path without a trailing slash"
+                    )
+                suffixes = [_AGGREGATE_BASE_PATH, *(path for _, path in mounts)]
+                suffix = max((path for path in suffixes if resource.path.endswith(path)), key=len, default="")
+                proxy_prefix = resource.path.removesuffix(suffix) if suffix else ""
+            _discovery_uri(issuer, "OAuth discovery issuer")
+            public_base = f"{resource.scheme}://{resource.netloc}"
+
+        for name, path in mounts:
+            is_aggregate = name == _AGGREGATE_KEY
+            server_config = self._build_server_config("aggregate" if is_aggregate else name, path)
+            route_paths = [path, f"{path.rstrip('/')}/info"]
+            metadata_url = None
+            if public_base is not None:
+                if not _literal_path(path) or (not is_aggregate and "/" in name):
+                    raise ValueError("MCP mount requires a canonical literal route path")
+                public_path = path if path.startswith(f"{proxy_prefix}/") else f"{proxy_prefix}{path}"
+                public_resource = f"{public_base}{public_path}"
+                metadata_url = f"{public_resource}{WELL_KNOWN_PRM_PATH}"
+                if metadata_url in claimed_urls:
+                    raise ValueError("MCP protected-resource metadata URL collides with another mount")
+                claimed_urls.add(metadata_url)
+                route_paths.append(f"{path}{WELL_KNOWN_PRM_PATH}")
+                server_config.oauth2_issuer_url = issuer
+                if auth_method == AuthMethod.BEARER:
+                    server_config.oauth2_resource_server_url = public_resource
+            for route_path in route_paths:
+                if route_path in claimed_paths:
+                    raise ValueError(f"agent mount path {route_path!r} collides with another mount route")
+                self._reject_if_path_claimed(app, route_path)
+                claimed_paths.add(route_path)
+            configs.append((name, server_config, metadata_url))
+
+        for name, server_config, metadata_url in configs:
+            path = server_config.base_path
+            server: StreamableHttpMCPServer
+            if name == _AGGREGATE_KEY:
+                server = _AggregateMCPServer(server_config, mount=self, parent_app=app)
+                self._rebuild_aggregate(server)
+            else:
+                server = _AgentBoundMCPServer(server_config, mount=self, agent_name=name, parent_app=app)
+                self._register_agent_tools(server, name)
+                self._last_agent_id[name] = id(self._bots.get_bots()[name])
+            if server.external_oauth is not None:
+                server.external_oauth._cache_enabled = False
+            if metadata_url is not None:
+                server._mount_metadata_url = metadata_url
+                server.register_mount_metadata(app.router)
+                exclude_methods(app, f"{path}{WELL_KNOWN_PRM_PATH}", ["GET"])
+                app.setdefault(MCP_METADATA_CHALLENGES, {}).update({path: metadata_url, f"{path}/info": metadata_url})
             server._register_routes(app.router, path)
             self._servers[name] = server
-
-        if self._config.aggregate_enabled:
-            self._reject_if_path_claimed(app, _AGGREGATE_BASE_PATH)
-            agg_config = self._build_server_config("aggregate", _AGGREGATE_BASE_PATH)
-            aggregate = _AggregateMCPServer(agg_config, mount=self, parent_app=app)
-            self._rebuild_aggregate(aggregate)
-            aggregate._register_routes(app.router, _AGGREGATE_BASE_PATH)
-            self._servers[_AGGREGATE_KEY] = aggregate
 
         return app
 
