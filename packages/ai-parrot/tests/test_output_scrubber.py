@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from parrot.security.redaction import OutputScrubber, ScrubPolicy
+from parrot.security.redaction import OutputScrubber, ScrubPolicy, looks_sensitive_key
 
 
 @pytest.fixture
@@ -209,3 +209,29 @@ def test_hyphenated_words_are_not_mistaken_for_provider_tokens():
     text = "see task-6784-condensation-execution-and-risk-assessment-notes"
 
     assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["access_token", "csrfToken", "authToken", "X-CSRF-Token", "DB_PASSWORD", "aws_secret_access_key"],
+)
+def test_compound_credential_keys_are_sensitive(key):
+    assert looks_sensitive_key(key)
+
+
+@pytest.mark.parametrize("key", ["max_tokens", "input_tokens", "token_count", "next_page_token", "tokenizer"])
+def test_token_accounting_keys_stay_readable(key):
+    assert not looks_sensitive_key(key)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["bot_token", "GITHUB_TOKEN", "jwt_token", "db_pwd", "session_cookie", "aws_credentials", "OpenAIApiKey"],
+)
+def test_more_compound_credential_keys_are_sensitive(key):
+    assert looks_sensitive_key(key)
+
+
+def test_flags_and_secret_objects_stay_readable(scrubber):
+    value = {"has_api_key": False, "require_csrf": True, "kubernetes_secret": "metadata"}
+    assert scrubber.scrub(value) == value

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1087 - Browsing CDP Tab Inspection
 **Spec**: `sdd/specs/browsing-cdp-tab-inspection.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6817, TASK-6819
@@ -33,6 +33,12 @@ TASK-6817 supplies unlocked cleanup and selection lifetime. TASK-6819 supplies d
 | `packages/ai-parrot-tools/tests/scraping/test_browsing_cdp.py` | MODIFY | Prove release and isolation |
 
 ## Codebase Contract (Anti-Hallucination)
+
+> **Added after TASK-6817** (verify in `browsing/toolkit.py`): inspection tools are gated by the module
+> tuples `_INSPECTION_TOOLS` (excluded in launch mode) and `_ENVELOPE_TOOLS` (JSON envelope through
+> `_post_execute`). Register every new tool in them and run it through `_inspect`. `get_browser_status`
+> hard-codes `json_bodies`, `websockets` and `interception` to False and `active_rule` to None: report the
+> real effective values for what this task adds.
 
 ### Verified Imports
 
@@ -191,4 +197,15 @@ Work in the feature worktree provisioned by `$sdd-start`. Check prerequisites in
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6820
+- Feature: browsing-cdp-tab-inspection
+- Implementation SHA: 1ee09662ff14ea686180ee3f2addbf6d2a35bff2
+- Closed at (UTC): 2026-12-27T04:02:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 848s · Tokens: n/a |

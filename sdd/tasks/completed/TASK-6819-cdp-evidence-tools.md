@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1087 - Browsing CDP Tab Inspection
 **Spec**: `sdd/specs/browsing-cdp-tab-inspection.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6814, TASK-6817, TASK-6818
@@ -35,6 +35,19 @@ TASK-6814 supplies CaptureJournal frame lifetimes, snapshots and weak response r
 | `packages/ai-parrot-tools/tests/scraping/test_browsing_cdp.py` | MODIFY | Test data limits and permissions |
 
 ## Codebase Contract (Anti-Hallucination)
+
+> **Added after TASK-6817** (verify in `browsing/toolkit.py`): inspection tools are gated by the module
+> tuples `_INSPECTION_TOOLS` (excluded in launch mode) and `_ENVELOPE_TOOLS` (JSON envelope through
+> `_post_execute`). Register every new tool in them and run it through `_inspect`. `get_browser_status`
+> hard-codes `json_bodies`, `websockets` and `interception` to False and `active_rule` to None: report the
+> real effective values for what this task adds.
+
+> **Correction after TASK-6814** (verify in `browsing/capture.py`): `CaptureJournal` subscribes only to
+> console, pageerror, request, response, requestfinished and requestfailed. `_socket_handlers` is never
+> populated and no `FrameEntry` is ever stored, so there is no existing socket path to reuse. Add the
+> per-page `websocket` subscription and per-socket frame listeners in `capture.py` as part of this task
+> (spec §2 and M3 frame lifetimes): generation-fenced, stored in the `frames` stream only when
+> `capture_websockets` is enabled, and detached by `dispose()`. Cover it with a test.
 
 ### Verified Imports
 
@@ -213,4 +226,15 @@ Work in the feature worktree provisioned by `$sdd-start`. Check prerequisites in
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6819
+- Feature: browsing-cdp-tab-inspection
+- Implementation SHA: 913de55cdf6c7a9dbd0cd4a0fe6e92d35969c7dd
+- Closed at (UTC): 2026-12-27T03:45:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 616s · Tokens: n/a |

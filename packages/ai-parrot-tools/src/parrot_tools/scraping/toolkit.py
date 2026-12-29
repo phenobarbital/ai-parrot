@@ -331,6 +331,17 @@ class WebScrapingToolkit(AbstractToolkit):
         record_video: bool = False,
         **kwargs: Any,
     ) -> None:
+        connection_mode = kwargs.pop("connection_mode", "launch")
+        if connection_mode == "attach" and (
+            driver_type != "playwright"
+            or browser != "chrome"
+            or not session_based
+            or mobile
+            or mobile_device is not None
+            or record_video
+            or not cdp_endpoint_url
+        ):
+            raise ValueError("invalid_config")
         super().__init__(**kwargs)
 
         self._config = DriverConfig(
@@ -352,6 +363,7 @@ class WebScrapingToolkit(AbstractToolkit):
             obscura_port=obscura_port,
             obscura_stealth=obscura_stealth,
             obscura_allow_private_network=obscura_allow_private_network,
+            connection_mode=connection_mode,
         )
         self._session_based = session_based
         self._session_driver: AbstractDriver | None = None
@@ -560,6 +572,8 @@ class WebScrapingToolkit(AbstractToolkit):
         Returns:
             A ``ScrapingPlan`` ready for execution.
         """
+        if self._config.connection_mode == "attach":
+            raise ValueError("unsupported_mode")
         if not force_regenerate:
             registry = await self._ensure_registry()
             # plan_create() always carries a specific objective for a
@@ -789,6 +803,8 @@ class WebScrapingToolkit(AbstractToolkit):
             refinement ran, returns the result of the FINAL pass (not
             the initial one), regardless of whether it scored higher.
         """
+        if self._config.connection_mode == "attach":
+            raise ValueError("unsupported_mode")
         config = self._recording_config(self._config.merge(browser_config_override))
 
         # Raw steps mode — bypass plan resolution
@@ -940,6 +956,8 @@ class WebScrapingToolkit(AbstractToolkit):
         Raises:
             NotImplementedError: If CrawlEngine is not available.
         """
+        if self._config.connection_mode == "attach":
+            raise ValueError("unsupported_mode")
         try:
             from .crawl_engine import CrawlEngine
         except ImportError:

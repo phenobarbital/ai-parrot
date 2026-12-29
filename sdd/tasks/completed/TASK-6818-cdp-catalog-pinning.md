@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1087 - Browsing CDP Tab Inspection
 **Spec**: `sdd/specs/browsing-cdp-tab-inspection.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6813, TASK-6816, TASK-6817
@@ -202,4 +202,16 @@ Work in the feature worktree provisioned by `$sdd-start`. Check prerequisites in
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6818
+- Feature: browsing-cdp-tab-inspection
+- Implementation SHA: 42f5dd924832c68cff42185446fbb64f77c55e52
+- Closed at (UTC): 2026-12-27T03:33:25+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | packages/ai-parrot-tools/tests/scraping/test_browsing_screencast.py::test_real_playwright_session_produces_webm_recording :: command=pytest packages/ai-parrot-tools/tests/scraping/test_browsing_screencast.py :: prerequisite=launchable Chrome with a writable profile directory |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 297s · Tokens: 203898 |

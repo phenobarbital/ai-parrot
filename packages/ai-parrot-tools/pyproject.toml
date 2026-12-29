@@ -71,7 +71,7 @@ pulumi = ["pulumi>=3.0"]
 kubernetes = ["kubernetes-asyncio>=24.2", "pyyaml>=6.0"]
 sitesearch = ["beautifulsoup4>=4.12", "html2text>=2024.0", "markitdown>=0.1.2", "textblob>=0.17"]
 office365 = ["msgraph-sdk>=1.8", "azure-identity>=1.18", "microsoft-kiota-authentication-azure>=1.2"]
-scraping = ["selenium>=4.35", "undetected-chromedriver>=3.5", "webdriver-manager>=4.0", "playwright>=1.52", "rapidfuzz>=3.0"]
+scraping = ["selenium>=4.35", "undetected-chromedriver>=3.5", "webdriver-manager>=4.0", "playwright>=1.60.0", "rapidfuzz>=3.0"]
 # Selenium fallback for JS-heavy article pages reuses the `scraping` extra.
 rss = ["feedparser>=6.0.11", "trafilatura>=1.12"]
 finance = ["ta-lib>=0.4.32", "pandas-datareader>=0.10.0", "yfinance>=0.2.54", "alpaca-py>=0.43"]

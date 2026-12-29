@@ -96,6 +96,10 @@ async def execute_plan_steps(
 
     Returns:
         ``ScrapingResult`` with extracted data and metadata.
+
+    Raises:
+        _CaptureViolation: When the driver's optional ``_capture_guard`` denies
+            a step or the final page reads. No result is returned.
     """
     cfg = config or DriverConfig()
     delay = cfg.delay_between_actions if cfg.delay_between_actions is not None else _DEFAULT_DELAY
@@ -144,8 +148,12 @@ async def execute_plan_steps(
                 credential_resolver=credential_resolver,
                 channel=channel,
             )
+        except _CaptureViolation:
+            raise
         except Exception as exc:
-            logger.error("Step %d failed: %s — %s", idx + 1, step_desc, exc)
+            # The step may have failed because the target changed under it.
+            _check_capture(driver)
+            logger.error("Step %d failed: %s — %s", idx + 1, step_desc, _loggable_error(driver, exc))
             step_errors.append(
                 {
                     "step_index": idx,
@@ -179,11 +187,16 @@ async def execute_plan_steps(
             await asyncio.sleep(delay)
 
     # ── Extract content ───────────────────────────────────────────────
+    _check_capture(driver)
     try:
         current_url = await _get_current_url(driver)
+        _check_capture(driver)
         page_source = await _get_page_source(driver)
+    except _CaptureViolation:
+        raise
     except Exception as exc:
-        logger.error("Failed to retrieve page source: %s", exc)
+        _check_capture(driver)
+        logger.error("Failed to retrieve page source: %s", _loggable_error(driver, exc))
         return ScrapingResult(
             url=url,
             content="",
@@ -192,6 +205,9 @@ async def execute_plan_steps(
             error_message=f"Failed to retrieve page after step execution: {exc}",
             metadata={"step_errors": step_errors},
         )
+
+    # Everything below is synchronous, so this covers the release of the data.
+    _check_capture(driver)
 
     soup = BeautifulSoup(page_source, "html.parser")
 
@@ -265,6 +281,34 @@ async def _wait_until(predicate: Any, timeout: int, poll: float = 0.25) -> None:
 # ═══════════════════════════════════════════════════════════════════════
 
 
+class _CaptureViolation(Exception):
+    """Stop catalog execution immediately when the pinned target is invalid."""
+
+
+def _loggable_error(driver: Any, exc: BaseException) -> Any:
+    """Reduce a browser error to its type when the driver is attached to an external Chrome."""
+    return type(exc).__name__ if getattr(driver, "_capture_guard", None) is not None else exc
+
+
+def _check_capture(driver: AbstractDriver) -> None:
+    """Run the driver's optional capture guard around page access outside dispatch.
+
+    Args:
+        driver: Browser driver, possibly carrying a ``_capture_guard`` callable.
+
+    Raises:
+        _CaptureViolation: When the guard denies access. An in-flight browser
+            error is suppressed from its traceback.
+    """
+    guard = getattr(driver, "_capture_guard", None)
+    if guard is None:
+        return
+    try:
+        guard(None)
+    except _CaptureViolation as exc:
+        raise exc from None
+
+
 async def _dispatch_step(
     driver: AbstractDriver,
     step: ScrapingStep,
@@ -290,7 +334,17 @@ async def _dispatch_step(
 
     Returns:
         ``True`` if the step succeeded.
+
+    Raises:
+        _CaptureViolation: When the driver's optional ``_capture_guard`` denies
+            this step or any step nested inside it.
     """
+    # Checked per dispatch, so loop/conditional/authenticate children are
+    # covered too: they all come back through this function.
+    guard = getattr(driver, "_capture_guard", None)
+    if guard is not None:
+        guard(step)
+
     action = step.action
     action_type = action.get_action_type()
 
@@ -358,16 +412,27 @@ async def _dispatch_step(
     elif action_type == "authenticate":
         # Recursive closure: forwards custom_steps (oauth/custom methods)
         # back through this same dispatcher, exactly like loop/conditional.
+        # exec_authenticate turns any Exception into ``False``, so a capture
+        # violation raised by a custom step is kept here and raised again.
+        violations: List[_CaptureViolation] = []
+
         async def _dispatch(d, s, u, t, _caller_se):
             # Ignore the callee-supplied accumulator on purpose: we forward the
             # enclosing ``step_extracted`` so nested extracts share one dict.
-            return await _dispatch_step(
-                d, s, u, t, step_extracted, credential_resolver=credential_resolver, channel=channel
-            )
+            try:
+                return await _dispatch_step(
+                    d, s, u, t, step_extracted, credential_resolver=credential_resolver, channel=channel
+                )
+            except _CaptureViolation as exc:
+                violations.append(exc)
+                raise
 
-        return await exec_authenticate(
+        success = await exec_authenticate(
             driver, action, _dispatch, credential_resolver=credential_resolver, timeout=timeout
         )
+        if violations:
+            raise violations[0]
+        return success
     elif action_type == "get_cookies":
         return await _action_get_cookies(driver, action, step, step_extracted)
     elif action_type == "set_cookies":
