@@ -120,3 +120,43 @@ def test_infographic_service_resource_is_one_the_pbac_helper_accepts():
     from parrot.handlers.infographic import _SERVICE_RESOURCE
 
     assert _SERVICE_RESOURCE not in ("", "*")
+
+
+def test_websocket_mcp_session_owner_differs_per_principal():
+    """A live session id is only reusable by the principal that opened it."""
+    from parrot.mcp.transports.websocket import WebSocketMCPServer
+
+    server = MagicMock()
+    server.config = SimpleNamespace(api_key_header="X-API-Key")
+
+    def _owner(mcp_user=None, headers=None):
+        request = _Request({"mcp_user": mcp_user} if mcp_user else {})
+        request.headers = headers or {}
+        return WebSocketMCPServer._session_owner(server, request)
+
+    assert _owner({"user_id": "alice"}) != _owner({"user_id": "bob"})
+    assert _owner({"user_id": "alice"}) == _owner({"user_id": "alice"})
+    assert _owner(headers={"X-API-Key": "a"}) != _owner(headers={"X-API-Key": "b"})
+
+
+@pytest.mark.asyncio
+async def test_websocket_mcp_gives_another_principal_a_fresh_session(aiohttp_client):
+    """Over a real socket: the live session is not closed and not taken over."""
+    from parrot.mcp.config import MCPServerConfig
+    from parrot.mcp.transports.websocket import WebSocketMCPServer
+
+    server = WebSocketMCPServer(MCPServerConfig(name="t"))
+    app = web.Application()
+    app.router.add_get("/ws", server._handle_websocket)
+    client = await aiohttp_client(app)
+
+    first = await client.ws_connect("/ws", headers={"Authorization": "a", "X-MCP-Session-Id": "s1"})
+    assert (await first.receive_json())["params"]["sessionId"] == "s1"
+    other = await client.ws_connect("/ws", headers={"Authorization": "b", "X-MCP-Session-Id": "s1"})
+    assert (await other.receive_json())["params"]["sessionId"] != "s1"
+
+    again = await client.ws_connect("/ws", headers={"Authorization": "a", "X-MCP-Session-Id": "s1"})
+    assert (await again.receive_json())["params"]["sessionId"] == "s1"
+    assert "s1" in server.sessions
+    for socket in (first, other, again):
+        await socket.close()

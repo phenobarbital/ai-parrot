@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import uuid
@@ -20,6 +21,7 @@ class WebSocketConnection:
     websocket: web.WebSocketResponse
     session_id: str
     message_queue: asyncio.Queue
+    owner: str = ""
     last_ping: float = 0.0
 
 
@@ -121,6 +123,24 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
         )
         return session_id
 
+    def _session_owner(self, request: web.Request) -> str:
+        """Identify the authenticated principal of a connection.
+
+        Args:
+            request: The request ``_authenticate_request`` just accepted.
+
+        Returns:
+            The published identity when there is one, otherwise a digest of the presented credential.
+        """
+        user = request.get("mcp_user")
+        if user and user.get("user_id"):
+            return json.dumps(["user", user.get("user_id"), user.get("client_id"), user.get("tenant_id")], default=str)
+        credential = [
+            request.headers.get("Authorization", ""),
+            request.headers.get(self.config.api_key_header, ""),
+        ]
+        return hashlib.sha256(json.dumps(credential).encode("utf-8")).hexdigest()
+
     async def _handle_websocket(self, request: web.Request) -> web.WebSocketResponse:
         """Handle WebSocket connection upgrade and message loop."""
         # OAuth authentication check
@@ -129,7 +149,13 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
             return auth_response
 
         session_id = self._get_session_id(request)
-        
+        owner = self._session_owner(request)
+
+        # A live session belongs to whoever opened it: another principal gets a fresh id.
+        if session_id in self.sessions and self.sessions[session_id].owner != owner:
+            self.logger.warning("Refusing a live session id presented by another principal")
+            session_id = str(uuid.uuid4())
+
         # Close existing connection for this session (SEP-1288: single connection per session)
         if session_id in self.sessions:
             old_conn = self.sessions[session_id]
@@ -147,7 +173,8 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
         connection = WebSocketConnection(
             websocket=ws,
             session_id=session_id,
-            message_queue=asyncio.Queue()
+            message_queue=asyncio.Queue(),
+            owner=owner,
         )
         self.sessions[session_id] = connection
 
@@ -181,7 +208,9 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
             self.logger.error("Error in WebSocket handler for %s: %s", session_id, e)
         finally:
             # Cleanup
-            self.sessions.pop(session_id, None)
+            # A reconnection may already have replaced this entry: never remove the new one.
+            if self.sessions.get(session_id) is connection:
+                self.sessions.pop(session_id)
             if not ws.closed:
                 await ws.close()
             self.logger.info("WebSocket client disconnected: %s", session_id)
