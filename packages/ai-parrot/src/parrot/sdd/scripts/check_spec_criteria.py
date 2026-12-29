@@ -188,7 +188,9 @@ def parse_criteria(spec_md: str) -> CriteriaReport:
         text = " ".join(" ".join(item.parts).split())
         token, rest, bold = _split_token(text)
         if not _is_attempted_id(token, bold):
-            findings.append(CriterionFinding(code="criterion-unnumbered", line=item.line, message="criterion has no AC identifier"))
+            findings.append(
+                CriterionFinding(code="criterion-unnumbered", line=item.line, message="criterion has no AC identifier")
+            )
             continue
         try:
             criterion_id = canonical_id(token)
@@ -196,18 +198,31 @@ def parse_criteria(spec_md: str) -> CriteriaReport:
             findings.append(CriterionFinding(code="criterion-invalid-id", line=item.line, message=str(exc)))
             continue
         if not rest:
-            findings.append(CriterionFinding(code="criterion-empty-text", line=item.line, message="criterion text is empty", id=criterion_id))
+            findings.append(
+                CriterionFinding(
+                    code="criterion-empty-text", line=item.line, message="criterion text is empty", id=criterion_id
+                )
+            )
             continue
         if _PLACEHOLDER.search(rest):
-            findings.append(CriterionFinding(code="criterion-placeholder", line=item.line, message="template placeholder left in criterion", id=criterion_id))
+            findings.append(
+                CriterionFinding(
+                    code="criterion-placeholder",
+                    line=item.line,
+                    message="template placeholder left in criterion",
+                    id=criterion_id,
+                )
+            )
             continue
         if criterion_id in seen:
-            findings.append(CriterionFinding(
-                code="criterion-duplicate-id",
-                line=item.line,
-                message=f"identifier already used on line {seen[criterion_id]}",
-                id=criterion_id,
-            ))
+            findings.append(
+                CriterionFinding(
+                    code="criterion-duplicate-id",
+                    line=item.line,
+                    message=f"identifier already used on line {seen[criterion_id]}",
+                    id=criterion_id,
+                )
+            )
             continue
         seen[criterion_id] = item.line
         rows.append(CriterionRow(id=criterion_id, text=rest, checked=item.checked, line=item.line))

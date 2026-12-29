@@ -12,7 +12,12 @@ _TAIL = "## 6. Codebase Contract\n\nNothing here.\n"
 
 def _spec(section: str, tail: str = _TAIL) -> str:
     """A minimal spec: a section 4 bullet that must never be read, section 5, then a tail."""
-    return "# Feature\n\n## 4. Tests\n\n- [ ] **AC9** outside section five\n\n## 5. Acceptance Criteria\n\n" + section + "\n" + tail
+    return (
+        "# Feature\n\n## 4. Tests\n\n- [ ] **AC9** outside section five\n\n## 5. Acceptance Criteria\n\n"
+        + section
+        + "\n"
+        + tail
+    )
 
 
 def _codes(report: CriteriaReport) -> list[str]:
@@ -26,20 +31,22 @@ def _line_of(text: str, needle: str) -> int:
 
 def test_section_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fences, comments, continuations, repeated/missing §5, nested examples, adjacent headings and checked boxes."""
-    section = "\n".join([
-        "- [x] **AC1** First statement",
-        "```markdown",
-        "- [ ] **AC7** fenced example",
-        "```",
-        "<!-- hidden draft",
-        "- [ ] **AC8** commented out",
-        "-->",
-        "- [ ] AC2: continued statement",
-        "  with an indented continuation",
-        "### Nested example heading",
-        "  - [ ] **AC6** indented nested example",
-        "- [ ] AC-3 third statement",
-    ])
+    section = "\n".join(
+        [
+            "- [x] **AC1** First statement",
+            "```markdown",
+            "- [ ] **AC7** fenced example",
+            "```",
+            "<!-- hidden draft",
+            "- [ ] **AC8** commented out",
+            "-->",
+            "- [ ] AC2: continued statement",
+            "  with an indented continuation",
+            "### Nested example heading",
+            "  - [ ] **AC6** indented nested example",
+            "- [ ] AC-3 third statement",
+        ]
+    )
     spec = _spec(section, tail="# Next level-one heading\n\n- [ ] **AC99** after boundary\n")
     report = parse_criteria(spec)
     assert report.findings == []
