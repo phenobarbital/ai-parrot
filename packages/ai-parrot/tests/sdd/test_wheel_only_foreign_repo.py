@@ -436,6 +436,15 @@ def _coder_gate_stdin(repo: Path) -> str:
     )
 
 
+def _seed_numbered_feature(clone: Path) -> None:
+    """``_seed_feature`` plus a numbered §5 in the spec, committed and pushed to the private origin."""
+    _seed_feature(clone)
+    spec = clone / f"sdd/specs/{SLUG}.spec.md"
+    section = "\n## 5. Acceptance Criteria\n\n- [ ] **AC1** The demo feature answers.\n"
+    spec.write_text(SPEC_MD + section, encoding="utf-8")
+    _commit_push(clone, "fixture: numbered acceptance criteria")
+
+
 SCENARIOS: dict[str, Scenario] = {
     "backfill_taxonomy": Scenario(prepare=_seed_feature),
     "brief_meta": Scenario(
@@ -462,6 +471,17 @@ SCENARIOS: dict[str, Scenario] = {
         placeholders={"<feature-name>": SLUG, "<spec-path>": f"sdd/specs/{SLUG}.spec.md"},
     ),
     "check_spec_ladder": Scenario(prepare=_seed_feature, placeholders={"<feature-name>": SLUG}),
+    "check_spec_criteria": Scenario(
+        prepare=_seed_numbered_feature,
+        placeholders={"<spec>": f"sdd/specs/{SLUG}.spec.md", "<feature-name>": SLUG},
+    ),
+    # one stdin per module: `{}` is a controlled refusal (exit 2) for both `check` and `apply`
+    "converge": Scenario(
+        prepare=_seed_feature,
+        stdin=lambda clone: "{}",
+        expect_exit=(2,),
+        placeholders={"<FEAT>": FEAT, "<digest>": "0" * 64, "<worktree>": "<repo>", "<base-checkout>": "<repo>"},
+    ),
     "check_task_graph": Scenario(
         prepare=lambda c: (_seed_feature(c), _seed_brief_index(c)),
         placeholders={"<wt>": "<repo>/wt", "<slug>": "demo"},  # the brief index is `<wt>/sdd/briefs/demo.index.json`
