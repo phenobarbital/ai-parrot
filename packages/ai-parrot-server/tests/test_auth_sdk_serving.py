@@ -444,4 +444,4 @@ class TestFailClosed:
 
         monkeypatch.setenv("PARROT_AUTH_DEVICE_CLIENT_ID", "public-device-client")
         after = await (await client.get("/sdk/auth/v1/config.json")).json()
-        assert after["standaloneDevice"] == {"clientId": "public-device-client", "scope": "read"}
+        assert after["standaloneDevice"] == {"clientId": "public-device-client", "scope": "default read"}
