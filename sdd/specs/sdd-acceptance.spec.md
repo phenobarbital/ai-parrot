@@ -1,4 +1,5 @@
 ---
+jira: NAV-11050
 # SDD flow type and base branch (FEAT-145).
 # - type: feature  (default)  → base_branch: the base_branch in sdd/config.json (or any non-hotfix branch)
 # - type: hotfix              → base_branch MUST be the hotfix_base in sdd/config.json
