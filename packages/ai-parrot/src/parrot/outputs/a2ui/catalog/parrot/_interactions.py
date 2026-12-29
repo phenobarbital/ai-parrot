@@ -148,6 +148,7 @@ _DASHBOARD_OVERLAY_ARGS: Final[tuple[str, ...]] = ("subtitle", "size")
 _DASHBOARD_LAYER_PROPS: Final[tuple[str, ...]] = ("tone", "splitFields", "splitDomain")
 #: FEAT-985 D16/M10: components hidden as a whole (export, guide, validation) while their gate is closed.
 SECTION_CARDS: Final[str] = "section-cards"
+LEDGER_SHARE_TOTAL: Final[str] = "ledger-share-total"
 GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY, "Section": SECTION_CARDS}
 
 
@@ -588,6 +589,10 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         column = out.get("$defs", {}).get("TableColumn", {})
         if isinstance(column.get("properties"), dict):
             column["properties"].pop("dateFormat", None)
+    if component == "DataTable" and not _gate_open(LEDGER_SHARE_TOTAL):
+        column = out.get("$defs", {}).get("TableColumn", {})
+        if isinstance(column.get("properties"), dict):
+            column["properties"].pop("shareOf", None)
     if component == "DataTable" and GROUPED_INTERACTIONS not in ENABLED_FEATURES:
         formats = props.get("formats")
         branches = formats.get("additionalProperties", {}).get("oneOf") if isinstance(formats, dict) else None

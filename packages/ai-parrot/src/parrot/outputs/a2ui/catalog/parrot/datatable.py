@@ -42,6 +42,14 @@ DATATABLE_SCHEMA: dict[str, Any] = derive_schema(
 # mirror `parrot.models.infographic.TableStyle`.
 # FEAT-967 (FEAT-1078 R3): column date display/search recipe; offered only with `filterbar-v2` (offered_schema).
 DATATABLE_SCHEMA["$defs"]["TableColumn"]["properties"]["dateFormat"] = DATE_RECIPE_SCHEMA
+# FEAT-1095: share-of-total column — the renderer computes row[base] / Σ base after filters; the total reads 100%.
+DATATABLE_SCHEMA["$defs"]["TableColumn"]["properties"]["shareOf"] = {
+    "type": "string",
+    "description": (
+        "Base column name: this column shows each row's share of that column's total (after filters); "
+        "its total reads 100%."
+    ),
+}
 
 DATATABLE_SCHEMA["properties"]["style"] = {
     "type": "string",
