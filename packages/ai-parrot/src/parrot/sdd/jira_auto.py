@@ -136,8 +136,8 @@ def _source_details(root: Path, source: Path, config: object) -> tuple[str, str,
             adopted_key = body.group(1) if body else None
         return "spec", identity, adopted_key
 
-    if not source.name.endswith(".brief.md"):
-        raise ValueError(f"brief source must end in .brief.md: {source}")
+    if not source.name.endswith((".brief.md", ".plan.md")):
+        raise ValueError(f"brief source must end in .brief.md or .plan.md: {source}")
     meta = parse_brief(root / source, config=config)  # type: ignore[arg-type]
     if meta.source.type == "ledger":
         return "ledger", meta.key, None
