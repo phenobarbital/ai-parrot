@@ -425,7 +425,8 @@ def test_graph_read_is_read_only_and_keeps_dependency_errors(tmp_path: Path, mon
 
     assert _snapshot(tmp_path) == before, "a graph read must leave every file byte-identical"
     assert any(
-        f.level == "error" and f.code == "unknown-dependency" and f.tasks == ["TASK-2", "TASK-9"] for f in graph.findings
+        f.level == "error" and f.code == "unknown-dependency" and f.tasks == ["TASK-2", "TASK-9"]
+        for f in graph.findings
     ), "the malformed TASK-1 must not hide the unknown dependency on TASK-9"
     assert any(f.code == "criteria-mismatch" and f.tasks == ["TASK-1"] for f in graph.findings)
     assert any(f.code == "criteria-mismatch" and f.tasks == ["TASK-1"] for f in report.findings)
