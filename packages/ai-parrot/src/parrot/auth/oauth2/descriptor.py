@@ -13,6 +13,7 @@ import secrets
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, Union
+from urllib.parse import urlsplit
 
 import aiohttp
 import yaml
@@ -189,6 +190,17 @@ class StandardOAuth2Manager(AbstractOAuth2Manager):
 
     async def _exchange_code(self, code: str, code_verifier: Optional[str]) -> Dict[str, Any]:
         """Exchange an authorization code at the descriptor token endpoint."""
+        resource = self.descriptor.extra_authorize_params.get("resource")
+        if resource is not None:
+            if not isinstance(resource, str):
+                raise ValueError(f"{self.provider_id} resource must be an absolute URI without a fragment")
+            try:
+                parsed_resource = urlsplit(resource)
+            except ValueError as exc:
+                raise ValueError(f"{self.provider_id} resource must be an absolute URI without a fragment") from exc
+            if not parsed_resource.scheme or not parsed_resource.netloc or parsed_resource.fragment or "#" in resource:
+                raise ValueError(f"{self.provider_id} resource must be an absolute URI without a fragment")
+
         data = {
             "grant_type": "authorization_code",
             "code": code,
@@ -199,6 +211,8 @@ class StandardOAuth2Manager(AbstractOAuth2Manager):
             data["client_secret"] = self.client_secret
         if code_verifier:
             data["code_verifier"] = code_verifier
+        if resource is not None:
+            data["resource"] = resource
 
         session = await self._get_session()
         async with session.post(self.token_url, data=data) as response:
