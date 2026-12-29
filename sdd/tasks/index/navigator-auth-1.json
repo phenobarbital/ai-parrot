@@ -115,7 +115,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -125,8 +125,9 @@
       "parallelism_notes": "TASK-6824 aporta contrato de sesión y contexto Bearer 1.x.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6826-nav-identity.md"
+      "completed_at": "2026-12-29T18:05:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6826-nav-identity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6827",
