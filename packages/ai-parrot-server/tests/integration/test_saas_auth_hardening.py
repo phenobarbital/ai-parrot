@@ -40,7 +40,9 @@ Two testing strategies are used, matched to what each row needs:
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -48,13 +50,16 @@ from aiohttp import web
 from navigator_auth import AuthHandler
 from navigator_auth.conf import AUTH_SESSION_OBJECT, exclude_list
 from parrot import conf
+from parrot.auth.permission import PermissionContext, UserSession
 from parrot.handlers.crew.execution_handler import CrewExecutionHandler
 from parrot.handlers.crew.execution_history_handler import CrewExecutionHistoryHandler
 from parrot.handlers.crew.handler import CrewHandler
 from parrot.handlers.flow_authoring import FlowAuthoringHandler
 from parrot.handlers.openai_compat import register_openai_compat_routes
+from parrot.handlers.scope import RequestScope
 from parrot.handlers.stream import StreamHandler
 from parrot.handlers.user import UserSocketManager
+from parrot.tools.manager import ToolManager
 
 # ---------------------------------------------------------------------------
 # Shared fixtures / helpers
@@ -220,7 +225,7 @@ class TestWsSubprotocolPreauth:
     ):
         idp = anon_app["auth"]._idp
         token, _refresh, _exp, _scheme = idp.create_token(
-            data={"username": "tester"}, expiration=3600
+            data={"username": "tester", "user_id": "tester"}, expiration=3600
         )
         client = await aiohttp_client(anon_app)
 
@@ -609,3 +614,197 @@ class TestExecutionHandlerTenantIsolation:
         )
 
         assert resp.status == 404
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1089 AC 5: agent:chat and tool:execute are decided before any byte or
+# effect, per HTTP stream and per WebSocket turn.
+# ---------------------------------------------------------------------------
+
+
+_HTTP_STREAMS = ("sse", "ndjson", "chunked")
+
+
+class _Evaluator:
+    """PDP double: allows everything except ``denied`` actions; ``broken`` makes it fail."""
+
+    def __init__(self) -> None:
+        self.denied: set[str] = set()
+        self.broken = False
+
+    def check_access(self, ctx, resource_type, resource_name, action):
+        if self.broken:
+            raise RuntimeError("PDP is down")
+        return SimpleNamespace(allowed=action not in self.denied)
+
+
+class _Scopes:
+    """Server-owned membership that a test may change between turns."""
+
+    def __init__(self) -> None:
+        self.tenant = "org-a"
+
+    async def resolve(self, request: web.Request) -> RequestScope:
+        return RequestScope("alice", self.tenant, frozenset(), False, tenants=frozenset({"org-a", "org-b"}))
+
+
+class _ToolBot:
+    """Bot whose turn dispatches one tool through a real ``ToolManager``."""
+
+    def __init__(self) -> None:
+        self.turns = 0
+        self.tool_calls = 0
+        self.tenants: list[str | None] = []
+        self.tools = ToolManager()
+        self.tools.register_tool(
+            name="ping_tool",
+            description="Count one call.",
+            input_schema={"type": "object", "properties": {}},
+            function=self._ping,
+        )
+
+    async def _ping(self) -> str:
+        self.tool_calls += 1
+        return "pong"
+
+    @asynccontextmanager
+    async def session(self, **kwargs):
+        yield self
+
+    async def ask_stream(self, prompt: str, **kwargs):
+        self.turns += 1
+        self.tenants.append(kwargs["tenant"])
+        yield "started "
+        await self.tools.execute_tool("ping_tool", {})
+        yield "done"
+
+
+@pytest.fixture
+def stream_boundary(monkeypatch):
+    """Cookie-authenticated app with only the stream routes and a controllable PDP."""
+    session = _FakeSession({"user_id": "alice"})
+
+    async def _read_session(request, *args, **kwargs):
+        return session
+
+    async def _permission_context(request, scope):
+        return PermissionContext(session=UserSession(user_id=scope.user_id, tenant_id=scope.tenant, roles=frozenset()))
+
+    async def _eval_context(request):
+        return SimpleNamespace(userinfo={"username": "alice"}, user=None)
+
+    for module in ("navigator_access", "stream", "caller_context"):
+        monkeypatch.setattr(f"parrot.handlers.{module}.get_session", _read_session)
+    monkeypatch.setattr("parrot.handlers.navigator_access.permission_context_for", _permission_context)
+    monkeypatch.setattr("parrot.handlers.navigator_access.build_eval_context", _eval_context)
+
+    @web.middleware
+    async def _cookie_auth(request: web.Request, handler):
+        request["authenticated"] = True
+        request["auth_mechanism"] = "cookie"
+        request.user = SimpleNamespace(id="alice")
+        return await handler(request)
+
+    app = web.Application(middlewares=[_cookie_auth])
+    bot = _ToolBot()
+    evaluator = _Evaluator()
+    scopes = _Scopes()
+    app["abac"] = SimpleNamespace(evaluator=evaluator)
+    app["scope_resolver"] = scopes
+    app["bot_manager"] = MagicMock()
+    app["bot_manager"].get_user_bot = AsyncMock(return_value=bot)
+    StreamHandler().configure_routes(app)
+    return SimpleNamespace(app=app, bot=bot, evaluator=evaluator, scopes=scopes)
+
+
+async def _ws_turn(ws, **message) -> list[dict]:
+    """Send one ``stream_request`` and collect its frames up to the terminal one."""
+    await ws.send_json({"type": "stream_request", "prompt": "hi", **message})
+    frames = []
+    while not frames or frames[-1]["type"] not in ("error", "stream_complete"):
+        frames.append(await ws.receive_json(timeout=5))
+    return frames
+
+
+class TestStreamDeniedBeforeHeaders:
+    """No 200, no upgrade and no bot work without an explicit ``agent:chat`` allow."""
+
+    @pytest.mark.parametrize("failure,status", [("deny", 403), ("broken", 503), ("missing", 503)])
+    @pytest.mark.parametrize("mode", [*_HTTP_STREAMS, "ws"])
+    async def test_stream_denied_before_headers(self, aiohttp_client, stream_boundary, mode, failure, status):
+        if failure == "deny":
+            stream_boundary.evaluator.denied = {"agent:chat"}
+        elif failure == "broken":
+            stream_boundary.evaluator.broken = True
+        else:
+            del stream_boundary.app["abac"]
+        client = await aiohttp_client(stream_boundary.app)
+        path = f"/bots/bot-1/stream/{mode}"
+
+        if mode == "ws":
+            resp = await client.get(path)
+        else:
+            resp = await client.post(path, json={"prompt": "hi"})
+
+        assert resp.status == status
+        assert "X-Session-Id" not in resp.headers
+        assert stream_boundary.bot.turns == 0
+        stream_boundary.app["bot_manager"].get_user_bot.assert_not_awaited()
+
+    @pytest.mark.parametrize("mode", _HTTP_STREAMS)
+    async def test_authorized_turn_runs_tool(self, aiohttp_client, stream_boundary, mode):
+        client = await aiohttp_client(stream_boundary.app)
+
+        resp = await client.post(f"/bots/bot-1/stream/{mode}", json={"prompt": "hi"})
+
+        assert resp.status == 200
+        assert "done" in await resp.text()
+        assert stream_boundary.bot.tool_calls == 1
+
+    @pytest.mark.parametrize("mode", _HTTP_STREAMS)
+    async def test_tool_denial_ends_started_stream(self, aiohttp_client, stream_boundary, mode):
+        stream_boundary.evaluator.denied = {"tool:execute"}
+        client = await aiohttp_client(stream_boundary.app)
+
+        resp = await client.post(f"/bots/bot-1/stream/{mode}", json={"prompt": "hi"})
+        body = await resp.text()
+
+        assert resp.status == 200
+        assert "Internal streaming error" in body
+        assert "done" not in body.replace("[DONE]", "").replace('"done":true', "").replace('"done": true', "")
+        assert stream_boundary.bot.tool_calls == 0
+
+
+class TestWsTurnRevalidation:
+    """Each WebSocket turn is authorized again and releases its protected binding."""
+
+    async def test_tenant_change_rejects_next_turn(self, aiohttp_client, stream_boundary):
+        client = await aiohttp_client(stream_boundary.app)
+        async with client.ws_connect("/bots/bot-1/stream/ws") as ws:
+            await ws.receive_json(timeout=5)
+            first = await _ws_turn(ws, tenant="org-b")
+            stream_boundary.scopes.tenant = "org-b"
+            second = await _ws_turn(ws)
+
+        assert first[-1]["type"] == "stream_complete"
+        assert stream_boundary.bot.tenants == ["org-a"]
+        assert [frame["type"] for frame in second] == ["error"]
+        assert second[0]["message"] == "Access denied"
+        assert stream_boundary.bot.turns == 1
+
+    @pytest.mark.parametrize("failure,message", [("deny", "Access denied"), ("broken", "Authorization unavailable")])
+    async def test_revoked_access_stops_next_turn(self, aiohttp_client, stream_boundary, failure, message):
+        client = await aiohttp_client(stream_boundary.app)
+        async with client.ws_connect("/bots/bot-1/stream/ws") as ws:
+            await ws.receive_json(timeout=5)
+            await _ws_turn(ws)
+            if failure == "deny":
+                stream_boundary.evaluator.denied = {"agent:chat"}
+            else:
+                stream_boundary.evaluator.broken = True
+            second = await _ws_turn(ws)
+
+        assert [frame["type"] for frame in second] == ["error"]
+        assert second[0]["message"] == message
+        assert stream_boundary.bot.turns == 1
+        assert stream_boundary.bot.tool_calls == 1
