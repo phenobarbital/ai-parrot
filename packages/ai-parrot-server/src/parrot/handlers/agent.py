@@ -55,7 +55,7 @@ from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant, get_scope_resolver
 from .agent_rate_limit import enforce_agent_talk_rate_limit
-from .navigator_access import authorize_protected_action
+from .navigator_access import authorize_protected_action, filter_protected_resources
 from .agenttalk_cors import AgentTalkCorsMixin
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
@@ -524,65 +524,42 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         return self.json_response({"error": error, "reason": reason}, status=status)
 
     async def _filter_tools_for_user(self, tool_manager: "ToolManager") -> None:
-        """Filter tools in-place using PBAC policies for the current user.
+        """Keep in *tool_manager* only the tools the current request may execute.
 
-        Retrieves ``app['security']`` (Guardian) and calls
-        ``Guardian.filter_resources()`` (navigator-auth >= 0.19.0) or falls
-        back to ``PolicyEvaluator.filter_resources()`` for backward
-        compatibility.  Denied tools are removed from *tool_manager*.
-        If PBAC is not configured, no filtering is performed.
+        Identity, delegated scopes and PDP availability are checked first, then every
+        tool needs an explicit ``tool:execute`` grant. All decisions are taken before
+        the first removal, so a failure never leaves a partially filtered manager.
 
         Args:
             tool_manager: Session-scoped ToolManager to filter in-place.
+
+        Raises:
+            web.HTTPUnauthorized: Navigator identity evidence is invalid.
+            web.HTTPForbidden: Membership or delegated scope is insufficient.
+            web.HTTPServiceUnavailable: The decision could not be evaluated.
         """
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            return  # PBAC not configured, skip filtering
-
-        tool_names = tool_manager.list_tools()
-        if not tool_names:
-            return
-
         try:
-            if hasattr(guardian, "filter_resources") and _PBAC_DECORATORS_AVAILABLE:
-                # navigator-auth >= 0.19.0 with Guardian.filter_resources()
-                filtered = await guardian.filter_resources(
-                    resources=tool_names,
-                    request=self.request,
-                    resource_type=ResourceType.TOOL,
-                    action="tool:execute",
-                )
-            else:
-                # Fallback: use PolicyEvaluator.filter_resources() directly
-                pdp = self.request.app.get("abac")
-                if pdp is None:
-                    return
-                evaluator = getattr(pdp, "_evaluator", None)
-                if evaluator is None:
-                    return
-                from navigator_auth.abac.policies.environment import Environment
-
-                eval_ctx = await self._build_eval_context()
-                if eval_ctx is None:
-                    return
-                filtered = evaluator.filter_resources(
-                    ctx=eval_ctx,
-                    resource_type=ResourceType.TOOL,
-                    resource_names=tool_names,
-                    action="tool:execute",
-                    env=Environment(),
-                )
-            if filtered.denied:
-                self.logger.info(
-                    "PBAC filtered %d tools for user",
-                    len(filtered.denied),
-                )
-                self.logger.debug("PBAC denied tools: %s", filtered.denied)
-                for tool_name in filtered.denied:
+            tool_names = tool_manager.list_tools()
+            if not tool_names:
+                return
+            # Admission only: a denial here is about the caller, not about one tool.
+            await filter_protected_resources(self.request, action="tool:execute", resource_names=())
+            denied = []
+            for tool_name in tool_names:
+                try:
+                    await authorize_protected_action(self.request, action="tool:execute", resource_name=tool_name)
+                except web.HTTPForbidden:
+                    denied.append(tool_name)
+            if denied:
+                self.logger.info("PBAC filtered %d tools for user", len(denied))
+                self.logger.debug("PBAC denied tools: %s", denied)
+                for tool_name in denied:
                     tool_manager.remove_tool(tool_name)
-        except Exception as exc:
-            self.logger.error("PBAC tool filtering failed (fail-open): %s", exc)
-            # Fail open — tools remain visible
+        except web.HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - an unfiltered manager is never used
+            self.logger.error("PBAC tool filtering failed (fail-closed): %s", type(exc).__name__)
+            raise web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable") from exc
 
     async def _sync_brain_admin_tools(self, agent: Any, tool_manager: "ToolManager") -> None:
         """Mount the agent's BrainAdminToolkit on the session ToolManager only when PBAC allows it.
@@ -660,70 +637,55 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         return await filter_datasets_for_request(dataset_manager, self.request, self.logger)
 
     async def _filter_mcp_servers_for_user(self, mcp_server_configs: list) -> list:
-        """Filter MCP server configs using PBAC policies for the current user.
+        """Return only the MCP server configs the current request may connect to.
 
-        Returns the subset of *mcp_server_configs* that the current user is
-        allowed to access. Denied MCP servers are excluded so their tools are
-        never registered in the ToolManager.
+        Must run before any connection: a config that is not explicitly allowed,
+        including one without a usable name, is never returned.
 
         Args:
-            mcp_server_configs: List of MCP server config objects (each must
-                have a ``.name`` attribute).
+            mcp_server_configs: List of MCP server configs (mappings or objects with ``name``).
 
         Returns:
-            Filtered list containing only allowed MCP server configs.
+            The explicitly allowed configs.
+
+        Raises:
+            web.HTTPUnauthorized: Navigator identity evidence is invalid.
+            web.HTTPForbidden: Membership or delegated scope is insufficient.
+            web.HTTPServiceUnavailable: The decision could not be evaluated.
         """
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            return mcp_server_configs  # PBAC not configured, allow all
-
-        if not mcp_server_configs or not _PBAC_DECORATORS_AVAILABLE:
+        if not mcp_server_configs:
             return mcp_server_configs
 
-        server_names = [cfg.name if hasattr(cfg, "name") else cfg.get("name", "") for cfg in mcp_server_configs]
-
+        # Admission only (identity, scopes, PDP); MCP servers are their own resource type.
+        await filter_protected_resources(self.request, action="tool:execute", resource_names=())
         try:
-            if hasattr(guardian, "filter_resources"):
-                filtered = await guardian.filter_resources(
-                    resources=server_names,
-                    request=self.request,
-                    resource_type=ResourceType.MCP,
-                    action="tool:execute",
-                )
-            else:
-                pdp = self.request.app.get("abac")
-                if pdp is None:
-                    return mcp_server_configs
-                evaluator = getattr(pdp, "_evaluator", None)
-                if evaluator is None:
-                    return mcp_server_configs
-                from navigator_auth.abac.policies.environment import Environment
+            named = []
+            for cfg in mcp_server_configs:
+                name = cfg.get("name") if isinstance(cfg, dict) else getattr(cfg, "name", None)
+                if isinstance(name, str) and name not in ("", "*"):
+                    named.append((name, cfg))
+            if not named:
+                return []
+            eval_ctx = await self._build_eval_context()
+            if eval_ctx is None:
+                raise RuntimeError("Evaluation context is missing")
+            evaluator = self.request.app["abac"].evaluator
+            filtered = evaluator.filter_resources(
+                eval_ctx, ResourceType.MCP, [name for name, _ in named], "tool:execute"
+            )
+            allowed = filtered.allowed
+            if not isinstance(allowed, (list, tuple, set, frozenset)) or not all(
+                isinstance(name, str) for name in allowed
+            ):
+                raise TypeError("Malformed PDP filter result")
+        except Exception as exc:  # noqa: BLE001 - never connect to an unfiltered server
+            self.logger.error("PBAC MCP server filtering failed (fail-closed): %s", type(exc).__name__)
+            raise web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable") from exc
 
-                eval_ctx = await self._build_eval_context()
-                if eval_ctx is None:
-                    return mcp_server_configs
-                filtered = evaluator.filter_resources(
-                    ctx=eval_ctx,
-                    resource_type=ResourceType.MCP,
-                    resource_names=server_names,
-                    action="tool:execute",
-                    env=Environment(),
-                )
-            if filtered.denied:
-                self.logger.info(
-                    "PBAC filtered %d MCP servers for user",
-                    len(filtered.denied),
-                )
-                self.logger.debug("PBAC denied MCP servers: %s", filtered.denied)
-            allowed_names = set(filtered.allowed)
-            return [
-                cfg
-                for cfg in mcp_server_configs
-                if (cfg.name if hasattr(cfg, "name") else cfg.get("name", "")) in allowed_names
-            ]
-        except Exception as exc:
-            self.logger.error("PBAC MCP server filtering failed (fail-open): %s", exc)
-            return mcp_server_configs
+        permitted = [cfg for name, cfg in named if name in allowed]
+        if len(permitted) != len(mcp_server_configs):
+            self.logger.info("PBAC filtered %d MCP servers for user", len(mcp_server_configs) - len(permitted))
+        return permitted
 
     async def _session_identity(self) -> Optional["PermissionContext"]:
         """Identity ``agent.session()`` evaluates instead of the HTTP session (FEAT-975).
@@ -1742,6 +1704,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         """
         ref = agent_tooling_ref(agent)
         user_id, _ = await self._get_user_session(data)
+        # ``configure_tool_manager`` connects inline MCP servers, so filter both places first.
+        if isinstance(data.get("mcp_servers"), list):
+            data["mcp_servers"] = await self._filter_mcp_servers_for_user(data["mcp_servers"])
+        tool_config = data.get("tool_config")
+        if isinstance(tool_config, dict) and isinstance(tool_config.get("mcp_servers"), list):
+            allowed_servers = await self._filter_mcp_servers_for_user(tool_config["mcp_servers"])
+            data["tool_config"] = {**tool_config, "mcp_servers": allowed_servers}
         try:
             # Hydrate OAuth toolkits first so tool config extends them (cold session).
             await self._hydrate_cold_session(agent, request_session, user_id)
@@ -1759,25 +1728,34 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     tool_manager.tool_count(),
                 )
 
-        # Add MCP servers directly to the agent if provided standalone
-        # PBAC MCP filtering — remove denied MCP servers before registration
-        if mcp_servers and isinstance(mcp_servers, list):
-            mcp_servers = await self._filter_mcp_servers_for_user(mcp_servers)
-            if mcp_servers:
-                await self._add_mcp_servers(agent, mcp_servers)
+        try:
+            # Add MCP servers directly to the agent if provided standalone
+            # PBAC MCP filtering — remove denied MCP servers before registration
+            if mcp_servers and isinstance(mcp_servers, list):
+                mcp_servers = await self._filter_mcp_servers_for_user(mcp_servers)
+                if mcp_servers:
+                    await self._add_mcp_servers(agent, mcp_servers)
 
-        # Optional MCP server restore.  Agents that set enable_mcp_restore=True
-        # have previously-saved MCP server configurations automatically
-        # re-connected on every new session (PATCH).
-        if getattr(agent, "enable_mcp_restore", False):
-            await self._restore_user_mcp_servers(
-                tool_manager=tool_manager,
-                request_session=request_session,
-                agent_name=agent.name,
-            )
+            # Optional MCP server restore.  Agents that set enable_mcp_restore=True
+            # have previously-saved MCP server configurations automatically
+            # re-connected on every new session (PATCH).
+            if getattr(agent, "enable_mcp_restore", False):
+                await self._restore_user_mcp_servers(
+                    tool_manager=tool_manager,
+                    request_session=request_session,
+                    agent_name=agent.name,
+                )
 
-        # FEAT-593: per-user toolkit overrides (always on)
-        tool_manager = await self._apply_user_toolkit_overrides(agent, request_session, tool_manager)
+            # FEAT-593: per-user toolkit overrides (always on)
+            tool_manager = await self._apply_user_toolkit_overrides(agent, request_session, tool_manager)
+
+            await self._restrict_configured_tools(tool_manager)
+        except BaseException:
+            # The manager is already stored in the session: never leave it there unfiltered.
+            if request_session is not None:
+                request_session.pop(f"{ref}_tool_manager", None)
+                request_session.pop(f"{ref}_toolkit_overrides_rev", None)
+            raise
 
         return tool_manager
 
@@ -1936,6 +1914,15 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             )
             return
 
+        if not saved_configs:
+            return
+
+        # Denied servers are dropped before their Vault secrets are read or a connection is made.
+        allowed_servers = await self._filter_mcp_servers_for_user(
+            [{"name": config.server_name} for config in saved_configs]
+        )
+        allowed_names = {server["name"] for server in allowed_servers}
+        saved_configs = [config for config in saved_configs if config.server_name in allowed_names]
         if not saved_configs:
             return
 
@@ -3231,6 +3218,18 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             client_message_id=client_message_id,
             tenant=tenant,
         )
+
+    async def _restrict_configured_tools(self, tool_manager: Optional[ToolManager]) -> None:
+        """Apply the ``tool:execute`` grants to the manager a PATCH is about to expose.
+
+        Args:
+            tool_manager: Effective session ToolManager, or ``None`` when nothing was configured.
+
+        Raises:
+            web.HTTPException: The request may not be evaluated (see ``_filter_tools_for_user``).
+        """
+        if isinstance(tool_manager, ToolManager):
+            await self._filter_tools_for_user(tool_manager)
 
     async def patch(self):
         """
