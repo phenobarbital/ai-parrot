@@ -1680,7 +1680,7 @@ def _editable_from_root(root: Path) -> list[str]:
     return found
 
 
-def worktree_test_isolation(root: Path, test_command: str | None) -> str | None:
+def worktree_test_isolation(root: Path, test_command: str | None) -> tuple[str, str] | None:
     """Why tests run inside a feature worktree (``<worktree root>/<feature>/``) may not exercise the worktree's own code, else None.
 
     SDD runs each task's tests in a worktree, but the shared ``.venv`` usually has the project installed
@@ -1693,7 +1693,7 @@ def worktree_test_isolation(root: Path, test_command: str | None) -> str | None:
         test_command: ``sdd/config.json`` ``test_command`` (``None`` when unset).
 
     Returns:
-        One sentence naming the cause and the recommended ``pythonpath`` setting, or None when the repo is
+        A ``(cause, fix)`` pair with the recommended ``pythonpath`` setting, or None when the repo is
         not a Python project, ``test_command`` does not run pytest or already sets ``PYTHONPATH``, or pytest
         already has a ``pythonpath`` setting.
     """
@@ -1720,14 +1720,14 @@ def worktree_test_isolation(root: Path, test_command: str | None) -> str | None:
     else:
         cause = "pytest has no `pythonpath` setting, so tests in a worktree may import the main checkout's code"
     layout = "src" if (root / "src").is_dir() else "."
-    return (
-        f'{cause}; add `pythonpath = ["{layout}"]` under [tool.pytest.ini_options] in pyproject.toml '
+    return cause, (
+        f'add `pythonpath = ["{layout}"]` under [tool.pytest.ini_options] in pyproject.toml '
         "(rootdir-relative, so each worktree tests its own code), or set sdd/config.json test_command to a "
         "command that sets PYTHONPATH"
     )
 
 
-def project_conventions_gaps(root: Path) -> str | None:
+def project_conventions_gaps(root: Path) -> tuple[str, str] | None:
     """Why this repository's SDD agents work without repository conventions, else None.
 
     Causes: ``.agent/rules/codebase-conventions.md`` is missing; ``sdd/CONVENTIONS.md`` is missing or its
@@ -1735,7 +1735,7 @@ def project_conventions_gaps(root: Path) -> str | None:
     to ``\\n``, trailing whitespace stripped). Read-only and never raises: an OSError returns None.
 
     Returns:
-        ``"<cause>[ and <cause>]; <fix>"`` (split on ``"; "`` like ``worktree_test_isolation``), or None.
+        A ``(cause, fix)`` pair with any causes joined by ``" and "``, or None if no gap is detected.
     """
     try:
         causes: list[str] = []
@@ -1757,8 +1757,8 @@ def project_conventions_gaps(root: Path) -> str | None:
         return None
     if not causes:
         return None
-    return (
-        f"{' and '.join(causes)}; write .agent/rules/codebase-conventions.md (frontmatter `trigger: always_on`) "
+    return " and ".join(causes), (
+        "write .agent/rules/codebase-conventions.md (frontmatter `trigger: always_on`) "
         "with this repository's coding rules and fill sdd/CONVENTIONS.md, then re-run the host installers to "
         "refresh the conventions block in AGENTS.md/GEMINI.md"
     )
@@ -1962,9 +1962,9 @@ def install_sdd_integration(
     actions.append(f"{RECEIPT_PATH} — written; commit it with the installed files (it drives upgrades and uninstall)")
     actions.append(_test_command_warning(config) or "")
     isolation = worktree_test_isolation(root, config.test_command)  # TASK-5118
-    actions.append(f"note: worktree tests — {isolation}" if isolation else "")
+    actions.append(f"note: worktree tests — {'; '.join(isolation)}" if isolation else "")
     gap = project_conventions_gaps(root)
-    actions.append(f"note: project conventions — {gap}" if gap else "")
+    actions.append(f"note: project conventions — {'; '.join(gap)}" if gap else "")
     if "claude" in hosts:
         actions.append(HOOK_WIRING_NOTE)
         if form == "baked":
