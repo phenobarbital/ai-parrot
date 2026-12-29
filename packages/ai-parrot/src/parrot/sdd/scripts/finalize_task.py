@@ -49,6 +49,7 @@ from pydantic import ValidationError
 from parrot.flows.dev_loop.sdd_coder.fidelity import check_fidelity, parse_task_files
 from parrot.flows.dev_loop.sdd_coder.optimization_models import EvidenceRef, ReviewArtifact, TaskCompletionEvidence
 from parrot.flows.dev_loop.sdd_coder.telemetry import resolve_durable_root
+from parrot.sdd.scripts.check_spec_ladder import _mask_fences
 
 try:  # POSIX only -- degrades to a no-op lock, matching evidence.py's convention.
     import fcntl
@@ -312,10 +313,29 @@ def _verify_one_ref(durable_root: Path, ref: EvidenceRef) -> None:
         raise InvalidEvidenceError(f"evidence ref content does not match its declared hash/size: {ref.relative_path!r}")
 
 
+def _note_section_span(text: str) -> tuple[int, int, int] | None:
+    """Locate the note section, ignoring headings quoted inside fenced blocks.
+
+    Returns:
+        Heading start, heading line end and section end offsets, or None when
+        no unfenced note heading exists.
+    """
+    start = body = None
+    offset = 0
+    for raw, line in zip(text.splitlines(keepends=True), _mask_fences(text).split("\n")):
+        if start is None:
+            if _NOTE_HEADING.match(line):
+                start, body = offset, offset + len(line)
+        elif _NEXT_HEADING.match(line):
+            return start, body, offset
+        offset += len(raw)
+    return None if start is None else (start, body, len(text))
+
+
 def _strip_note_section(text: str) -> str:
-    """Return *text* with everything from '## Completion Note' onward removed."""
-    match = _NOTE_HEADING.search(text)
-    return text if not match else text[: match.start()]
+    """Return *text* before its unfenced '## Completion Note' heading."""
+    span = _note_section_span(text)
+    return text if span is None else text[: span[0]]
 
 
 def _resolve_task_md(active_matches: list[Path], completed_matches: list[Path]) -> tuple[Path | None, Path | None, str]:
@@ -391,16 +411,15 @@ def _render_completion_note(evidence: TaskCompletionEvidence, *, closed_at: str)
 
 
 def _apply_completion_note(task_md: str, note: str) -> str:
-    """Replace the '## Completion Note' section body with *note* (idempotent)."""
-    match = _NOTE_HEADING.search(task_md)
-    if not match:
+    """Replace the unfenced '## Completion Note' section body with *note* (idempotent)."""
+    span = _note_section_span(task_md)
+    if span is None:
+        if note in task_md:
+            return task_md
         sep = "" if task_md.endswith("\n") else "\n"
         return f"{task_md}{sep}\n## Completion Note\n\n{note}"
-    head = task_md[: match.end()]
-    rest = task_md[match.end() :]
-    tail_match = _NEXT_HEADING.search(rest)
-    tail = rest[tail_match.start() :] if tail_match else ""
-    return f"{head}\n\n{note}{tail}"
+    _, body, end = span
+    return f"{task_md[:body]}\n\n{note}{task_md[end:]}"
 
 
 def _ensure_note_applied(path: Path, note: str) -> None:
