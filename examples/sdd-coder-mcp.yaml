@@ -109,8 +109,8 @@ toolkits:
       # kwarg, so that block was inert config with no reader. Superseded by the
       # `complexity:` block below -- do not reintroduce it.
       complexity:
-        # Measure before raising this strict ceiling. Preserve all strong identities.
-        cheap_max_points: 0
+        # One point admits narrow documentation/scaffolding tasks. Measure before raising it further. Preserve all strong identities.
+        cheap_max_points: 1
         cheap_models:
           - {canonical_model: qwen, backend: nova, model: qwen.qwen3-coder-next}
           - {canonical_model: minimax, backend: nova, model: minimax.minimax-m2.5}
