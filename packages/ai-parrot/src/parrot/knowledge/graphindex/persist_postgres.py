@@ -82,7 +82,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 import asyncpg
-import orjson
+import meteorjson as orjson
 from pydantic import BaseModel, Field
 
 from parrot.knowledge.graphindex.crossing import (

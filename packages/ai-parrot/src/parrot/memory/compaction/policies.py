@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
-import orjson
+import meteorjson as orjson
 
 from parrot.memory.abstract import ConversationTurn
 from parrot.memory.compaction.models import Limit, Omission, ToolInvocation, ToolStatus

@@ -20,7 +20,7 @@ from __future__ import annotations
 import base64
 from typing import Any, Optional
 
-import orjson
+import meteorjson as orjson
 from navigator_session.vault import KeyRing, VaultContext, open_sealed, seal
 
 CREDENTIAL_PURPOSE = "parrot-credential"

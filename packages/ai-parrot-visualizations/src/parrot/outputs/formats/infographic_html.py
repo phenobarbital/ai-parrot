@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import markdown_it
-import orjson
+import meteorjson as orjson
 from markupsafe import escape
 from pydantic import BaseModel, ValidationError
 

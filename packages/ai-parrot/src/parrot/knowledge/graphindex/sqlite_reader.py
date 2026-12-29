@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 import aiosqlite
-import orjson
+import meteorjson as orjson
 import rustworkx as rx
 
 logger = logging.getLogger(__name__)

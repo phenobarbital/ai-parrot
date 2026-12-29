@@ -55,7 +55,7 @@ from enum import Enum
 from typing import Any, Dict, Optional, Set, Tuple, Type
 
 import numpy as np
-import orjson
+import meteorjson as orjson
 import pandas as pd
 
 from .models import ArtifactKind, Limits, TaskMemoryError
