@@ -1,6 +1,7 @@
 {
   "claim_id": "1535c5cd22b4768224f79ccc",
   "identity": "scripts-finalize-task-tech-debt-2",
+  "key": "NAV-11049",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
