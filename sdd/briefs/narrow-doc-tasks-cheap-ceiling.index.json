@@ -19,7 +19,7 @@
       "feature_id": "BRIEF-narrow-doc-tasks-cheap-ceiling",
       "feature": "narrow-doc-tasks-cheap-ceiling",
       "spec": "sdd/briefs/narrow-doc-tasks-cheap-ceiling.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -27,7 +27,7 @@
       "parallelism_notes": "Disjoint files from task 2.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:36:49+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-29T01:28:59+00:00",
       "file": "sdd/briefs/narrow-doc-tasks-cheap-ceiling/tasks/HOTFIX-narrow-doc-tasks-cheap-ceiling-1-sdd-task-narrow-creation-rule.md"
     },
     {
