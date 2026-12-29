@@ -7,7 +7,7 @@ source:
   type: text
   ref: "user request 2026-12-29 — normalize inbound A2A message text"
   url: null
-jira_issue_key: null
+jira_issue_key: NAV-11081
 ledger_issue: null
 ledger_issues: []
 claim_actor: null
