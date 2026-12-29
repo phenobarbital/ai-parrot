@@ -80,7 +80,7 @@ def setup_pbac(
     3. Creates ``PolicyEvaluator`` with short TTL cache (default 30s) for
        time-dependent policy freshness.
     4. Loads YAML policies via ``PolicyLoader.load_from_directory()``.
-    5. Creates ``PDP(storage=yaml_storage)`` and attaches the evaluator.
+    5. Creates ``PDP(storage=yaml_storage, evaluator=evaluator)``.
     6. Calls ``PDP.setup(app)`` which registers:
        - ``app['security']`` → ``Guardian`` instance
        - ``app['abac']`` → ``PDP`` instance
@@ -265,24 +265,10 @@ def setup_pbac(
 
     # Create and configure PDP
     try:
-        pdp = PDP(storage=yaml_storage)
+        pdp = PDP(storage=yaml_storage, evaluator=evaluator)
     except Exception as exc:  # pylint: disable=broad-except
         logger.error("PBAC: failed to create PDP: %s. PBAC disabled.", exc)
         return _fail_open_or_closed(f"failed to create PDP: {exc}")
-
-    # Attach our evaluator to the PDP so Guardian and the check endpoint
-    # both use the same PolicyEvaluator instance.
-    # HACK: Inject our evaluator via private attribute. Guardian and PDP
-    # must share the same instance for consistent policy decisions.
-    # TODO: Add PDP.set_evaluator() or constructor parameter in navigator-auth.
-    if hasattr(pdp, "_evaluator"):
-        pdp._evaluator = evaluator  # noqa: SLF001
-    else:
-        logger.warning(
-            "PBAC: PDP has no '_evaluator' attribute — cannot inject shared evaluator. "
-            "Guardian and DatasetPolicyGuard may use different PolicyEvaluator instances. "
-            "Navigator-auth API may have changed."
-        )
 
     # Register Guardian, middleware, and REST endpoints
     try:

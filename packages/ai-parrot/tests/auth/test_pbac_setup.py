@@ -177,8 +177,86 @@ def test_setup_pbac_is_idempotent_per_app(sample_policies_dir: Path):
     second = setup_pbac(app, policy_dir=str(sample_policies_dir))
 
     assert first[0] is not None
+    assert first[0].evaluator is first[1]
     assert second[0] is first[0]
     assert second[1] is first[1]
+    assert second[0].evaluator is first[1]
     assert second[2] is first[2]
     assert len(app.on_startup) == startup_hooks
     assert list(app.middlewares).count(abac_middleware) == 1
+
+
+def test_real_handler_policy_diagnostics_and_decisions():
+    """Diagnostics do not grant permissions on either identity URI."""
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+    from navigator_auth import AuthHandler
+    from navigator_auth.abac.context import EvalContext
+    from navigator_auth.abac.policies.abstract import PolicyEffect
+    from navigator_auth.abac.policies.resources import ResourceType
+    from navigator_auth.handlers.clients import ClientManager
+    from parrot.auth.pbac import setup_pbac
+
+    app = web.Application()
+    AuthHandler(app_name="auth", enable_authdb=False).setup(app)
+    ClientManager.configure(app, "/api/v1/clients")
+    policy_dir = Path(__file__).resolve().parents[4] / "policies"
+    pdp, evaluator, _ = setup_pbac(app, policy_dir=str(policy_dir))
+    assert pdp is not None
+    missing = pdp.missing_required_policies(app)
+    assert "user_identities_admin_access" not in missing
+    assert {"api_keys_admin_access", "clients_admin_access", "mfa_admin_access"} <= missing.keys()
+
+    for role in ("superuser", "user"):
+        identity = {"username": role, "groups": [role]}
+        request = make_mocked_request("GET", "/")
+        ctx = EvalContext(request, identity, identity, None)
+        for uri in ("/api/v1/user_identity/123", "/api/v1/user/identities/123"):
+            for action in ("identity:read", "identity:revoke", "identity:delete"):
+                result = evaluator.check_access(ctx, ResourceType.URI, uri, action)
+                expected = (
+                    PolicyEffect.ALLOW if role == "superuser" and "/user_identity/" in uri else PolicyEffect.DENY
+                )
+                assert result.effect == expected
+        for uri, action in (
+            ("/api/v1/api_keys/123", "apikey:revoke"),
+            ("/api/v1/clients/123", "client:update"),
+            ("/api/v1/mfa/123", "mfa:disenroll"),
+        ):
+            assert evaluator.check_access(ctx, ResourceType.URI, uri, action).effect == PolicyEffect.DENY
+
+
+@pytest.mark.asyncio
+async def test_real_auth_and_pbac_startup_preserves_evaluator():
+    """Real aiohttp startup preserves the evaluator and middleware identity."""
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+    from navigator_auth import AuthHandler
+    from navigator_auth.abac.context import EvalContext
+    from navigator_auth.abac.middleware import abac_middleware
+    from navigator_auth.abac.policies.abstract import PolicyEffect
+    from navigator_auth.abac.policies.resources import ResourceType
+    from parrot.auth.pbac import setup_pbac
+
+    app = web.Application()
+    AuthHandler(app_name="auth", enable_authdb=False).setup(app)
+    policy_dir = Path(__file__).resolve().parents[4] / "policies"
+    pdp, evaluator, guardian = setup_pbac(app, policy_dir=str(policy_dir))
+    assert pdp is not None
+    identity = {"username": "admin", "groups": ["superuser"]}
+    ctx = EvalContext(make_mocked_request("GET", "/"), identity, identity, None)
+
+    def decision():
+        return evaluator.check_access(ctx, ResourceType.URI, "/api/v1/user_identity/123", "identity:read").effect
+
+    assert decision() == PolicyEffect.ALLOW
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        assert pdp.evaluator is evaluator
+        assert app["policy_evaluator"] is evaluator
+        assert setup_pbac(app, policy_dir=str(policy_dir)) == (pdp, evaluator, guardian)
+        assert list(app.middlewares).count(abac_middleware) == 1
+        assert decision() == PolicyEffect.ALLOW
+    finally:
+        await runner.cleanup()
