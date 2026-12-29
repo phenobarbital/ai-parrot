@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Dict, Optional, Set, TYPE_CHECKING
 
 from aiohttp import web
@@ -9,8 +9,10 @@ from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable
 from navigator_session import get_session
 from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_REQUEST_KEY
 from navigator.views import BaseHandler
+from navigator_auth.conf import AUTH_MECHANISM_KEY
 from parrot.auth.session_identity import resolve_user_id
 from parrot.bots import AbstractBot
+from parrot.core.ws_auth import validate_navigator_token
 from parrot.models.responses import AIMessage
 from parrot.outputs import OutputMode
 from parrot.core.events.lifecycle import (
@@ -98,6 +100,8 @@ class _StreamConnection:
     tenant: str | None
     #: Navigator identity authorized for ``agent:chat``; without it no turn starts.
     identity: Optional["PermissionContext"] = None
+    #: Bearer token of the handshake, validated again before each WS turn. Never logged.
+    token: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -668,6 +672,7 @@ class StreamHandler(BaseHandler):
         # Header received: Sec-WebSocket-Protocol: jwt, <token>
         protocol_header = request.headers.get("Sec-WebSocket-Protocol")
         ws_protocols: tuple = ()
+        token: str | None = None
 
         if protocol_header:
             parts = [p.strip() for p in protocol_header.split(",") if p.strip()]
@@ -683,7 +688,15 @@ class StreamHandler(BaseHandler):
                 # echo it back to the client during the handshake.
                 ws_protocols = ("jwt",)
 
+        if token is None:
+            # The auth middleware also admits delegated tokens; this socket has no delegated resource.
+            token = self._bearer_token(request)
+            if token is not None and await self._decode_token_context(request, token) is None:
+                raise web.HTTPUnauthorized(reason="Invalid or expired Token")
+
         connection = await self._resolve_connection(request)
+        if token is not None:
+            connection = replace(connection, token=token)
         if request.app.get(_RATE_LIMITER_APP_KEY) is not None:
             # Pin the quota principal before the upgrade so a 401/503 can still be returned; no slot is charged.
             await resolve_agent_talk_principal(request)
@@ -743,14 +756,33 @@ class StreamHandler(BaseHandler):
             request.pop(SESSION_OBJECT, None)
         return ws
 
-    async def _decode_token_context(self, request: web.Request, token: str) -> tuple[str | None, Dict[str, Any]] | None:
-        """Decode a JWT and keep the IdP's ``(tenant, payload)`` pair.
+    @staticmethod
+    def _bearer_token(request: web.Request) -> str | None:
+        """Return the handshake's bearer token, or ``None`` for a cookie session.
 
-        navigator_auth.AuthHandler registers itself on the aiohttp application
-        as ``app[<app_name>]`` (default ``"auth"``). We resolve that handler
-        and call its IdP's ``decode_token`` — which raises on invalid/expired
-        tokens and returns ``(tenant, payload)`` on success. The tenant is the
-        token's unsigned prefix: the rate limiter uses it only to reject a
+        Args:
+            request: The handshake request.
+
+        Returns:
+            The token from the ``Authorization`` header, if any.
+
+        Raises:
+            web.HTTPUnauthorized: The request was authenticated by a bearer that cannot be read.
+        """
+        parts = request.headers.get("Authorization", "").split(None, 1)
+        by_bearer = request.get(AUTH_MECHANISM_KEY) == "bearer"
+        if len(parts) == 2 and (by_bearer or parts[0].lower() == "bearer"):
+            return parts[1].strip()
+        if by_bearer:
+            raise web.HTTPUnauthorized(reason="Invalid or expired Token")
+        return None
+
+    async def _decode_token_context(self, request: web.Request, token: str) -> tuple[str | None, Dict[str, Any]] | None:
+        """Validate a token with the active IdP and keep its ``(tenant, payload)`` pair.
+
+        Only the user's own Navigator token is admitted (see
+        :func:`~parrot.core.ws_auth.validate_navigator_token`). The tenant is
+        the token's unsigned prefix: the rate limiter uses it only to reject a
         contradiction, never to select a quota.
 
         Args:
@@ -758,26 +790,9 @@ class StreamHandler(BaseHandler):
             token: The raw JWT.
 
         Returns:
-            The ``(tenant, payload)`` pair, or ``None`` when the token is invalid or revoked.
+            The ``(tenant, payload)`` pair, or ``None`` when the token is not admitted.
         """
-        if not token:
-            return None
-        auth = request.app.get("auth")
-        if auth is None:
-            self.logger.warning("navigator-auth is not registered on this app — " "cannot validate WebSocket token.")
-            return None
-        idp = getattr(auth, "_idp", None)
-        if idp is None or not hasattr(idp, "decode_token"):
-            self.logger.warning("navigator-auth IdP missing decode_token — " "cannot validate WebSocket token.")
-            return None
-        try:
-            tenant, payload = idp.decode_token(code=token)
-            if not payload or await auth._token_is_revoked(payload):
-                return None
-        except Exception as exc:
-            self.logger.warning("WebSocket token validation failed: %s", exc)
-            return None
-        return tenant, payload
+        return await validate_navigator_token(request, token)
 
     async def _validate_token(self, request: web.Request, token: str) -> bool:
         """Return True for a valid, unrevoked JWT without touching the request identity.
@@ -992,7 +1007,8 @@ class StreamHandler(BaseHandler):
             data: Parsed JSON dict from the client. Recognised ``type`` values:
 
                 * ``"stream_request"`` — LLM completion request; ``session_id``,
-                  ``query``, optional ``context`` fields.
+                  ``query``, optional ``context`` fields. A handshake token is
+                  validated again first; if refused, the socket closes with 1008.
                 * ``"auth"``        — Authenticate the WebSocket; ``token`` required.
                 * ``"ping"``        — Keepalive; replied with ``{"type": "pong"}``.
 
@@ -1018,6 +1034,12 @@ class StreamHandler(BaseHandler):
             try:
                 session_id = self._client_id(data.get("session_id") or session_id, "session_id")
                 turn_id = self._client_id(data.get("message_id") or data.get("turn_id") or turn_id, "turn_id")
+                if connection.token is not None and await self._decode_token_context(request, connection.token) is None:
+                    await ws.send_json(
+                        {"type": "error", "message": "Access denied", "session_id": session_id, "turn_id": turn_id}
+                    )
+                    await ws.close(code=1008)
+                    return
                 if not await self._admit_stream_request(ws, request, session_id, turn_id):
                     return
                 connection = await self._revalidate_turn(request, connection)
