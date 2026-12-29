@@ -34,6 +34,7 @@ from navconfig.logging import logging
 from parrot.datacatalog.caller import UNVERIFIED_IDENTITY, request_caller
 from parrot.models.outputs import OutputMode
 from parrot.outputs.formats.text import markdown_to_plain
+from parrot.security.text_normalize import strip_format_characters
 from parrot.a2a.models import (
     A2UI_EXTENSION_URI,
     A2UI_MEDIA_TYPE,
@@ -926,7 +927,7 @@ class A2AServer:
             task.working(f"Processing with {self.agent.name}...")
 
             # Extract the question/input from message
-            question = message.get_text()
+            question = strip_format_characters(message.get_text())
             data = message.get_data()
 
             # Determine A2A channel for credential lookups.
@@ -1439,7 +1440,7 @@ class A2AServer:
 
         # Process with streaming
         try:
-            question = message.get_text()
+            question = strip_format_characters(message.get_text())
 
             # Try to use streaming method
             if hasattr(self.agent, "ask_stream"):
