@@ -8,7 +8,6 @@ import pytest
 from click.testing import CliRunner
 from parrot.cli import cli
 
-
 REPO = Path(__file__).resolve().parents[4]
 SOURCE = REPO / "packages/ai-parrot/src"
 ASSETS = SOURCE / "parrot/sdd/_assets"
@@ -165,11 +164,22 @@ class _Feature:
         _git(self.base, "config", "user.name", "Acceptance tests")
         _git(self.base, "config", "user.email", "acceptance@example.invalid")
         _write(self.base / ".gitignore", ".parrot/\n__pycache__/\n.pytest_cache/\n")
-        spec = "## 5. Acceptance Criteria\n\n" + "\n".join(f"- [ ] **{key}** {value}" for key, value in CRITERIA.items())
+        spec = "## 5. Acceptance Criteria\n\n" + "\n".join(
+            f"- [ ] **{key}** {value}" for key, value in CRITERIA.items()
+        )
         _write(self.base / SPEC, f"{spec}\n\n## 6. Edit Sites\n\n`src/preview.txt` and `{TEST_FILE}`.\n")
         digest = json.loads(_invoke("spec", "criteria", str(self.base / SPEC), "--json"))["digest"]
-        _write(self.base / LEDGER, json.dumps({"next_task_id": 10, "next_feature_id": 200,
-                                              "updated_by": "fixture", "updated_at": "2026-01-01T00:00:00Z"}))
+        _write(
+            self.base / LEDGER,
+            json.dumps(
+                {
+                    "next_task_id": 10,
+                    "next_feature_id": 200,
+                    "updated_by": "fixture",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }
+            ),
+        )
         _write(
             self.base / TEST_FILE,
             "from pathlib import Path\n\nimport pytest\n\n"
@@ -193,12 +203,26 @@ class _Feature:
             status = "active" if task_id == "TASK-1" else "completed"
             task_file = f"sdd/tasks/{status}/{task_id}-implementation.md"
             _write(self.base / task_file, _task(criterion, path, test, task_id=task_id))
-            entries.append({"id": task_id, "file": task_file, "status": "pending" if status == "active" else "done",
-                            "depends_on": [], "acceptance_criteria": [criterion]})
+            entries.append(
+                {
+                    "id": task_id,
+                    "file": task_file,
+                    "status": "pending" if status == "active" else "done",
+                    "depends_on": [],
+                    "acceptance_criteria": [criterion],
+                }
+            )
         index = {
-            "feature": "demo", "feature_id": FEATURE, "type": "feature", "base_branch": "dev", "spec": SPEC,
-            "parallel_semantics": "exclusive", "acceptance_contract": "required", "acceptance_contract_sha": digest,
-            "completed_at": None, "tasks": entries,
+            "feature": "demo",
+            "feature_id": FEATURE,
+            "type": "feature",
+            "base_branch": "dev",
+            "spec": SPEC,
+            "parallel_semantics": "exclusive",
+            "acceptance_contract": "required",
+            "acceptance_contract_sha": digest,
+            "completed_at": None,
+            "tasks": entries,
         }
         _write(self.base / INDEX, json.dumps(index))
         _git(self.base, "add", "--", ".gitignore", "sdd", TEST_FILE)
@@ -222,7 +246,9 @@ class _Feature:
                 assert kwargs["cwd"] == self.root
                 self.requests.append(tuple(argv[2:]))
                 if argv[2] == "list":
-                    return subprocess.CompletedProcess(argv, int(not self.ledger_available), json.dumps({"issues": self.issues}))
+                    return subprocess.CompletedProcess(
+                        argv, int(not self.ledger_available), json.dumps({"issues": self.issues})
+                    )
                 assert argv[2] == "open"
                 self.issues.append({"issue_id": "issue:fixture", "title": argv[argv.index("--title") + 1]})
                 return subprocess.CompletedProcess(argv, 0, "Opened issue:fixture\n")
@@ -242,9 +268,11 @@ class _Feature:
         """Capture tracked and untracked files, staging, refs and reservation or issue calls."""
         files = _git(self.root, "ls-files", "--cached", "--others", "--exclude-standard").splitlines()
         return (
-            self.head(), _git(self.root, "diff", "--cached", "--binary"),
+            self.head(),
+            _git(self.root, "diff", "--cached", "--binary"),
             {name: (self.root / name).read_bytes() for name in files if (self.root / name).exists()},
-            _git(self.origin, "show-ref"), tuple(self.requests),
+            _git(self.origin, "show-ref"),
+            tuple(self.requests),
         )
 
     def implement(self, task_id: str, path: str, contents: str) -> None:
@@ -264,23 +292,45 @@ class _Feature:
             data = json.dumps(payload)
             _write(self.tmp / "durable" / name, data)
             content = data.encode("utf-8")
-            return {"artifact_id": name, "relative_path": name, "sha256": _sha(content),
-                    "size_bytes": len(content), "media_type": "application/json"}
+            return {
+                "artifact_id": name,
+                "relative_path": name,
+                "sha256": _sha(content),
+                "size_bytes": len(content),
+                "media_type": "application/json",
+            }
 
         validation = self.run(task_id, "test_export", 3)
         evidence = {
-            "feature_slug": "demo", "task_id": task_id, "implementation_sha": head,
+            "feature_slug": "demo",
+            "task_id": task_id,
+            "implementation_sha": head,
             "validation_refs": [artifact("validation.json", validation)],
-            "review_evidence": artifact("review.json", {
-                "feature_slug": "demo", "task_id": task_id, "head_sha": head, "source": "manual",
-                "execution_id": "11111111-1111-4111-8111-111111111111", "summary": "Fixture approval.",
-                "recorded_at": "2026-01-01T00:00:00Z",
-            }),
+            "review_evidence": artifact(
+                "review.json",
+                {
+                    "feature_slug": "demo",
+                    "task_id": task_id,
+                    "head_sha": head,
+                    "source": "manual",
+                    "execution_id": "11111111-1111-4111-8111-111111111111",
+                    "summary": "Fixture approval.",
+                    "recorded_at": "2026-01-01T00:00:00Z",
+                },
+            ),
             "completion_facts": {"tests_passed": True},
         }
         _write(self.tmp / "evidence.json", json.dumps(evidence))
-        _invoke("task", "finalize", "--worktree", str(self.root), "--expected-head", head,
-                "--evidence", str(self.tmp / "evidence.json"))
+        _invoke(
+            "task",
+            "finalize",
+            "--worktree",
+            str(self.root),
+            "--expected-head",
+            head,
+            "--evidence",
+            str(self.tmp / "evidence.json"),
+        )
         _git(self.root, "commit", "-m", "Finalize last original task")
 
     def run(self, task_id: str, test: str, passed: int, *, failed: bool = False) -> dict:
@@ -289,9 +339,18 @@ class _Feature:
         proc = subprocess.run(argv, cwd=self.root, text=True, capture_output=True)
         assert proc.returncode == int(failed), proc.stdout + proc.stderr
         assert ("1 failed" if failed else f"{passed} passed") in proc.stdout
-        return {"task_id": task_id, "head_sha": self.head(), "command_sha": _digest(argv), "source": "host",
-                "outcome": "failed" if failed else "passed", "passed": passed, "failed": int(failed),
-                "errors": 0, "skipped": 0, "check_ids": []}
+        return {
+            "task_id": task_id,
+            "head_sha": self.head(),
+            "command_sha": _digest(argv),
+            "source": "host",
+            "outcome": "failed" if failed else "passed",
+            "passed": passed,
+            "failed": int(failed),
+            "errors": 0,
+            "skipped": 0,
+            "check_ids": [],
+        }
 
     def verification(self, *, original: str = "failed") -> dict:
         """Build the host envelope, with missing optional evidence for AC2."""
@@ -306,39 +365,86 @@ class _Feature:
                 runs.append(self.run(task_id, test, 3 if task_id == "TASK-1" else 1))
             elif task_id == ORIGINAL and original != "omit":
                 runs.append(self.run(task_id, test, int(original == "passed"), failed=original == "failed"))
-            tasks.append({"task_id": task_id, "verification": "verified" if done else "missing",
-                          "files": [path] if done else [], "commits": [self.commits[task_id]] if done else [],
-                          "runs": runs, "required_checks": []})
-        return {"schema_version": 1, "feature_id": FEATURE, "head_sha": self.head(),
-                "index_sha": _digest(index), "tasks": tasks}
+            tasks.append(
+                {
+                    "task_id": task_id,
+                    "verification": "verified" if done else "missing",
+                    "files": [path] if done else [],
+                    "commits": [self.commits[task_id]] if done else [],
+                    "runs": runs,
+                    "required_checks": [],
+                }
+            )
+        return {
+            "schema_version": 1,
+            "feature_id": FEATURE,
+            "head_sha": self.head(),
+            "index_sha": _digest(index),
+            "tasks": tasks,
+        }
 
     def check(self, verification: dict, code: int = 1) -> dict:
         """Run the read-only CLI and verify the exit code agrees with its JSON report."""
-        output = json.loads(_invoke("converge", "check", "--feature", FEATURE, "--worktree", str(self.root),
-                                    "--json", code=code, stdin=verification))
+        output = json.loads(
+            _invoke(
+                "converge",
+                "check",
+                "--feature",
+                FEATURE,
+                "--worktree",
+                str(self.root),
+                "--json",
+                code=code,
+                stdin=verification,
+            )
+        )
         assert output["exit_code"] == code
         return output
 
     def packets(self, report: dict) -> list[dict]:
         """Supply complete scoped packets for uncovered work and the original failure."""
         return [
-            {"obligation_key": action["obligation_key"], "title": f"Repair {action['criterion']}", "depends_on": [],
-             "task_markdown": _task("AC3", "src/preview.txt", "test_preview") if action["criterion"] == "AC3"
-             else _task("AC4", REGRESSION, "test_repair", "MODIFY")}
+            {
+                "obligation_key": action["obligation_key"],
+                "title": f"Repair {action['criterion']}",
+                "depends_on": [],
+                "task_markdown": (
+                    _task("AC3", "src/preview.txt", "test_preview")
+                    if action["criterion"] == "AC3"
+                    else _task("AC4", REGRESSION, "test_repair", "MODIFY")
+                ),
+            }
             for action in report["actions"]
         ]
 
     def apply(self, verification: dict, report: dict, packets: list[dict] | None = None, code: int = 1) -> dict:
         """Apply the report through the mounted CLI with explicit host-supplied packets."""
-        output = json.loads(_invoke("converge", "apply", "--feature", FEATURE, "--worktree", str(self.root),
-                                    "--base-checkout", str(self.base), "--report-id", report["report_id"], "--json",
-                                    stdin={"verification": verification, "packets": packets or []}, code=code))
+        output = json.loads(
+            _invoke(
+                "converge",
+                "apply",
+                "--feature",
+                FEATURE,
+                "--worktree",
+                str(self.root),
+                "--base-checkout",
+                str(self.base),
+                "--report-id",
+                report["report_id"],
+                "--json",
+                stdin={"verification": verification, "packets": packets or []},
+                code=code,
+            )
+        )
         assert output["exit_code"] == code
         for entry in self.index()["tasks"]:
             if entry["id"] in output.get("created", []):
-                criterion, = entry["acceptance_criteria"]
-                self.tasks[entry["id"]] = (("AC3", "src/preview.txt", "test_preview", "preview") if criterion == "AC3"
-                                           else ("AC4", REGRESSION, "test_repair", "fixed"))
+                (criterion,) = entry["acceptance_criteria"]
+                self.tasks[entry["id"]] = (
+                    ("AC3", "src/preview.txt", "test_preview", "preview")
+                    if criterion == "AC3"
+                    else ("AC4", REGRESSION, "test_repair", "fixed")
+                )
         return output
 
     def implement_batch(self, ids: list[str], *, repair: str) -> None:
@@ -375,7 +481,9 @@ def test_feature_acceptance_lifecycle(tmp_path: Path, monkeypatch: pytest.Monkey
     report = feature.check(payload)
     assert feature.check(payload) == report and feature.snapshot() == before
     assert [(row["criterion"], row["state"], row["owners"]) for row in report["rows"]] == [
-        ("AC1", "evidenced", ["TASK-1"]), ("AC2", "unevidenced", ["TASK-2"]), ("AC3", "uncovered", []),
+        ("AC1", "evidenced", ["TASK-1"]),
+        ("AC2", "unevidenced", ["TASK-2"]),
+        ("AC3", "uncovered", []),
         ("AC4", "failed", ["TASK-3", ORIGINAL]),
     ]
     assert all(row["reasons"] for row in report["rows"])
@@ -387,14 +495,19 @@ def test_feature_acceptance_lifecycle(tmp_path: Path, monkeypatch: pytest.Monkey
     result = feature.apply(payload, report, feature.packets(report))
     assert result["disposition"] == "paused" and result["created"] == ["TASK-10", "TASK-11"]
     new_tasks = feature.index()["tasks"][-2:]
-    assert all(task["status"] == "pending" and task["discovered_from"] == f"converge:{report['report_id']}"
-               for task in new_tasks)
+    assert all(
+        task["status"] == "pending" and task["discovered_from"] == f"converge:{report['report_id']}"
+        for task in new_tasks
+    )
     assert set(_git(feature.root, "diff", "--name-only", "HEAD^", "HEAD").splitlines()) == {
-        INDEX, *(task["file"] for task in new_tasks),
+        INDEX,
+        *(task["file"] for task in new_tasks),
     }
     assert _git(feature.origin, "diff", "--name-only", "dev^", "dev") == LEDGER
     assert _git(feature.origin, "for-each-ref", "--format=%(refname)", "refs/heads") == "refs/heads/dev"
-    assert feature.requests == [("reserve", "--kind", "task", "--count", "2", "--base-branch", "dev", "--label", "demo")]
+    assert feature.requests == [
+        ("reserve", "--kind", "task", "--count", "2", "--base-branch", "dev", "--label", "demo")
+    ]
     assert not json.loads(_invoke("task", "graph", INDEX, "--json"))[0]["findings"]
 
     feature.implement_batch(result["created"], repair="fixed")
@@ -404,7 +517,7 @@ def test_feature_acceptance_lifecycle(tmp_path: Path, monkeypatch: pytest.Monkey
     payload = feature.verification(original="passed")
     clear = feature.check(payload, code=0)
     assert feature.apply(payload, clear)["disposition"] == "paused"
-    assert feature.index()["acceptance_rounds"][:len(failed_history)] == failed_history
+    assert feature.index()["acceptance_rounds"][: len(failed_history)] == failed_history
     assert _git(feature.root, "diff", "--name-only", "HEAD^", "HEAD") == INDEX
 
     # Execute the host's actual stamp filter after a fresh preview and confirmation recheck.
@@ -418,8 +531,9 @@ def test_feature_acceptance_lifecycle(tmp_path: Path, monkeypatch: pytest.Monkey
         clear = feature.check(payload, code=0)
         assert clear["rows"][1]["state"] == "unevidenced" and clear["actions"] == []
         assert feature.check(payload, code=0)["report_id"] == clear["report_id"]
-        stamped = subprocess.run(["jq", "--arg", "now", now, stamp, INDEX], cwd=feature.root,
-                                 capture_output=True, text=True, check=True).stdout
+        stamped = subprocess.run(
+            ["jq", "--arg", "now", now, stamp, INDEX], cwd=feature.root, capture_output=True, text=True, check=True
+        ).stdout
         _write(feature.root / INDEX, stamped)
         assert feature.index()["completed_at"] == "2026-01-01T00:00:00Z"
         assert feature.index()["tasks"][0]["completed_at"] == original_task_stamp
@@ -454,7 +568,10 @@ def test_blocked_closeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     preview = feature.check(payload)
     packets = feature.packets(preview)
     assert set(feature.apply(payload, preview)["missing"]) == {packet["obligation_key"] for packet in packets}
-    incomplete = [{**packet, "task_markdown": packet["task_markdown"].replace("## Implementation Blueprint", "")} for packet in packets]
+    incomplete = [
+        {**packet, "task_markdown": packet["task_markdown"].replace("## Implementation Blueprint", "")}
+        for packet in packets
+    ]
     assert "Implementation Blueprint" in feature.apply(payload, preview, incomplete)["message"]
     assert feature.snapshot() == before
 
