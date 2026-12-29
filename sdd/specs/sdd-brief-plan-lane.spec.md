@@ -66,7 +66,7 @@ implementation departs from it.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:912a0c256835f0f46c58ed25632f72b224c94232b7c156578b95711b1f3e5303 evaluation_digest=sha256:569ed01f6da89ce9645760385e659b9c599f99d57f40d5ba7a1f38dfe6194402 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a98ecb319879af88f961960a7b9ccff44257bb938a0f6dce51491344b0451d82 evaluation_digest=sha256:f8ab1ab56fadb36dbd116ec1fb3851f2cfe43d68feec51db4030efab2d6e699f rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -83,12 +83,14 @@ there the lane differs in four places:
    Until *Implement here* or *Launch worker* is chosen the lane has written nothing outside staging.
 3. **One document, one task.** After approval, steps 9-11 run as today with these differences: the document is
    `sdd/briefs/<slug>.plan.md`; no file is written under `sdd/briefs/<slug>/tasks/`; the per-brief index holds
-   exactly one task, `HOTFIX-<KEY>-1`, whose `file` is the plan itself. The plan is therefore both the index
+   exactly one task, `HOTFIX-<KEY>-1`, whose `file` is the plan itself when the session implements (for a worker see point 4). The plan is then both the index
    header's `spec` and its only task file, which is why it carries the task grammar (`**Status**:`,
    `## Files to Create / Modify`, `## Validation Commands`, `## Completion Note`). The frontmatter records
    `approved_at`, `approved_by` (`git config user.name`) and `execution` (`inline` or `worker`).
-4. **Hand-off by choice.** *Launch worker* is step 12 as it is today
-   (`parrot sdd launch worker <KEY> --tmux --detach`). *Implement here* is the new inline execution below.
+4. **Hand-off by choice.** *Implement here* is the new inline execution below. *Launch worker* also writes ONE task
+   file from the approved plan with the existing step 10 (`sdd/templates/task.md` →
+   `sdd/briefs/<slug>/tasks/HOTFIX-<KEY>-1-<task-slug>.md`), points the index `file` at it and then runs step 12 as
+   it is today. The engine cannot read the plan as a task file (§8 Q1); the index `spec` is the plan in both cases.
 
 **Inline execution** (inside the worktree, by the session that planned):
 
@@ -173,13 +175,14 @@ None beyond the `--plan` flag of `/sdd-brief` and the `lane` field above.
 | M4: /sdd-brief plan-lane procedure | R7 | steps 1-12 — verified: `.claude/commands/sdd-brief.md:112`. Nothing covers an approval gate or inline execution: Does NOT Exist `--plan` in `/sdd-brief` (query: `grep -c -- '--plan' .claude/commands/sdd-brief.md`) | G1, G2, G3, G5, G6, AC5-AC9 | 1 procedure section in 2 command files, 1 summary in the skill | ~90 |
 | M5: /sdd-done reads the indexed document | R6 | Brief Lane step 2 — verified: `.claude/commands/sdd-done.md:125` | G4, AC10 | 1 sentence in 2 files | ~2 |
 | M6: Shipped assets and workflow row | R2 | `ASSET_SOURCES` `sdd/templates/*` — verified: `scripts/sdd/check_asset_sync.py:50` | AC11 | 1 fixture line, 1 table row | ~2 |
+| M8: Jira intent for a plan | R6 | `_source_details` — verified: `packages/ai-parrot/src/parrot/sdd/jira_auto.py:139` | G4, AC15 | 1 suffix added to one check | ~2 |
 | M7: Wiki page | R7 | sibling page — verified: `wiki/sdd-tooling/sdd/delegated-fix-lane.md:1`. Does NOT Exist `wiki/sdd-tooling/sdd/plan-lane.md` (query: `ls wiki/sdd-tooling/sdd | grep -c plan-lane`) | AC12 | 1 wiki page | ~60 |
 
-Totals: 7 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 3 · new 3 · deferred 3 · est. new LOC 216
+Totals: 8 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 4 · new 3 · deferred 3 · est. new LOC 218
 
 - This table is binding downstream. A task that needs a public symbol, a file or a dependency that is not here
   goes back to the spec; it is not added during implementation.
-- Only M2 and M3 are Python (~7 lines). The rest of the estimate is markdown.
+- Only M2, M3 and M8 are Python (~9 lines). The rest of the estimate is markdown.
 
 #### Delegation-eligible modules
 
@@ -192,6 +195,7 @@ Totals: 7 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 | M5: /sdd-done sentence | yes | replacement sentence fixed | — |
 | M6: Assets and workflow row | yes | `check_asset_sync.py --write`, one fixture line, one row | — |
 | M7: Wiki page | no | — | authored documentation |
+| M8: Jira intent | yes | accepted suffixes `.brief.md` and `.plan.md` fixed | — |
 
 ### Module 1: Plan template
 - **Path**: `sdd/templates/plan.md` (new; `git add -f`, the repo ignores `templates/` at `.gitignore:274`)
@@ -275,7 +279,7 @@ Totals: 7 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
     7b.1 Stage the plan     (replaces what step 8 stages)
     7b.2 Approval           (Implement here | Launch worker | Revise | Cancel)
     7b.3 Materialize        (steps 9-11 with: <slug>.plan.md, no tasks/ directory, one task HOTFIX-<KEY>-1 whose file is the plan)
-    7b.4 Implement here     (inline execution)   |   Launch worker → step 12 unchanged
+    7b.4 Implement here     (inline execution)   |   Launch worker → one task file from the plan (step 10), then step 12 unchanged
   ```
   The skill file gets the new usage line and one gate bullet ("`--plan`: nothing is written outside staging
   before the approval").
@@ -296,6 +300,9 @@ Totals: 7 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 - **Responsibility**: the template and the changed commands reach installed repositories; the always-loaded
   workflow page names the flag.
 - **Depends on**: M1, M4, M5
+- **Delivery**: not a task of its own. `test_repo_assets_in_sync` checks the real tree, so each task that changes a
+  shipped source runs `check_asset_sync.py --write` and commits its own `_assets/` copy. The template's task also
+  owns `manifest.json` and `asset_targets.json`; the documentation task owns the `docs/sdd/WORKFLOW.md` row.
 - **Interface Skeleton**:
   ```text
   python scripts/sdd/check_asset_sync.py --write      # copies sdd/templates/plan.md and the changed commands, rewrites manifest.json
@@ -308,6 +315,17 @@ Totals: 7 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 - **Responsibility**: when to use the lane, the approval gate, the two executions, how it closes, what it does
   not check.
 - **Depends on**: M4
+
+### Module 8: Jira intent for a plan
+- **Path**: `packages/ai-parrot/src/parrot/sdd/jira_auto.py`
+- **Responsibility**: `parrot sdd jira prepare` (step 11) accepts the plan as a brief source.
+- **Depends on**: none
+- **Interface Skeleton**:
+  ```python
+  # packages/ai-parrot/src/parrot/sdd/jira_auto.py  (modifies :139)
+  def _source_details(root: Path, source: Path, config: object) -> tuple[str, str, str | None]:  # verified: jira_auto.py:122
+      """Unchanged contract; a source under sdd/briefs/ may end in ``.brief.md`` or ``.plan.md``, anything else still raises ValueError."""
+  ```
 
 ---
 
@@ -322,10 +340,12 @@ Totals: 7 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 | `test_brief_lane_defaults_to_brief` | M2 | the existing brief template still yields `lane == "brief"` and `.brief.md` |
 | `test_brief_lane_rejects_unknown` | M2 | `lane: other` fails validation |
 | `test_resolve_base_branch_reads_plan_frontmatter` | M3 | a worktree holding only `<slug>.plan.md` resolves its base branch |
+| `test_prepare_accepts_plan_source` | M8 | `prepare` writes an intent for `<slug>.plan.md` and still rejects another suffix |
+| `test_plan_lane_*` | M4 | refusals sit before the ledger claim; the four answers, the gate and inline execution are stated; the skill names the flag |
 
-> Ladder warnings, justified: M4 and M7 are markdown with no logic, so they have no unit-test row (AC5-AC9 and
-> AC12 are checked by review and `parrot sdd techwiki check`). M2 and M3 are single changes, but the lines they
-> add are new behaviour (a field default, a second file name), so each keeps its rows.
+> Ladder warnings, justified: M7 is markdown with no logic; its content test lives in the command-contract file.
+> M2, M3 and M8 are single changes, but the lines they add are new behaviour (a field default, a second file name,
+> a second suffix), so each keeps its rows.
 
 ### Integration Tests
 | Test | Description |
@@ -337,7 +357,12 @@ Totals: 7 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 tests:
 - tests/sdd_scripts/test_brief_template_contract.py
 - tests/sdd_scripts/test_brief_scaffold_integration.py
+- tests/sdd_scripts/test_sdd_brief_command_contract.py
+- tests/sdd_scripts/test_sdd_brief_twin_contract.py
+- tests/sdd_scripts/test_sdd_done_brief_contract.py
+- tests/sdd_scripts/test_check_asset_sync.py
 - packages/ai-parrot/tests/sdd/test_brief_flow_meta.py
+- packages/ai-parrot/tests/sdd/test_jira_auto.py
 - packages/ai-parrot/tests/sdd/test_installer.py
 - packages/ai-parrot/tests/sdd/test_no_repo_script_refs.py
 markers: none
@@ -371,6 +396,8 @@ placeholder-replacement pattern of `test_filled_template_parses`
 - [ ] AC11. `python scripts/sdd/check_asset_sync.py --check` passes and `asset_targets.json` lists the template.
 - [ ] AC12. `wiki/sdd-tooling/sdd/plan-lane.md` exists (`parrot sdd techwiki check`).
 - [ ] AC13. The regular lane is unchanged: every existing test of the Validation Contract passes unmodified.
+- [ ] AC15. `parrot sdd jira prepare` accepts `sdd/briefs/<slug>.plan.md`; other suffixes are still refused.
+- [ ] AC16. *Launch worker* writes one task file from `sdd/templates/task.md` and the index `file` points at it.
 - [ ] AC14. No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External
       Dependencies.
 
@@ -445,7 +472,7 @@ def collect_links(worktree: Path, index: dict) -> dict[str, set[str]]: ...   # l
 - ~~`/sdd-plan`~~ — no such command, and this spec adds none
 - ~~`parrot sdd brief write-plan` / any new `parrot sdd` verb~~ — the `brief` noun has only `plan` and `write-index` (`cli.py:371`); `brief plan` prints a *worktree* plan and is unrelated to this lane
 - ~~`BriefMeta.approved_at` / `approved_by` / `execution`~~ — frontmatter keys only, never model fields
-- ~~a task file under `sdd/briefs/<slug>/tasks/` for a plan-lane run~~ — the plan is the task file
+- ~~a task file under `sdd/briefs/<slug>/tasks/` for an inline plan-lane run~~ — the plan is the task file; only *Launch worker* writes one
 
 ### Edit Sites (Blueprint Anchors)
 
@@ -463,6 +490,7 @@ Verified against: be1d853256
 | `.agent/workflows/sdd-brief.md` | MODIFY | `### 8. Stage the Draft` | `sdd-brief.md:122` | 1 |
 | `.agent/workflows/sdd-brief.md` | MODIFY | usage line, same text as the command file | `sdd-brief.md:14` | 1 |
 | `.agents/skills/sdd-brief/SKILL.md` | MODIFY | `Codex invocation: ` + the usage line | `SKILL.md:16` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/jira_auto.py` | MODIFY | `    if not source.name.endswith(".brief.md"):` | `jira_auto.py:139` | 1 |
 | `.claude/commands/sdd-done.md` | MODIFY | `2. Read \`base_branch\` and \`ledger_issue\` from \`sdd/briefs/<slug>.brief.md\`` | `sdd-done.md:125` | 1 |
 | `.agent/workflows/sdd-done.md` | MODIFY | same line | `sdd-done.md:124` | 1 |
 | `packages/ai-parrot/tests/sdd/fixtures/asset_targets.json` | MODIFY | `  "sdd/templates/brief.md",` | `asset_targets.json:83` | 1 |
@@ -490,9 +518,13 @@ by hand and has no row.
 - **The plan is rewritten by the close script.** `sync_status_header` rewrites the first
   `**Status**: pending|in-progress` line of the task file. The template therefore has exactly one such line,
   directly under the title, and no step or section may repeat that text.
-- **Worker execution is unproven for a one-file brief.** The `sdd-coder` engine has only ever read task files
-  written from `sdd/templates/task.md`. A plan has no Implementation Blueprint or Codebase Contract section.
-  `check_graph` accepting the plan (AC2) is necessary and may not be sufficient; see §8 Q1.
+- **The engine cannot read a plan as a task file.** `_extract_task_id` (`complexity_collectors.py:178`) looks for the
+  id in a `# ` heading within the first 10 lines, and the plan's frontmatter is longer. Hence the task file that
+  *Launch worker* writes; see §8 Q1.
+- **Host-applied files.** `.claude/commands/` is protected (`protected_paths.py:12`): the engine blocks any task that
+  declares a file there, so M4 and M5 are implemented from a host session, not by a coder seat.
+- **The agy command twin is derived.** `test_agy_preserves_full_procedure_with_native_handoff` rebuilds it from the
+  Claude command, so both get the same text, and the new section must not repeat the step 12 launch command.
 - **Step checkboxes are ticked only by inline execution.** A coder seat may not write under `sdd/`, so under
   worker execution the index task status is the record and the boxes stay open. `/sdd-done` reads the index,
   never the boxes.
@@ -513,7 +545,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:912a0c256835f0f46c58ed25632f72b224c94232b7c156578b95711b1f3e5303 evaluation_digest=sha256:569ed01f6da89ce9645760385e659b9c599f99d57f40d5ba7a1f38dfe6194402 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a98ecb319879af88f961960a7b9ccff44257bb938a0f6dce51491344b0451d82 evaluation_digest=sha256:f8ab1ab56fadb36dbd116ec1fb3851f2cfe43d68feec51db4030efab2d6e699f rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -557,10 +589,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-brief-plan-lane.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:569ed01f6da89ce9645760385e659b9c599f99d57f40d5ba7a1f38dfe6194402",
+  "evaluation_digest": "sha256:f8ab1ab56fadb36dbd116ec1fb3851f2cfe43d68feec51db4030efab2d6e699f",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:912a0c256835f0f46c58ed25632f72b224c94232b7c156578b95711b1f3e5303",
+  "input_digest": "sha256:a98ecb319879af88f961960a7b9ccff44257bb938a0f6dce51491344b0451d82",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -589,10 +621,10 @@ Coverage:
 - [x] Artifact — *Resolved by Jesus Lara, 2026-12-29*: `sdd/briefs/<slug>.plan.md` plus a minimal per-brief index.
 - [x] Who implements — *Resolved by Jesus Lara, 2026-12-29*: chosen at the approval (here, or a worker).
 - [x] Eligibility — *Resolved by Jesus Lara, 2026-12-29*: no limits.
-- [ ] Q1. Does the `sdd-coder` engine accept the plan as its task file? Before M4 documents *Launch worker* as
-      supported, run `coder_plan` against a plan-lane index in a scratch worktree. If it rejects the plan, the
-      *Launch worker* branch writes one task file from the plan with the existing step 10 and points the index
-      `file` at it; the inline branch is unaffected. — *Owner: implementer of M4; decide with Jesus Lara if it fails*
+- [x] Q1. Does the `sdd-coder` engine accept the plan as its task file? — *Resolved by a probe at `/sdd-task` time,
+      2026-12-29*: no. `_extract_task_id` raises `Could not extract task ID from task content` on a document with the
+      plan's frontmatter. The fallback written here applies: *Launch worker* writes one task file from the plan and
+      points the index `file` at it; the inline branch and the engine are unchanged.
 - [x] Q2. "Minimal index" means ONE task (`HOTFIX-<KEY>-1`) with the steps as checkboxes inside the plan —
       *Resolved by Jesus Lara, 2026-12-29*: yes. A brief is for a feature or mini-feature of one task; multi-step,
       multi-task work goes through the `sdd-worker` lane.
@@ -628,14 +660,12 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 ## Worktree Strategy
 
 - **Isolation**: one feature worktree; the `sdd-coder` engine gives each task its own sub-worktree inside it.
-- **Module dependency graph**: M1 → M2 (the template's `lane` key parses only with the field); M4 → M1, M2 (the
-  procedure names the template and the path `brief_path` returns); M6 → M1, M4, M5 (it copies their files);
-  M7 → M4 (it documents the procedure). M3 and M5 have no edge and run concurrently with everything else.
-- **Shared files**: none between modules. M2 owns `brief_meta.py`, M3 `worktree_sync.py`; the test files are
-  each owned by one module (template contract → M1, scaffold integration → M1, flow meta → M3). M2's two tests
-  live in the template-contract file, so M1 and M2 are serialized there.
-- **Exclusive resources**: `check_asset_sync.py --write` rewrites `_assets/` and `manifest.json` — M6 is
-  `parallel: false` and runs last.
+- **Module dependency graph**: M1 → M2 (the template's `lane` key parses only with the field); M4 → M1, M2, M8 (the
+  procedure names the template, the path `brief_path` returns and the Jira step on a plan); M7 → M4, M5 (it documents
+  both). M2, M3, M5 and M8 have no edge between them and run concurrently.
+- **Shared files**: `test_brief_template_contract.py` (M1, M2) and `test_sdd_brief_command_contract.py` (M4, M7); both
+  pairs are already serialized by their dependency.
+- **Exclusive resources**: none. Each task commits only the `_assets/` copies of the sources it changes.
 - **Cross-feature dependencies**: none.
 
 ---
@@ -646,3 +676,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-29 | Jesus Lara (with Claude) | Initial draft |
 | 0.2 | 2026-12-29 | Jesus Lara (with Claude) | Q2 and Q3 resolved; approved |
+| 0.3 | 2026-12-29 | Jesus Lara (with Claude) | Found while decomposing: Q1 resolved (worker branch writes one task file), M8 added (Jira intent rejected `.plan.md`), assets regenerated per task, Validation Contract extended |
