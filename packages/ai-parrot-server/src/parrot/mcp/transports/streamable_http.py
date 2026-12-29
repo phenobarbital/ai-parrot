@@ -34,23 +34,31 @@ call's result after a drop without having kept the event id.
 The event store is in-memory and per-process, matching how the rest of
 the MCP server stack keeps state; a shared (e.g. Redis-backed) store for
 multi-worker deployments is a documented follow-up.
+
+For delegated auth methods (Navigator Bearer and external OAuth2) a session is
+bound to the caller's user, tenant, client and resource together, and every
+verb starts from a clean principal context that it restores when it returns.
 """
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import secrets
 import time
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
 from aiohttp import web
+from parrot.auth.context import _pctx_var
 from parrot.mcp.server_base import SUPPORTED_PROTOCOL_VERSIONS
 
 from parrot.mcp.config import AuthMethod, MCPServerConfig
+from parrot.mcp.principal_guard import resolve_tenant
 from parrot.mcp.session_store import (
     InMemorySessionStore,
     SessionStore,
@@ -81,6 +89,30 @@ TEARDOWN_TIMEOUT: float = 5.0
 
 #: Stream id of the session's dedicated server-to-client stream.
 SERVER_STREAM: str = "server"
+
+#: Auth methods where a client acts on a user's behalf: sessions are bound to
+#: the full (user, tenant, client, resource) tuple.
+DELEGATED_AUTH_METHODS: frozenset[AuthMethod] = frozenset({AuthMethod.BEARER, AuthMethod.OAUTH2_EXTERNAL})
+
+
+def _isolated_principal(
+    handler: Callable[..., Awaitable[web.StreamResponse]],
+) -> Callable[..., Awaitable[web.StreamResponse]]:
+    """Run an HTTP handler on a clean `_pctx_var`, restoring it on every exit.
+
+    `_guard()` may publish a principal while the handler runs; dispatch tasks
+    copy the context at creation, so they keep it after the reset.
+    """
+
+    @functools.wraps(handler)
+    async def wrapper(self: Any, request: web.Request) -> web.StreamResponse:
+        token = _pctx_var.set(None)
+        try:
+            return await handler(self, request)
+        finally:
+            _pctx_var.reset(token)
+
+    return wrapper
 
 
 def _cancelled_by_caller() -> bool:
@@ -306,15 +338,24 @@ class StreamableHttpMCPServer(HttpMCPServer):
         self._sessions.clear()
         await super().stop()
 
+    @_isolated_principal
     async def _handle_info(self, request: web.Request) -> web.Response:
-        """Return server info."""
+        """Return server info to an authenticated caller.
+
+        The tool count is the size of the catalog `tools/list` would show this
+        caller, so a policy-filtered server does not disclose hidden tools.
+        """
+        error = await self._guard(request)
+        if error:
+            return error
+        catalog = await self.handle_tools_list({})
         return web.json_response(
             {
                 "name": self.config.name,
                 "version": self.config.version,
                 "transport": "streamable-http",
                 "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
-                "tools_count": len(self.tools),
+                "tools_count": len(catalog["tools"]),
             }
         )
 
@@ -325,7 +366,9 @@ class StreamableHttpMCPServer(HttpMCPServer):
     def _principal(self, request: web.Request) -> Any:
         """Return a stable identifier for the request's authenticated caller.
 
-        Prefers the authenticated user id. Auth methods that validate a
+        Delegated auth methods bind user, tenant, client and resource (see
+        `_delegated_binding`); ``None`` then means the identity is incomplete
+        and the request must be rejected. For the other methods it prefers the authenticated user id. Auth methods that validate a
         credential without attributing it to a user (internal OAuth) — or
         that hand back a principal with no recognisable id (navigator-auth
         session data) — fall back to a digest of the presented credential,
@@ -335,6 +378,8 @@ class StreamableHttpMCPServer(HttpMCPServer):
         ``None`` only when no authentication is configured at all, where
         there is no identity to bind to and ownership is not enforced.
         """
+        if self.config.auth_method in DELEGATED_AUTH_METHODS:
+            return self._delegated_binding(request)
         user = request.get("mcp_user")
         if isinstance(user, dict):
             for key in ("user_id", "id", "sub", "username", "email"):
@@ -347,6 +392,30 @@ class StreamableHttpMCPServer(HttpMCPServer):
         if self.config.auth_method == AuthMethod.NONE:
             return None
         return self._credential_digest(request)
+
+    def _delegated_binding(self, request: web.Request) -> str | None:
+        """Serialize the delegated identity as an unambiguous session binding.
+
+        Args:
+            request: The authenticated request.
+
+        Returns:
+            A JSON array of user, tenant, client and resource, or ``None`` when
+            any of them is unresolved. No token material is included.
+        """
+        user = request.get("mcp_user")
+        if not isinstance(user, dict):
+            return None
+        if user.get("credential_type") == "oauth":
+            # Membership was verified by the transport (same rule as `resolve_principal`).
+            tenant_id = user.get("tenant_id")
+        else:
+            mount_config = getattr(getattr(self, "_mount", None), "_config", None)
+            tenant_id = resolve_tenant(user.get("token_info") or {}, mount_config)
+        fields = [user.get("user_id"), tenant_id, user.get("client_id"), user.get("resource")]
+        if not all(isinstance(value, (str, int)) and value != "" for value in fields):
+            return None
+        return json.dumps(fields)
 
     def _credential_digest(self, request: web.Request) -> str | None:
         """Hash the presented credential, for binding without storing it."""
@@ -415,12 +484,15 @@ class StreamableHttpMCPServer(HttpMCPServer):
         silently reporting "session not found".
         """
         await self._prune_sessions()
+        principal = self._principal(request)
+        if principal is None and self.config.auth_method in DELEGATED_AUTH_METHODS:
+            return None  # an incomplete identity owns nothing, not even a record without one
         session = self._sessions.get(session_id)
         if session is None:
             record = await self._session_store.get_session(session_id)
             if record is None:
                 return None
-            if record.principal != self._principal(request):
+            if record.principal != principal:
                 self.logger.warning("Rejecting MCP session %s: principal mismatch", session_id)
                 return None
             now = time.monotonic()
@@ -434,7 +506,7 @@ class StreamableHttpMCPServer(HttpMCPServer):
             self._sessions[session_id] = session
             self.logger.info("Adopted MCP session %s from shared store (cross-worker)", session_id)
             return session
-        if session.principal != self._principal(request):
+        if session.principal != principal:
             self.logger.warning("Rejecting MCP session %s: principal mismatch", session_id)
             return None
         session.last_seen = time.monotonic()
@@ -581,6 +653,8 @@ class StreamableHttpMCPServer(HttpMCPServer):
         auth_response = await self._authenticate_request(request)
         if auth_response:
             return auth_response
+        if self.config.auth_method in DELEGATED_AUTH_METHODS and self._principal(request) is None:
+            return await self._reject_identity(request, 401, "Delegated identity is incomplete")
         for check in (self._check_origin, self._check_protocol_header):
             error = check(request)
             if error:
@@ -626,6 +700,7 @@ class StreamableHttpMCPServer(HttpMCPServer):
     # POST — client-to-server messages
     # ------------------------------------------------------------------
 
+    @_isolated_principal
     async def _handle_streamable_post(self, request: web.Request) -> web.StreamResponse:
         """Handle POST: JSON-RPC single messages or batches."""
         error = await self._guard(request)
@@ -939,6 +1014,7 @@ class StreamableHttpMCPServer(HttpMCPServer):
     # GET — server-to-client stream (resumable)
     # ------------------------------------------------------------------
 
+    @_isolated_principal
     async def _handle_streamable_get(self, request: web.Request) -> web.StreamResponse:
         """Open the session's SSE stream, replaying from Last-Event-ID."""
         error = await self._guard(request)
@@ -1099,6 +1175,7 @@ class StreamableHttpMCPServer(HttpMCPServer):
     # DELETE — session termination
     # ------------------------------------------------------------------
 
+    @_isolated_principal
     async def _handle_streamable_delete(self, request: web.Request) -> web.Response:
         """Terminate a session, cancelling its pending dispatch tasks."""
         error = await self._guard(request)
