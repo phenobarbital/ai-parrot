@@ -218,7 +218,7 @@ class TestConfigDocument:
 
         # adfs backend is installed but not in OAUTH_UPSTREAM_IDP_BACKENDS -> absent.
         assert body["methods"] == ["basic", "device", "azure"]
-        assert body["standaloneDevice"] == {"clientId": "public-device-client", "scope": "read"}
+        assert body["standaloneDevice"] == {"clientId": "public-device-client", "scope": "default read"}
 
     async def test_azure_adfs_disabled_without_upstream_backend(self, fake_dist, aiohttp_client, monkeypatch):
         monkeypatch.setenv("PARROT_AUTH_DEVICE_CLIENT_ID", "public-device-client")
@@ -250,6 +250,7 @@ class TestConfigDocument:
         serving.setup_auth_sdk(app)
         body = await _get_config(aiohttp_client, app)
         assert body["standaloneDevice"] is None
+        assert body["nativeDevice"] is None
         assert "device" not in body["methods"]
 
     async def test_offline_access_rejected_for_standalone_scope(self, fake_dist, aiohttp_client, monkeypatch):
@@ -281,17 +282,20 @@ class TestConfigDocument:
     async def test_scope_is_normalised_and_defaulted(self, fake_dist, aiohttp_client, monkeypatch):
         monkeypatch.setenv("PARROT_AUTH_DEVICE_CLIENT_ID", "public-device-client")
         monkeypatch.setenv("PARROT_AUTH_DEVICE_SCOPE", "  read   profile read ")
+        monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", "native-client")
+        monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_SCOPE", "  read   read ")
         app = _make_app(device_route=True)
         serving.setup_auth_sdk(app)
         body = await _get_config(aiohttp_client, app)
         assert body["standaloneDevice"]["scope"] == "read profile"
+        assert body["nativeDevice"]["scope"] == "read"
 
     async def test_native_profile_published(self, fake_dist, aiohttp_client, monkeypatch):
         monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", "native-client")
         app = _make_app(device_route=True)
         serving.setup_auth_sdk(app)
         body = await _get_config(aiohttp_client, app)
-        assert body["nativeDevice"] == {"clientId": "native-client", "scope": "read"}
+        assert body["nativeDevice"] == {"clientId": "native-client", "scope": "default read"}
         assert body["standaloneDevice"] is None
 
     async def test_native_only_advertises_enabled_upstream_providers(self, fake_dist, aiohttp_client, monkeypatch):
@@ -440,4 +444,4 @@ class TestFailClosed:
 
         monkeypatch.setenv("PARROT_AUTH_DEVICE_CLIENT_ID", "public-device-client")
         after = await (await client.get("/sdk/auth/v1/config.json")).json()
-        assert after["standaloneDevice"] == {"clientId": "public-device-client", "scope": "read"}
+        assert after["standaloneDevice"] == {"clientId": "public-device-client", "scope": "default read"}
