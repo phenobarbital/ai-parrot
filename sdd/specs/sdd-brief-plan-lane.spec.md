@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-1092
 **Date**: 2026-12-29
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ---
@@ -66,7 +66,7 @@ implementation departs from it.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:c137c2d0296fad6b534379991463aa32b83759a43f8a23e67855f01cd647961b evaluation_digest=sha256:eaa4689f948ec80488b16d7384f246a9dbb65681359ce59e6f84afc4c5d2cf29 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:912a0c256835f0f46c58ed25632f72b224c94232b7c156578b95711b1f3e5303 evaluation_digest=sha256:569ed01f6da89ce9645760385e659b9c599f99d57f40d5ba7a1f38dfe6194402 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -513,7 +513,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:c137c2d0296fad6b534379991463aa32b83759a43f8a23e67855f01cd647961b evaluation_digest=sha256:eaa4689f948ec80488b16d7384f246a9dbb65681359ce59e6f84afc4c5d2cf29 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:912a0c256835f0f46c58ed25632f72b224c94232b7c156578b95711b1f3e5303 evaluation_digest=sha256:569ed01f6da89ce9645760385e659b9c599f99d57f40d5ba7a1f38dfe6194402 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -557,10 +557,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-brief-plan-lane.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:eaa4689f948ec80488b16d7384f246a9dbb65681359ce59e6f84afc4c5d2cf29",
+  "evaluation_digest": "sha256:569ed01f6da89ce9645760385e659b9c599f99d57f40d5ba7a1f38dfe6194402",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:c137c2d0296fad6b534379991463aa32b83759a43f8a23e67855f01cd647961b",
+  "input_digest": "sha256:912a0c256835f0f46c58ed25632f72b224c94232b7c156578b95711b1f3e5303",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -593,12 +593,11 @@ Coverage:
       supported, run `coder_plan` against a plan-lane index in a scratch worktree. If it rejects the plan, the
       *Launch worker* branch writes one task file from the plan with the existing step 10 and points the index
       `file` at it; the inline branch is unaffected. — *Owner: implementer of M4; decide with Jesus Lara if it fails*
-- [ ] Q2. "Minimal index" is read here as ONE task (`HOTFIX-<KEY>-1`) with the steps as checkboxes inside the
-      plan, not one index task per step. One task keeps the plan as the single task file and gets the `light`
-      review profile on a dev-based, low-severity fix. Confirm, or ask for one index task per step (each would
-      then need its own task file, which is the regular brief). — *Owner: Jesus Lara*
-- [ ] Q3. `--plan --no-interview` is refused. The alternative is to treat an unattended run as approved and
-      launch the worker, which removes the lane's only gate. Confirm the refusal. — *Owner: Jesus Lara*
+- [x] Q2. "Minimal index" means ONE task (`HOTFIX-<KEY>-1`) with the steps as checkboxes inside the plan —
+      *Resolved by Jesus Lara, 2026-12-29*: yes. A brief is for a feature or mini-feature of one task; multi-step,
+      multi-task work goes through the `sdd-worker` lane.
+- [x] Q3. `--plan --no-interview` is refused — *Resolved by Jesus Lara, 2026-12-29*: yes, the approval is the
+      lane's only gate.
 
 ---
 
@@ -646,3 +645,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-29 | Jesus Lara (with Claude) | Initial draft |
+| 0.2 | 2026-12-29 | Jesus Lara (with Claude) | Q2 and Q3 resolved; approved |
