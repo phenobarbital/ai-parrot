@@ -417,7 +417,8 @@ def _check_report_table(comp: dict[str, Any], findings: list[_Finding]) -> None:
         value = comp[key]
         problem = None
         allowed = ("grouped", "pivot") if key != "groupSort" and _ix._gate_open(_ix.DASHBOARD_PARITY) else ("grouped",)
-        if comp.get("variant") not in allowed:
+        ledger_label = key == "totalLabel" and comp.get("style") == "ledger" and _ix._gate_open(_ix.LEDGER_SHARE_TOTAL)
+        if comp.get("variant") not in allowed and not ledger_label:
             problem = f"{key} needs variant 'grouped'"
             if comp.get("variant") == "pivot" and key != "groupSort":
                 problem = "pivot totals need dashboard-parity"
@@ -431,6 +432,36 @@ def _check_report_table(comp: dict[str, Any], findings: list[_Finding]) -> None:
             problem = "totalLabel must be a string of at most 40 characters"
         if problem is not None:
             _drop_nested(comp, comp, key, INVALID_PROP_VALUE, problem, key, findings)
+
+
+def _check_share_of(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-1095: TableColumn.shareOf — gate, placement (ledger style or grouped variant), base column validity."""
+    columns = comp.get("columns")
+    if not isinstance(columns, list):
+        return
+    numeric_names = {
+        column["name"]
+        for column in columns
+        if isinstance(column, dict)
+        and isinstance(column.get("name"), str)
+        and column.get("type") in ("integer", "number")
+    }
+    gate_open = _ix._gate_open(_ix.LEDGER_SHARE_TOTAL)
+    for index, column in enumerate(columns):
+        if not isinstance(column, dict) or "shareOf" not in column:
+            continue
+        base = column["shareOf"]
+        path = f"columns.{index}.shareOf"
+        if not gate_open:
+            _drop_nested(comp, column, "shareOf", UNKNOWN_PROP, "unknown key 'shareOf'", path, findings)
+            continue
+        if comp.get("style") != "ledger" and comp.get("variant") != "grouped":
+            problem = "needs ledger style or grouped variant"
+        elif not isinstance(base, str) or base == column.get("name") or base not in numeric_names:
+            problem = "must name another numeric column"
+        else:
+            continue
+        _drop_nested(comp, column, "shareOf", INVALID_PROP_VALUE, problem, path, findings)
 
 
 def _check_chart_parity(comp: dict[str, Any], findings: list[_Finding]) -> None:
@@ -841,6 +872,7 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_filter_items(comp, schema, findings)
     elif name == "DataTable":
         _check_column_date_format(comp, findings)
+        _check_share_of(comp, findings)
         _check_measures(comp, findings)
         _check_pivot_gate(comp, findings)
         _check_report_table(comp, findings)
