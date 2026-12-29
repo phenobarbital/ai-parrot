@@ -2,10 +2,10 @@
 
 **Feature**: FEAT-1092 — Plan lane for /sdd-brief (`--plan`)
 **Spec**: `sdd/specs/sdd-brief-plan-lane.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
-**Depends-on**: TASK-6860
+**Depends-on**: TASK-6860, TASK-6861
 **Assigned-to**: host session (/sdd-fix)
 **Discovered-from**: `issue:87aeb88e84a5`
 **Discovered-from**: `issue:6be6d81777fc`
@@ -222,4 +222,10 @@ Apply from a host session in the feature worktree, commit, then close the task.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude (host session, /sdd-fix issue:87aeb88e84a5)
+**Date**: 2026-12-29
+**Notes**: Applied the patch the worker prepared and regenerated the two packaged copies. Commit 59a19d4514. The
+feature's whole Validation Contract passed (264 tests) and `check_asset_sync.py --check` passed. The new test fails on
+the previous text of the command.
+
+**Deviations from spec**: none
