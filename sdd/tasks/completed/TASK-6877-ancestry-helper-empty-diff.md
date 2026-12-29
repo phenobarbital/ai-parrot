@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1094 — finalize_task and doctor fixes (fenced note heading, empty diff, sandbox-aware checks)
 **Spec**: `sdd/specs/scripts-finalize-task-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6876
@@ -39,6 +39,7 @@ shared commits in 856 journals); the untested `_check_ruff` branch (TASK-6878).
 |---|---|---|
 | `packages/ai-parrot/src/parrot/sdd/scripts/finalize_task.py` | MODIFY | `_is_ancestor`, empty-diff refusal |
 | `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_finalize_task.py` | MODIFY | one test, one comment removed |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_optimization_workflow_contracts.py` | MODIFY | the fix commit changes the declared file (added with owner approval) |
 
 ---
 
@@ -81,6 +82,10 @@ def _review_binding_setup(tmp_path, monkeypatch, *, task_id, feature_slug) -> tu
     },
     {
       "path": "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_finalize_task.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_optimization_workflow_contracts.py",
       "action": "MODIFY"
     }
   ],
@@ -163,6 +168,17 @@ def _is_ancestor(older: str, newer: str, repo_root: Path, *, subject: str, again
 ```
 **Why**: it points at a section of a closed task file.
 
+### `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_optimization_workflow_contracts.py` (MODIFY)
+```python
+# in test_stale_fix_and_full_compatibility — REPLACES the line
+# `fix_commit = _ft_git(["commit", "--allow-empty", "-q", "-m", "fix: address review comment"], cwd=repo_root)`
+    impl_path = repo_root / "src" / "demo" / "foo.py"
+    impl_path.write_text(impl_path.read_text() + "# addressed review comment\n")
+    assert _ft_git(["add", "src/demo/foo.py"], cwd=repo_root).returncode == 0
+    fix_commit = _ft_git(["commit", "-q", "-m", "fix: address review comment"], cwd=repo_root)
+```
+**Why**: the task declares `src/demo/foo.py`, so an empty commit is now refused. Change nothing else in that file.
+
 ### FILL IN checklist
 - [ ] `_require_review_lineage` — the three calls; bounded by AC2.
 - [ ] the new test body; bounded by AC1.
@@ -205,4 +221,14 @@ def _is_ancestor(older: str, newer: str, repo_root: Path, *, subject: str, again
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6877
+- Feature: scripts-finalize-task-tech-debt-2
+- Implementation SHA: 4e05af2c2fd91c26478c49929cfba8ad539aead9
+- Closed at (UTC): 2026-12-29T14:20:23+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 3 (two on gpt-6.1-terra, final on sonnet after an owner-approved file addition) · Duration: n/a · Tokens: n/a |

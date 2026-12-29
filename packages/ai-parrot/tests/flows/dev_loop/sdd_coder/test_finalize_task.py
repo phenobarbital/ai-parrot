@@ -25,8 +25,10 @@ from scripts.sdd.finalize_task import (
     InvalidEvidenceError,
     TaskEvidenceStaleError,
     TaskTwinConflictError,
+    _apply_completion_note,
     _hash_evidence,
     _journal_paths,
+    _strip_note_section,
     _write_journal,
     finalize_task,
 )
@@ -415,6 +417,82 @@ def _review_binding_setup(
     return task_md_path, task_md_path.parents[3], durable_root, implementation_sha
 
 
+def test_empty_diff_is_refused_when_files_are_declared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty implementation commit cannot close a task declaring files."""
+    task_id, feature_slug = "TASK-9171", "finalize-empty-a"
+    task_path, repo_root, durable_root, _ = _review_binding_setup(
+        tmp_path, monkeypatch, task_id=task_id, feature_slug=feature_slug
+    )
+    _git(["commit", "--allow-empty", "-q", "-m", "empty implementation"], cwd=repo_root)
+    sha = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
+    evidence = _build_evidence(durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=sha)
+    journal_path, _ = _journal_paths(durable_root, feature_slug, task_id)
+    original = task_path.read_bytes()
+
+    with pytest.raises(InvalidEvidenceError, match="changed none"):
+        finalize_task(evidence=evidence, worktree=repo_root, expected_head=sha)
+
+    assert task_path.read_bytes() == original
+    assert not (repo_root / "sdd" / "tasks" / "completed").exists()
+    assert not journal_path.exists()
+
+
+def test_fenced_note_heading_is_not_the_note_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finalization preserves a quoted heading and writes after the real heading."""
+    task_id, feature_slug = "TASK-9170", "finalize-fence-a"
+    task_path, repo_root, durable_root, sha = _review_binding_setup(
+        tmp_path, monkeypatch, task_id=task_id, feature_slug=feature_slug
+    )
+    block = "```markdown\n## Completion Note\nquoted content\n## Next\nmore content\n```\n\n"
+    task_path.write_text(task_path.read_text().replace("## Completion Note\n", block + "## Completion Note\n"))
+    evidence = _build_evidence(durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=sha)
+
+    finalize_task(evidence=evidence, worktree=repo_root, expected_head=sha)
+
+    completed = next((repo_root / "sdd" / "tasks" / "completed").glob(f"{task_id}*.md")).read_text()
+    assert block in completed
+    assert completed.rfind("## Completion Note") > completed.index(block)
+    assert completed.index("- Task: TASK-9170") > completed.rfind("## Completion Note")
+
+
+@pytest.mark.parametrize(
+    "md",
+    [
+        "# Task\n\n## Completion Note\n\nold\n",
+        "# Task\n",
+        "# Task\n```\n## Completion Note\n",
+        "# Task\n\n## Completion Note\n```\n## Quoted\n```\n## Next\npreserved\n",
+    ],
+)
+def test_apply_completion_note_is_idempotent(md: str) -> None:
+    """Repeated application is stable even when no unfenced heading exists."""
+    note = "new completion note\n"
+    result = _apply_completion_note(md, note)
+    assert _apply_completion_note(result, note) == result
+    if not md.startswith("# Task\n\n## Completion Note"):
+        assert result.startswith(md)
+    if "## Next\n" in md:
+        assert "## Quoted" not in result
+        assert result.endswith("## Next\npreserved\n")
+
+
+def test_unclosed_fence_in_the_note_keeps_later_sections() -> None:
+    """A fence left open inside the note section must not swallow the sections after it."""
+    md = "# Task\n\n## Completion Note\n\n```\nlog\n\n## Keep Me\nimportant\n"
+    note = "new completion note\n"
+    result = _apply_completion_note(md, note)
+    assert result == f"# Task\n\n## Completion Note\n\n{note}## Keep Me\nimportant\n"
+    assert _apply_completion_note(result, note) == result
+
+
+def test_twin_comparison_sees_text_after_a_fenced_heading() -> None:
+    """A fenced heading does not hide differences before the real note."""
+    prefix = "# Task\n```\n## Completion Note\nquoted\n```\n"
+    assert _strip_note_section(prefix + "first\n## Completion Note\nold\n") != _strip_note_section(
+        prefix + "second\n## Completion Note\nnew\n"
+    )
+
+
 def test_review_artifact_must_match_feature_slug(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A review recorded for the same task id in another feature cannot finalize this one."""
     task_id, feature_slug = "TASK-9108", "finalize-demo-g"
@@ -768,7 +846,6 @@ def test_review_after_later_merge_accepts_own_merge_commit(tmp_path: Path, monke
     task_md_path, repo_root, durable_root, impl_sha = _review_binding_setup(
         tmp_path, monkeypatch, task_id=task_id, feature_slug=feature_slug
     )
-    # Build mA and mB per Implementation Notes "later merge"
     # impl_sha is HEAD on the default branch (changes src/demo/foo.py)
     # Create a branch from HEAD~1 (the base commit, which holds the task file and index)
     _git(["checkout", "-q", "-b", "feature", f"{impl_sha}~1"], cwd=repo_root)

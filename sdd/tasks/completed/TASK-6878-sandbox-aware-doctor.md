@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1094 — finalize_task and doctor fixes (fenced note heading, empty diff, sandbox-aware checks)
 **Spec**: `sdd/specs/scripts-finalize-task-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -217,4 +217,14 @@ def _host_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6878
+- Feature: scripts-finalize-task-tech-debt-2
+- Implementation SHA: 292cb7770170d274b39902adff3e79cecc9b39f2
+- Closed at (UTC): 2026-12-29T13:26:04+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 344.1s · Tokens: n/a |

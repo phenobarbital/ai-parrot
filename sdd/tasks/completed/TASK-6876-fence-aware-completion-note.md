@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1094 — finalize_task and doctor fixes (fenced note heading, empty diff, sandbox-aware checks)
 **Spec**: `sdd/specs/scripts-finalize-task-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -201,4 +201,14 @@ complains about `body`, keep the logic and narrow the type; do not change the re
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6876
+- Feature: scripts-finalize-task-tech-debt-2
+- Implementation SHA: 2a32db4b902d0207f3d999fc39229a6f0ee59be5
+- Closed at (UTC): 2026-12-29T13:25:57+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 163.8s · Tokens: n/a |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1094 — finalize_task and doctor fixes (fenced note heading, empty diff, sandbox-aware checks)
 **Spec**: `sdd/specs/scripts-finalize-task-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6878
@@ -184,4 +184,14 @@ def _check_project_conventions(root: Path) -> DoctorCheck  # :480
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6879
+- Feature: scripts-finalize-task-tech-debt-2
+- Implementation SHA: ea18508d1d5de70ee016668b899d4f1b9af349ac
+- Closed at (UTC): 2026-12-29T13:37:12+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 368.2s · Tokens: n/a |
