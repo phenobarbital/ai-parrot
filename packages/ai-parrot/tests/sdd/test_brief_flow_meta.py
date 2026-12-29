@@ -75,3 +75,16 @@ def test_resolve_base_branch_reads_plan_frontmatter(tmp_path: Path, monkeypatch:
     )
     monkeypatch.setattr(worktree_sync, "_branch", lambda _wt: "fix-abc123-thing")
     assert worktree_sync.resolve_base_branch(wt, None) == "dev"
+
+
+def test_resolve_base_branch_prefers_the_document_the_index_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plan that reuses the slug of an older brief resolves the plan's base, not the brief's."""
+    wt = tmp_path / "wt"
+    briefs = wt / "sdd" / "briefs"
+    _brief(briefs / "thing.brief.md", "kind: brief\nslug: thing\nkey: old111\nbase_branch: staging\n")
+    _brief(briefs / "thing.plan.md", "kind: brief\nlane: plan\nslug: thing\nkey: abc123\nbase_branch: dev\n")
+    (briefs / "thing.index.json").write_text('{"spec": "sdd/briefs/thing.plan.md"}', encoding="utf-8")
+    monkeypatch.setattr(worktree_sync, "_branch", lambda _wt: "fix-abc123-thing")
+    assert worktree_sync.resolve_base_branch(wt, None) == "dev"
