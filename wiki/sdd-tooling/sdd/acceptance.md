@@ -261,6 +261,9 @@ Step 6.1 repeats the check and compares report IDs before anything is stamped.
 
 ### Recovery
 
+If publication was interrupted (the journal has `files` and tracked files are dirty), run `apply` with the
+journal's `report_id` and `"packets": []` directly; `check` would only answer stale.
+
 Every recovery rerun uses the same feature, the same worktree and the same host input. Do not edit `acceptance_rounds`
 by hand. The journal and lock live in the Git common directory, under `parrot-acceptance/`. Find that directory with
 `git -C <base-checkout> rev-parse --path-format=absolute --git-common-dir`.

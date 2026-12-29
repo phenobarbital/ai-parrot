@@ -944,8 +944,15 @@ def check_graph(index_path: Path, root: Path) -> GraphReport:
             ],
         )
     tasks: dict[str, _Task] = {}
-    entries, _, _ = _task_entries(data.get("tasks", []))
-    projection_findings: list[Finding] = []
+    entries, duplicates, malformed = _task_entries(data.get("tasks", []))
+    projection_findings = [
+        Finding(level="error", code="invalid-task-entry", tasks=[tid], message=f"{tid} is listed more than once.")
+        for tid in duplicates
+    ]
+    projection_findings += [
+        Finding(level="error", code="invalid-task-entry", message=f"Task entry {position} has no usable ID.")
+        for position in malformed
+    ]
     for tid, entry in entries:
         text = _read_task_text(root, entry.get("file", ""))
         depends_on = entry.get("depends_on") or []

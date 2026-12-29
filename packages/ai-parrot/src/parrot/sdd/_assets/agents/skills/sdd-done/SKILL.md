@@ -188,6 +188,9 @@ do not run task closure again on base_branch and do not clean worktrees with unk
    - every `runs[]` entry uses a declared Validation Command of its task, or the whole input is invalid;
      list a `check_id` in `check_ids[]` only when per-test output of a run of that command shows it ran and
      passed; never attribute the feature re-run or `test_command` to a task
+   - before `check` (required feature, not `--dry-run`): if `<git-common-dir>/parrot-acceptance/<FEAT>.json`
+     exists and has `files`, run the `apply` call below with its `report_id` and `"packets": []`, show the
+     result and stop (an interrupted publication leaves the tree dirty, so `check` would only answer stale)
    - run `parrot sdd converge check --feature <FEAT> --worktree <worktree> --json` with the input on stdin
    - present every criterion row (state, all covering tasks, reasons, proposed action), diagnostics,
      HEAD and `report_id` before any write, and save them as a `## Acceptance` section for the PR body

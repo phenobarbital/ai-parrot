@@ -153,3 +153,20 @@ def test_cli_output_modes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsy
 
     assert main(["absent.md", "--json"]) == 2
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["- **AC2** second.", "* [ ] **AC2** second.", "- [] **AC2** second.", "-  [ ] **AC2** second.", "2. second."],
+)
+def test_mistyped_criterion_is_reported(line: str) -> None:
+    """A list item that is not a well-formed checkbox is a finding, never silently dropped."""
+    report = parse_criteria(f"## 5. Acceptance Criteria\n\n- [ ] **AC1** first.\n{line}\n")
+    assert [finding.code for finding in report.findings] == ["criterion-unnumbered"]
+    assert report.digest is None
+
+
+def test_angle_brackets_in_code_spans_are_not_placeholders() -> None:
+    """Backticked generics and CLI operands are ordinary criterion text."""
+    report = parse_criteria("## 5. Acceptance Criteria\n\n- [ ] **AC1** `check <spec>` returns `list<str>`.\n")
+    assert not report.findings

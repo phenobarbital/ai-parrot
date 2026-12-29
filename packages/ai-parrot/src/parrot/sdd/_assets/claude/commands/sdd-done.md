@@ -457,6 +457,17 @@ Write `$ACCEPT_DIR/verification.json` with exactly these keys (arrays are explic
   alone does not clear an original failure: run the original task's declared commands at HEAD too.
 - No raw output, environment or secrets.
 
+**Finish an interrupted publication first (required feature, never under `--dry-run`).** A crash between
+writing and committing leaves tracked files dirty, so `check` would only answer stale:
+
+```bash
+JOURNAL="$(git -C "$WORKTREE_PATH" rev-parse --path-format=absolute --git-common-dir)/parrot-acceptance/$FEAT_ID.json"
+jq -e '.files' "$JOURNAL" >/dev/null 2>&1 && jq -r .report_id "$JOURNAL"
+```
+
+When it prints a report ID, run the `apply` call below with that ID and `"packets": []` before `check`.
+It republishes the journaled files and pauses; show the result and stop.
+
 **Check** (read-only):
 
 ```bash

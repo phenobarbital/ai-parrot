@@ -23,6 +23,8 @@ _BOUNDARY = re.compile(r"^#{1,2}(?=\s)", re.M)
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
 _EXOTIC_BREAKS = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 _CHECKBOX = re.compile(r"^- \[([ xX])\](?:[ \t]+(.*))?$")
+_LIST_MARKER = re.compile(r"(?:[-*+]|[0-9]+[.)])(?:[ \t]|$)")
+_CODE_SPAN = re.compile(r"`[^`]*`")
 _ID_FULL = re.compile(r"AC-?([0-9]+)")
 _PLACEHOLDER = re.compile(r"Criterion N(?![A-Za-z0-9])|<[^<>\n]+>")
 
@@ -124,7 +126,7 @@ def _is_attempted_id(token: str, bold: bool) -> bool:
 
 
 def _section_items(heading_line: int, body: str) -> list[_Item]:
-    """Collect top-level checkbox bullets; indented lines continue the open item."""
+    """Collect top-level list items; any item that is not a checkbox is kept empty so it is reported."""
     items: list[_Item] = []
     current: _Item | None = None
     for offset, raw in enumerate(body.split("\n")):
@@ -135,6 +137,10 @@ def _section_items(heading_line: int, body: str) -> list[_Item]:
         if match:
             current = _Item(heading_line + offset, match.group(1) in "xX", match.group(2) or "")
             items.append(current)
+        elif _LIST_MARKER.match(line):
+            # Never drop a mistyped criterion: it would lose its coverage check.
+            items.append(_Item(heading_line + offset, False, ""))
+            current = None
         elif line[0] in " \t":
             if current is not None:
                 current.parts.append(line.strip())
@@ -204,7 +210,7 @@ def parse_criteria(spec_md: str) -> CriteriaReport:
                 )
             )
             continue
-        if _PLACEHOLDER.search(rest):
+        if _PLACEHOLDER.search(_CODE_SPAN.sub("", rest)):
             findings.append(
                 CriterionFinding(
                     code="criterion-placeholder",
