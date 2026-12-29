@@ -1,6 +1,7 @@
 {
   "claim_id": "1effe778dfa8816d03020cea",
   "identity": "a2a-inbound-text-normalize",
+  "key": "NAV-11081",
   "namespace": "brief",
-  "status": "sending"
+  "status": "confirmed"
 }
