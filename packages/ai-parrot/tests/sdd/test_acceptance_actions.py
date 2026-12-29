@@ -278,6 +278,16 @@ def test_interrupted_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(acceptance_actions, "_git", real)
     assert json.loads((feature.base / JOURNAL).read_text(encoding="utf-8"))["ids"] == ["TASK-10"]
 
+    journal_text = (feature.base / JOURNAL).read_text(encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    for path in (str(outside), "../outside.txt", "src/injected.py"):
+        tampered = json.loads(journal_text)
+        tampered["files"] = {path: "injected\n", **tampered["files"]}
+        (feature.base / JOURNAL).write_text(json.dumps(tampered), encoding="utf-8")
+        assert "outside the task state" in feature.apply(request, report_id)["message"]
+        assert not (feature.root / path).exists()
+    (feature.base / JOURNAL).write_text(journal_text, encoding="utf-8")
+
     planned = next((feature.root / "sdd/tasks/active").iterdir())
     content = planned.read_text(encoding="utf-8")
     planned.write_text("user edit\n", encoding="utf-8")

@@ -161,6 +161,9 @@ def _recover(root: Path, journal_path: Path, report_id: str) -> tuple[dict[str, 
     files = journal.get("files")
     if files is None:
         return journal, []
+    # The journal lives in the Git directory, which a sandboxed worker can write, and apply runs on the host.
+    if not all(_relative(path) and path.startswith(("sdd/tasks/active/", "sdd/tasks/index/")) for path in files):
+        raise _invalid("The journal names a path outside the task state. Nothing was written.", **facts)
     dirty = _git(root, "status", "--porcelain", "-z", "--untracked-files=no", "--no-renames").split("\0")
     if {entry[3:] for entry in dirty if entry} - files.keys():
         raise _invalid("Unrelated tracked changes block recovery.", **facts)
