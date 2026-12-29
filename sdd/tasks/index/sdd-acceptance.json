@@ -263,7 +263,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -281,7 +281,7 @@
         "AC16"
       ],
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-29T15:05:55+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6870-acceptance-authoring.md"
     },
