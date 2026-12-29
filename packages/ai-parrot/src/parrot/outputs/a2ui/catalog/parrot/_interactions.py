@@ -149,6 +149,7 @@ _DASHBOARD_LAYER_PROPS: Final[tuple[str, ...]] = ("tone", "splitFields", "splitD
 #: FEAT-985 D16/M10: components hidden as a whole (export, guide, validation) while their gate is closed.
 SECTION_CARDS: Final[str] = "section-cards"
 LEDGER_SHARE_TOTAL: Final[str] = "ledger-share-total"
+SPLIT_CLICK: Final[str] = "split-click"
 GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY, "Section": SECTION_CARDS}
 
 
