@@ -420,7 +420,9 @@ class AgentMCPMount:
                 proxy_prefix = resource.path.removesuffix(_AGGREGATE_BASE_PATH)
             else:
                 if resource.path.endswith("/"):
-                    raise ValueError("External resource_server_url must use its canonical path without a trailing slash")
+                    raise ValueError(
+                        "External resource_server_url must use its canonical path without a trailing slash"
+                    )
                 suffixes = [_AGGREGATE_BASE_PATH, *(path for _, path in mounts)]
                 suffix = max((path for path in suffixes if resource.path.endswith(path)), key=len, default="")
                 proxy_prefix = resource.path.removesuffix(suffix) if suffix else ""
