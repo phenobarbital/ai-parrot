@@ -47,8 +47,8 @@
       # with standard_seat_unavailable. `canonical_model` is the policy name and
       # `model` is the exact ID the backend receives.
       complexity:
-        # Measure before raising this strict ceiling. Preserve all strong identities.
-        cheap_max_points: 0
+        # One point admits narrow documentation/scaffolding tasks. Measure before raising it further. Preserve all strong identities.
+        cheap_max_points: 1
         cheap_models:
           - {canonical_model: qwen, backend: nova, model: qwen.qwen3-coder-next}
           - {canonical_model: minimax, backend: nova, model: minimax.minimax-m2.5}
