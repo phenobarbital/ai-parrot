@@ -205,4 +205,14 @@ def _is_ancestor(older: str, newer: str, repo_root: Path, *, subject: str, again
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**BLOCKED (not done): the spec conflicts with an existing test outside this task's file list.**
+
+- `test_stale_fix_and_full_compatibility` (`packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_optimization_workflow_contracts.py`)
+  closes a task that declares files with an empty fix commit as `implementation_sha`, and expects success. AC1 (spec AC4)
+  requires that to be refused. Spec AC12 also requires this test file to pass.
+- Task-tier validation of attempt `fe6ab175479b484ead802f8b944aceff`: 1 failed (that test), 37 passed.
+- Held, not merged: attempts `8d76ecb8a8274c4bbddc0b755b41e2df` and `fe6ab175479b484ead802f8b944aceff` (execution
+  `910b7c66-ca33-4194-a12b-0a760dfa080e`). Their recovery reports show the same blobs; the diff read from the second
+  one follows this task's blueprint.
+- Proposed, needs the owner's approval: add that test file to this task's files and make the fix commit in the test
+  change the task's declared file instead of being empty.
