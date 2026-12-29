@@ -44,6 +44,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 from parrot.flows.dev_loop.test_scope.contract import parse_validation_commands
 from parrot.flows.dev_loop.test_scope.report import RERUN_RECORD, load_records
+from parrot.sdd.scripts.check_task_graph import parse_declared_files
 import pytest
 ```
 
@@ -99,7 +100,17 @@ Needs CoverageReport and check_acceptance for normalized owners from TASK-6864.
 
 ### Key Constraints
 
-Use the input and result keys in §2 lines 111–146. Enforce strict schema 1 and never log raw environments, output or credentials.
+Use the input and result keys in §2 lines 111–154. Enforce strict schema 1 and never log raw environments, output or credentials.
+
+Decisions approved by the owner (spec §2):
+
+- **Required checks.** The host builds `required_checks[]`; do not re-derive or look for a stored list. A
+  `check_id` is a `host_deferred` test ID or suite, or a Validation Command's `command_sha`. Trust the list.
+  A task with `verification: partial` and no `required_checks[]` entry is invalid input (exit 2).
+- **Freshness.** `runs[]` has no ordering: a failure in the current input wins over any pass there. A failure
+  recorded in the index's `acceptance_rounds` is superseded only by a `source: host` pass whose `head_sha`
+  equals the evaluated HEAD.
+- **File evidence.** Use `parse_declared_files` for each task's declared CREATE and MODIFY paths.
 
 ### References in Codebase
 
@@ -216,20 +227,5 @@ Use the test cases and fixtures in the file blocks above. Test immutable replay,
 
 ## Completion Note
 
-**Blocked — needs an owner decision (orchestrator note, 2026-12-29, execution f1e82596).** Nothing was implemented.
-
-Two attempts (codex gpt-6.1-terra, then gpt-6.2-sol) delivered no change and stopped on these points:
-
-1. **Required check identity.** Spec §2 says each `check_id` is reconciled "against required checks recorded for
-   the task". Finalization records only a free-text `host_deferred` completion fact and the verification label
-   (`finalize_task.py:107-121`), so nothing defines the recorded identities.
-   Proposed: the host builds `required_checks[]` (from `host_deferred` lines and the task's Validation Commands);
-   `converge` trusts that list and rejects a `partial` task that has no entry.
-2. **Freshness (AC13).** Host `runs[]` carry no ordering, so a failed and a later passing run at one revision
-   cannot be told apart. Proposed: a failure in the current input wins; a failure recorded in `acceptance_rounds`
-   is superseded only by a `source: host` pass at the evaluated HEAD.
-3. **Contract gap.** File-evidence checks need `parse_declared_files`
-   (`packages/ai-parrot/src/parrot/sdd/scripts/check_task_graph.py`), absent from this task's Verified Imports.
-   Proposed: add the import to the contract.
-
-TASK-6867, 6868, 6870, 6871, 6872 and 6873 depend on this task.
+(Pending. An earlier blocker on required check identity, run freshness and a missing import was resolved by the
+owner on 2026-12-29; see Key Constraints and spec §2.)

@@ -134,14 +134,20 @@ Use the following JSON keys at the host boundary. Arrays are ordered and empty a
 |---|---|
 | Check stdin | `schema_version=1`, `feature_id`, `head_sha`, `index_sha`, `tasks[]`. Compute `index_sha` from the complete parsed index before any host edits. |
 | Task | `task_id`, `verification` (verified, partial, forced or missing), `commits[]` (full local commit IDs), `files[]` (declared relative paths), `required_checks[]`, `runs[]` |
-| Required check | `check_id`, `outcome` (passed, failed or pending). Reconcile against required checks recorded for the task. |
+| Required check | `check_id`, `outcome` (passed, failed or pending). The host builds the list from the task's `host_deferred` lines and Validation Commands. |
 | Run | `task_id`, `head_sha`, `command_sha` (digest of the validated argument vector), `outcome` (passed, failed, timed_out or unavailable), integer `passed`, `failed`, `errors`, `skipped`, plus `source` (host or task). Require nonnegative counts. |
 | Report | `schema_version`, `report_id`, `feature_id`, `policy`, `head_sha`, `acceptance_contract_sha`, `index_sha`, `mapping_sha`, `evidence_sha`, `diagnostics[]`, `rows[]`, `actions[]`, `exit_code`. Invalid inputs may omit unavailable facts and never carry actions. |
 | Apply stdin | `verification` (check stdin), `packets[]` (one per new task with `obligation_key`, `title`, `task_markdown`, `depends_on[]`). The host supplies task content using approved contracts. The writer derives ownership, provenance, IDs and paths. Reused work and issue filing need no packets. |
 
 Check that referenced commits are ancestors of the evaluated HEAD, file evidence matches declared
 operations and outcomes agree with the available records. A successful host recheck for the same
-obligation supersedes a prior failure only with fresh evidence. Reject conflicting or duplicate
+obligation supersedes a prior failure only with fresh evidence. Runs carry no ordering, so a failure in
+the current input wins over any pass there. A failure recorded in `acceptance_rounds` is superseded only
+by a `source: host` pass at the evaluated HEAD.
+
+The host owns required check identity. A `check_id` is the test ID or suite named by a `host_deferred`
+line, or the `command_sha` of a Validation Command. `converge` trusts that list and treats a `partial`
+task with no required check entry as invalid input. Reject conflicting or duplicate
 packets. On malformed evidence distinguish a broken host envelope (invalid) from an absent optional
 suite (warning). No task can supply its own host verdict.
 
