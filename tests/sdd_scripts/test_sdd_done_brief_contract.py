@@ -243,3 +243,12 @@ def test_outstanding_check_blocks_closeout(rel: str) -> None:
     ):
         assert token in text, token
     assert "This step never blocks closeout and never changes an exit code" not in text
+
+
+@pytest.mark.parametrize("path", [_DOC, _AGY], ids=["claude", "agy"])
+def test_brief_lane_reads_the_document_the_index_names(path: Path) -> None:
+    """FEAT-1092 AC10: a plan-lane run has ``<slug>.plan.md``, so the lane follows the index ``spec``."""
+    doc = path.read_text(encoding="utf-8")
+    lane = doc[doc.index("### 2b.") : doc.index("### 3. Locate the Worktree")]
+    assert "the document the index header names in `spec`" in lane
+    assert "<slug>.plan.md" in lane
