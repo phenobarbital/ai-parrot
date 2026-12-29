@@ -79,7 +79,7 @@ CHART_INSTRUCTIONS = (
     "`categoryHeader` (category bar above the tubes), `targetStrip` (Target / Delta strip; needs targetField).⟧"
     "⟦category-tiles| `variant: 'tiles'`: one tile per x with the sum of y, `iconMap` {value: 'prefix:name'}, "
     "`defaultIcon`, `totalTile` (true or a label); tiles emit `pointClick` (e.g. openOverlay with the people list), the "
-    "`tiles` variant is exempt from the no-`variant` click rule.⟧"
+    "one variant exempt from the no-`variant` click rule.⟧"
     "⟦head-icon|`icon` ('prefix:name', e.g. 'tabler:map-pin'): icon chip next to the title.⟧"
     "⟦head-meta|`meta` {template, aggregate?}: note next to the title filled from the rows, e.g. "
     "{template: '{value} stores', aggregate: {column: 'stores', fn: 'sum'}}; placeholders {value} {rows} {shown}.⟧"
