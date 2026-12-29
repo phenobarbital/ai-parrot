@@ -147,7 +147,8 @@ _DASHBOARD_OVERLAY_ARGS: Final[tuple[str, ...]] = ("subtitle", "size")
 #: FEAT-985 D15: the MapLayer props ``dashboard-parity`` hides.
 _DASHBOARD_LAYER_PROPS: Final[tuple[str, ...]] = ("tone", "splitFields", "splitDomain")
 #: FEAT-985 D16/M10: components hidden as a whole (export, guide, validation) while their gate is closed.
-GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY}
+SECTION_CARDS: Final[str] = "section-cards"
+GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY, "Section": SECTION_CARDS}
 
 
 def component_offered(name: str) -> bool:
