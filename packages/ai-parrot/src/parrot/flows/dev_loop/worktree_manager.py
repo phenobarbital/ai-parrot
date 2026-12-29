@@ -32,7 +32,11 @@ from typing import Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.procs import git_env, run_bounded
-from parrot.flows.dev_loop.native_artifacts import main_checkout_root, sync_native_artifacts
+from parrot.flows.dev_loop.native_artifacts import (
+    main_checkout_root,
+    overlay_native_artifacts,
+    sync_native_artifacts,
+)
 
 #: Wall-clock cap for one manager-owned ``git`` child (see `parrot.flows.dev_loop.procs`).
 GIT_TIMEOUT_S: float = 300.0
@@ -180,8 +184,13 @@ class SubWorktreeManager:
 
         A ``git worktree add`` tree carries no compiled extension (they are all
         gitignored), so a coder seat in it cannot even ``import parrot.utils``
-        (FEAT-722). Blocking I/O, so it runs in a thread. Never raises: a
-        native-sync problem must not fail a coder attempt.
+        (FEAT-722). The main checkout's artifacts come first (it is the only
+        tree that builds a missing one); then the feature worktree's own
+        artifacts are copied over them, because an earlier task of the feature
+        may have rebuilt a native module there and the sub-worktree forks from
+        that tree, not from the main checkout. Blocking I/O, so it runs in a
+        thread. Never raises: a native-sync problem must not fail a coder
+        attempt.
         """
         main_root = await asyncio.to_thread(main_checkout_root, Path(self.base_worktree))
         if main_root is None:
@@ -201,6 +210,33 @@ class SubWorktreeManager:
             len(report.skipped),
             report.built,
         )
+        await self._overlay_feature_artifacts(path, main_root)
+
+    async def _overlay_feature_artifacts(self, path: str, main_root: Path) -> None:
+        """Copy the feature worktree's native artifacts over a sub-worktree's.
+
+        A no-op when the feature worktree is the main checkout. Never raises.
+
+        Args:
+            path: The sub-worktree that receives the artifacts.
+            main_root: The main checkout, already synced into ``path``.
+        """
+        feature_root = Path(self.base_worktree)
+
+        def overlay() -> list[str]:
+            if feature_root.resolve() == main_root.resolve():
+                return []
+            return overlay_native_artifacts(source_root=feature_root, target=Path(path))
+
+        try:
+            copied = await asyncio.to_thread(overlay)
+        except Exception:  # noqa: BLE001 — a sync problem must never fail the attempt
+            self.logger.warning("native artifact overlay from %s failed for %s", feature_root, path, exc_info=True)
+            return
+        if copied:
+            self.logger.info(
+                "native artifacts for %s: %d taken from the feature worktree %s", path, len(copied), feature_root
+            )
 
     async def merge_sequential(self, *, resolver: Optional[Resolver] = None) -> MergeReport:
         """Merge every worker branch into the feature branch, in order.
