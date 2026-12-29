@@ -59,7 +59,7 @@ the server now publishes on its own bus, so a pass proves transport delivery.
 ```bash
 PARROT_SPIKE=1 pytest packages/ai-parrot-squawk/tests/spikes/test_g6_bus_envelope.py -q
 PYTHONPATH=packages/ai-parrot/src SQUAWK_SPIKE_REDIS_URL=redis://host:6379/0 \
-  python sdd/state/FEAT-746/spikes/G6-bus-envelope/spike.py
+  python packages/ai-parrot-squawk/tests/spikes/g6_bus_envelope.py
 ```
 
 The memory backend cannot transport between independently constructed bus

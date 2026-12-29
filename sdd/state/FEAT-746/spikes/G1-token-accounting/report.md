@@ -15,7 +15,7 @@ This spike measures the token cost of a descriptor path vs inline JSON for a 10,
 ## Reproduction
 
 ```bash
-python sdd/state/FEAT-746/spikes/G1-token-accounting/spike.py
+python packages/ai-parrot-squawk/tests/spikes/g1_token_accounting.py
 PARROT_SPIKE=1 pytest packages/ai-parrot-squawk/tests/spikes/test_g1_token_accounting.py -q
 ```
 

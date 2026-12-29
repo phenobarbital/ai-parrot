@@ -10,8 +10,8 @@ for OpenAI, Anthropic, Google, and Groq.
 
 ```bash
 PARROT_SPIKE=1 pytest packages/ai-parrot-squawk/tests/spikes/test_g3_contract_tool_defs.py -q
-python sdd/state/FEAT-746/spikes/G3-contract-tool-defs/spike.py
-PARROT_TEST_REAL_LLM=1 python sdd/state/FEAT-746/spikes/G3-contract-tool-defs/spike.py
+python packages/ai-parrot-squawk/tests/spikes/g3_contract_tool_defs.py
+PARROT_TEST_REAL_LLM=1 python packages/ai-parrot-squawk/tests/spikes/g3_contract_tool_defs.py
 ```
 
 ## Offline result

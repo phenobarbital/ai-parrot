@@ -11,7 +11,7 @@ import pytest
 
 pytestmark = pytest.mark.skipif(os.environ.get("PARROT_SPIKE") != "1", reason="spike: set PARROT_SPIKE=1")
 pytest.importorskip("capnp")
-SPIKE = Path(__file__).resolve().parents[4] / "sdd/state/FEAT-746/spikes/G2-capnp-arrow/spike.py"
+SPIKE = Path(__file__).with_name("g2_capnp_arrow.py")
 
 
 def _load():

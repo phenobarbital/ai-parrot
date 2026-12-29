@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 pytestmark = pytest.mark.skipif(os.environ.get("PARROT_SPIKE") != "1", reason="spike: set PARROT_SPIKE=1")
-SPIKE = Path(__file__).resolve().parents[4] / "sdd/state/FEAT-746/spikes/G1-token-accounting/spike.py"
+SPIKE = Path(__file__).with_name("g1_token_accounting.py")
 
 
 def _load():

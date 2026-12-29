@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-SCHEMA = capnp.load(str(Path(__file__).with_name("spike.capnp")))
+SCHEMA = capnp.load(str(Path(__file__).with_name("g2_capnp_arrow.capnp")))
 MAX_FRAME = 4 * 1024 * 1024
 DEFAULT_FRAME = MAX_FRAME // 4
 CLIENT_SAN = "squawk://external/caller"

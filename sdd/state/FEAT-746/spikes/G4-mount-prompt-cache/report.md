@@ -61,7 +61,7 @@ Also found: `OpenAIClient` with its default model (`gpt-5-mini`) fails every
 ## Reproduction
 
 ```bash
-PARROT_TEST_REAL_LLM=1 python sdd/state/FEAT-746/spikes/G4-mount-prompt-cache/spike.py
+PARROT_TEST_REAL_LLM=1 python packages/ai-parrot-squawk/tests/spikes/g4_mount_prompt_cache.py
 PARROT_SPIKE=1 PARROT_TEST_REAL_LLM=1 pytest packages/ai-parrot-squawk/tests/spikes/test_g4_mount_prompt_cache.py -q
 ```
 

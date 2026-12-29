@@ -24,7 +24,7 @@ path used by M3/M4.
 
 ```bash
 PARROT_SPIKE=1 pytest packages/ai-parrot-squawk/tests/spikes/test_g2_capnp_arrow.py -q
-python sdd/state/FEAT-746/spikes/G2-capnp-arrow/spike.py 1500000
+python packages/ai-parrot-squawk/tests/spikes/g2_capnp_arrow.py 1500000
 ```
 
 The regression uses 80,000 rows (roughly 5 MiB raw numeric payload). The full
