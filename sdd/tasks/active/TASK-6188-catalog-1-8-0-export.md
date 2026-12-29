@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-980 — A2UI catalog: page finish (`InfoCard.logo`, `DataTable.pageSize` / `showCount`)
 **Spec**: `sdd/specs/a2ui-page-finish-catalog.spec.md`
-**Status**: blocked-external — catalog version sequencing, decided by Juan after the parallel build
+**Status**: blocked-external — catalog version sequencing, decided by the maintainers after the parallel build
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6184, TASK-6185, TASK-6186, TASK-6187
@@ -12,9 +12,9 @@
 
 ## Context
 
-Spec G4, M3 (version half), AC3. Tonight (2026-12-06) several catalog features are built in parallel, and Juan decides
-tomorrow which one takes which catalog version. **Do not start this task until Juan unblocks it** and names the version
-(the spec says `1.8.0`; another parallel feature may take that number first — use what Juan decides, and adjust every
+Spec G4, M3 (version half), AC3. Tonight (2026-12-06) several catalog features are built in parallel, and the maintainers decides
+tomorrow which one takes which catalog version. **Do not start this task until the maintainers unblocks it** and names the version
+(the spec says `1.8.0`; another parallel feature may take that number first — use what the maintainers decides, and adjust every
 `1.8.0` below).
 
 Spec sequencing rule (same as FEAT-977/979): export only after the renderer is merged — navigator-svelte FEAT-1089
@@ -105,7 +105,7 @@ Two new test functions, <= 15 lines each.
 
 ## Implementation Notes
 
-- Gate 1: Juan's go and the version number. Gate 2: FEAT-1089 TASK-6139..6145 merged on navigator-svelte `dev`
+- Gate 1: the maintainers' go and the version number. Gate 2: FEAT-1089 TASK-6139..6145 merged on navigator-svelte `dev`
   (`gh api repos/Trocdigital/navigator-svelte/pulls/<n>`). Stop if either is missing.
 - Bump the version first: the export stamps it into the artifact title.
 
@@ -173,7 +173,7 @@ def test_props_in_artifact():
 
 ## Acceptance Criteria
 
-- [ ] AC3: `PARROT_CATALOG_VERSION` is the version Juan named (spec: `1.8.0`), after FEAT-979 `1.7.0` and after FEAT-1089 M1–M6 merged.
+- [ ] AC3: `PARROT_CATALOG_VERSION` is the version the maintainers named (spec: `1.8.0`), after FEAT-979 `1.7.0` and after FEAT-1089 M1–M6 merged.
 - [ ] Artifact and lock regenerated; `export --check` clean; version guard passes.
 - [ ] The artifact carries `InfoCard.logo`, `DataTable.pageSize` and `DataTable.showCount` (asserted).
 - [ ] `test_committed_artifact_is_fresh` green again.
@@ -204,7 +204,7 @@ Spec §4: `PARROT_CATALOG_VERSION == "1.8.0"`; the exported artifact carries bot
 
 ## Agent Instructions
 
-Do not start before Juan unblocks it. Commit as `feat(a2ui-page-finish-catalog): TASK-6188 — parrot-catalog 1.8.0`.
+Do not start before the maintainers unblocks it. Commit as `feat(a2ui-page-finish-catalog): TASK-6188 — parrot-catalog 1.8.0`.
 Never commit in the scratch copies.
 
 ---

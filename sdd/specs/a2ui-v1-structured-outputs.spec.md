@@ -10,7 +10,7 @@ base_branch: dev
 
 **Feature ID**: FEAT-473
 **Date**: 2026-08-29
-**Author**: Jesus Lara (with Claude)
+**Author**: the maintainers (with Claude)
 **Status**: draft
 **Target version**: 0.30.0
 **Brainstorm**: `sdd/proposals/a2ui-v1-structured-outputs.brainstorm.md` (Option A + Option D schema derivation)
@@ -572,4 +572,4 @@ No new dependencies.
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-08-29 | Jesus Lara / Claude | Initial draft from brainstorm Option A (+D) — FEAT-473 |
+| 0.1 | 2026-08-29 | the maintainers / Claude | Initial draft from brainstorm Option A (+D) — FEAT-473 |

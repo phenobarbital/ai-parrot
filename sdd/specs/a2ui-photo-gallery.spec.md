@@ -2,7 +2,7 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot]
-tags: [a2ui, catalog, photo-gallery, lightbox, fidelity, carlos-dashboards]
+tags: [a2ui, catalog, photo-gallery, lightbox, fidelity, legacy-dashboards]
 docs:
   policy: required
   pages: [wiki/outputs/a2ui-system-a-and-interactions.md]
@@ -13,8 +13,8 @@ docs:
 
 **Feature ID**: FEAT-981 (reserved at `dev` `8af215581c`, label `a2ui-photo-gallery`)
 **Date**: 2026-12-06 (rev 0.2)
-**Author**: Claude (for Juan — group 7 "photos" of the 2026-12-06 A2UI re-audit)
-**Status**: approved (Juan, 2026-12-06)
+**Author**: Claude (for the maintainers — group 7 "photos" of the 2026-12-06 A2UI re-audit)
+**Status**: approved (the maintainers, 2026-12-06)
 **Target version**: next minor `parrot-catalog` at implementation time (do NOT pin a number here; `1.6.0` is current at
 `CAT/base.py:56`, `1.7.0` is already claimed by FEAT-979)
 **Counterparts**:
@@ -24,14 +24,14 @@ docs:
 
 **Anchors.** Every `path:NN` is verified on ai-parrot `origin/dev` `026b7bc023` (the reservation commit `8af215581c` touches only
 the id ledger). `CAT` = `packages/ai-parrot/src/parrot/outputs/a2ui/catalog`; `T` = `packages/ai-parrot/tests/outputs/a2ui`;
-`EXP` = fieldsync `artifacts/carlos-dashboards-audit/export-for-carlos`.
+`EXP` = fieldsync `artifacts/legacy-dashboards-audit/export-for-legacy-reports`.
 
 ---
 
 ## 1. Motivation & Business Requirements
 
-The 2026-12-06 re-audit (fieldsync `artifacts/carlos-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`) left two photo
-features with status `missing`, each used by **3** of Carlos's exported dashboards:
+The 2026-12-06 re-audit (fieldsync `artifacts/legacy-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`) left two photo
+features with status `missing`, each used by **3** of the legacy exported dashboards:
 
 | Feature | What the dashboards do | What A2UI has today |
 |---|---|---|
@@ -44,7 +44,7 @@ Evidence in the exports:
   `epson_compliance_products_planogram_html` (:270); rows grouped by `photo_id`/url with a compliance analysis and score
   (:301-315); filters (:358-366); pagination (:393); grid `<img loading="lazy">` (:437); modal with prev/next (:250-251), an
   "Open full size" zoom (:259), chips, a slots card and a markdown analysis pane (:245-264); keyboard open (:455).
-- `EXP/finance__excell-marketing-360-t-roc-reports__b7cdb6f1.html` (975 lines): slug `excellmkt_form_photos_html` (:363), one row
+- a legacy marketing-360 photo report (975 lines): a photos slug (:363), one row
   per photo (`photo_url` or `blob_ref`, plus section/field/question/submission, :705-706); a per-visit "story" with chapters by
   section (`openStory`, ~:756-776, `data-src` at :769); a **sequential loader**, 2 at a time, with "Waiting…/Loading…" placeholders
   and an error state (`loadQueue`/`stopQueue`, :827-836); a lightbox (`lbx-img`, :351) with wheel + pinch **zoom up to 8×** and
@@ -58,7 +58,7 @@ Common denominator: **rows in → a captioned, lazily loaded grid → a lightbox
 ### Goals
 - G1. A new parrot catalog component `PhotoGallery` bound to dataset rows (`data`), so an agent can emit a photo gallery the way it
   emits a `DataTable`.
-- G2. Declarative lazy loading: `"viewport"` (native `loading="lazy"`) or `"sequential"` (bounded concurrency, Excell style).
+- G2. Declarative lazy loading: `"viewport"` (native `loading="lazy"`) or `"sequential"` (bounded concurrency, a client style).
 - G3. Lightbox behaviour is part of the contract (`lightbox`, `zoom`), rendered by the svelte counterpart.
 - G4. A deterministic Basic Catalog lowering fallback (a `Column` of `Image` + caption rows) for hosts without the renderer.
 
@@ -66,7 +66,7 @@ Common denominator: **rows in → a captioned, lazily loaded grid → a lightbox
 - Extending the basic `Image` (see §4 D1 — it is pinned to the vendored official catalog).
 - Fetching / signing photo URLs in the catalog. v1 supports **absolute `http(s)` urls only** (Q1, decided): the renderer passes
   them through; relative paths and `blob_ref` values render as the error tile. Proxy resolution is a follow-up.
-- The Excell per-visit "story" chapter layout as a distinct mode (Q2, decided: phase 2; v1 approximates it with `groupField`).
+- The a client per-visit "story" chapter layout as a distinct mode (Q2, decided: phase 2; v1 approximates it with `groupField`).
 - Filters inside the component (the existing `FilterBar` + cross-filter already scope rows).
 
 ---
@@ -146,11 +146,11 @@ reads rows from `data_model` at the bound path; an unresolvable path lowers to t
   only for absolute urls.
 - **D7. No feature gate** (Q4): `PhotoGallery` is display-only and joins the catalog ungated; it is not added to
   `_interactions.ENABLED_FEATURES` or any gate table.
-- **D8. Generic detail pane** (Q6): `analysisField` (markdown) + `detailFields`; no Epson-specific slots card.
-- **D9. Excell story layout is phase 2** (Q2); report-builder teaching is a follow-up (Q5); the zoomable viewer is the existing
+- **D8. Generic detail pane** (Q6): `analysisField` (markdown) + `detailFields`; no the client-specific slots card.
+- **D9. a client story layout is phase 2** (Q2); report-builder teaching is a follow-up (Q5); the zoomable viewer is the existing
   svelte `Lightbox` with an opt-in `zoomable` prop (Q3).
-- **D10. Version sequencing (Juan, 2026-12-06).** M1/M2/M4 are built on the working catalog source without a version bump; M3
-  (bump + export + lock) is decided by Juan after the parallel build of the group-7 family, and waits for navigator-svelte
+- **D10. Version sequencing (the maintainers, 2026-12-06).** M1/M2/M4 are built on the working catalog source without a version bump; M3
+  (bump + export + lock) is decided by the maintainers after the parallel build of the group-7 family, and waits for navigator-svelte
   FEAT-1092. Until M3 lands, `test_export_artifact.py::test_committed_artifact_is_fresh` is expected red on the feature branch.
 - **D11. Guide budget.** `GUIDE_MAX_CHARS` (10 500) is never raised; the PhotoGallery guide line must fit by trimming existing
   wording (all-gates guide was 10 475 chars at `0d736659c6`).
@@ -200,7 +200,7 @@ from parrot.outputs.a2ui.catalog.parrot._derive import derive_schema   # CAT/par
 - AC3. `lower` emits title + one `Image`/caption group per row up to `pageSize`, in input order, skipping rows without a url.
 - AC4. `lazy` accepts only `viewport|sequential`; `concurrency` is bounded 1..6 and ignored for `viewport`.
 - AC5. The guide/INSTRUCTIONS mention `PhotoGallery` once with a compact example; `INLINE_COMPONENTS` unchanged.
-- AC6. Version bump to the next minor happens in M3 only, after navigator-svelte FEAT-1092 is merged and Juan sequences the
+- AC6. Version bump to the next minor happens in M3 only, after navigator-svelte FEAT-1092 is merged and the maintainers sequences the
   catalog versions of the parallel group (D10).
 - AC7. `GUIDE_MAX_CHARS` is unchanged; `build_guide()` stays within it in every phase including the union of all example gates.
 
@@ -235,29 +235,29 @@ markers: none
 
 ---
 
-## 8. Open Questions (all resolved — Juan, 2026-12-06)
+## 8. Open Questions (all resolved — the maintainers, 2026-12-06)
 
-- [x] **Q1. Photo URL auth.** Epson/Excell slugs return `photo_url` (S3 or proxy) and sometimes a `blob_ref`; fieldsync photos
+- [x] **Q1. Photo URL auth.** the client/a client slugs return `photo_url` (S3 or proxy) and sometimes a `blob_ref`; fieldsync photos
   need an authenticated blob fetch. *Recommendation:* the catalog takes a plain url; the svelte renderer passes through absolute
   `http(s)` urls and routes relative / `blob_ref` values through the existing authenticated proxy. No presigning in the catalog.
-  **Decision**: Accepted by Juan, 2026-12-06, with the group decision **absolute urls only in v1** (stricter than the recommendation: relative / `blob_ref` values are NOT proxied in v1; follow-up). → D6.
-- [x] **Q2. Excell per-visit "story" (chapters by section).** *Recommendation:* phase 2; v1 covers it partially with `groupField`
-  (section headers). Add a `layout: "story"` later only if Carlos asks.
-  **Decision**: Accepted by Juan, 2026-12-06: phase 2. → D9.
+  **Decision**: Accepted by the maintainers, 2026-12-06, with the group decision **absolute urls only in v1** (stricter than the recommendation: relative / `blob_ref` values are NOT proxied in v1; follow-up). → D6.
+- [x] **Q2. a client per-visit "story" (chapters by section).** *Recommendation:* phase 2; v1 covers it partially with `groupField`
+  (section headers). Add a `layout: "story"` later only if the legacy-report author asks.
+  **Decision**: Accepted by the maintainers, 2026-12-06: phase 2. → D9.
 - [x] **Q3. Shared zoomable viewer.** *Recommendation:* add zoom/pan to the existing svelte `Lightbox.svelte` behind an opt-in prop
   so the fieldsync gallery can adopt it later; no separate viewer component.
-  **Decision**: Accepted by Juan, 2026-12-06: extend the existing `Lightbox` with `zoomable`. → D9.
+  **Decision**: Accepted by the maintainers, 2026-12-06: extend the existing `Lightbox` with `zoomable`. → D9.
 - [x] **Q4. Feature gate.** *Recommendation:* no gate — display-only, no new reactions; gating is for interaction vocabulary
   (`_interactions.ENABLED_FEATURES`). A `photoClick` event can come later behind a gate.
-  **Decision**: Accepted by Juan, 2026-12-06: no gate. → D7.
+  **Decision**: Accepted by the maintainers, 2026-12-06: no gate. → D7.
 - [x] **Q5. Report-builder binding/teaching.** *Recommendation:* follow-up line in RB (TAUGHT_PROPS + a photo dataset example)
   after the catalog version ships.
-  **Decision**: Accepted by Juan, 2026-12-06: report-builder teaching is a follow-up. → D9.
-- [x] **Q6. Epson AI analysis pane.** *Recommendation:* generic `analysisField` (markdown) + `detailFields`; no Epson-specific
+  **Decision**: Accepted by the maintainers, 2026-12-06: report-builder teaching is a follow-up. → D9.
+- [x] **Q6. the client AI analysis pane.** *Recommendation:* generic `analysisField` (markdown) + `detailFields`; no the client-specific
   slots card in v1.
-  **Decision**: Accepted by Juan, 2026-12-06: generic analysis panel. → D8.
+  **Decision**: Accepted by the maintainers, 2026-12-06: generic analysis panel. → D8.
 
 ## Revision history
 - rev 0.1 (2026-12-06): draft from the group-7 re-audit.
-- rev 0.2 (2026-12-06): approved by Juan. Q1-Q6 accepted (Q1 narrowed to absolute urls only); decisions D6-D11 added
+- rev 0.2 (2026-12-06): approved by the maintainers. Q1-Q6 accepted (Q1 narrowed to absolute urls only); decisions D6-D11 added
   (no gate, generic pane, phase-2 story, version sequencing after the parallel build, guide budget); Validation Contract added.

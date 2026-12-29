@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-982 — A2UI catalog: Map region choropleth (`regions`, `regionField`, `valueField`, `colorScale`)
 **Spec**: `sdd/specs/a2ui-map-regions-catalog.spec.md`
-**Status**: blocked-external — catalog version sequencing, decided by Juan after the parallel build; and navigator-svelte
+**Status**: blocked-external — catalog version sequencing, decided by the maintainers after the parallel build; and navigator-svelte
 FEAT-1091 must be merged to navigator-svelte `dev` first (spec D8, AC6)
 **Priority**: medium
 **Estimated effort**: S (< 2h)
@@ -18,7 +18,7 @@ in TASK-6171..6174. Opening the gate is what changes the artifact, so this one t
 open the gate, write the `MapLayer` docstring entries (the docstring is exported as `$defs.MapLayer.description`), bump
 the catalog minor, regenerate the artifact and lock, and re-vendor to navigator-svelte and report-builder.
 
-**Do not start this task** until Juan has decided the catalog version sequence for tonight's parallel A2UI features and
+**Do not start this task** until the maintainers has decided the catalog version sequence for tonight's parallel A2UI features and
 navigator-svelte FEAT-1091 is merged. The version number is chosen at that time (it is `1.7.0` at approval; other
 features may have taken the next minors).
 
@@ -28,14 +28,14 @@ features may have taken the next minors).
 
 - Add `"map-regions"` to `ENABLED_FEATURES` (`_interactions.py:39`) and update the comment above it.
 - Add the four `MapLayer` docstring Attributes entries (`regions`, `region_field`, `value_field`, `color_scale`).
-- Bump `PARROT_CATALOG_VERSION` (`catalog/base.py:56`) to the minor Juan assigns.
+- Bump `PARROT_CATALOG_VERSION` (`catalog/base.py:56`) to the minor the maintainers assigns.
 - Regenerate `catalog/parrot/spec/parrot_catalog.json` + `version.lock` with the export script; pass
   `scripts/a2ui/check_catalog_version.py`.
 - Gate tests: flip the closed-by-default assertions in `test_map_regions_model_gate.py` to "open by default" (keep the
   closed-state tests by monkeypatching the gate off); `test_filterbar_gate.py`: add the region props to the `"Map"`
   `REVIEWED_MIGRATIONS` entry (`:65-68`, `"defs": ("MapLayer",)`) and the D6 sentence to its `instructions_inserts` if
   the baseline comparison requires it; `test_export_artifact.py`: assert the artifact contains `"regionField"`.
-- Decide with Juan whether `map_regions_choropleth` is printed in the guide; if yes it must fit `GUIDE_MAX_CHARS` by
+- Decide with the maintainers whether `map_regions_choropleth` is printed in the guide; if yes it must fit `GUIDE_MAX_CHARS` by
   trimming wording — never raise the constant.
 - Update the wiki subsection's gate status from "closed" to "open (catalog <version>)".
 - Re-vendor with `scripts/a2ui/revendor.py` to navigator-svelte (`src/lib/components/agents/canvas/a2ui/schema/`) and
@@ -114,8 +114,8 @@ PARROT_CATALOG_VERSION: Final[str] = "1.7.0"
 
 ## Implementation Notes
 
-- **Blocked-external**: catalog version sequencing — decided by Juan after the parallel build. Every parallel A2UI
-  feature that changes the artifact has its own gate-open/export task; they are serialized by Juan.
+- **Blocked-external**: catalog version sequencing — decided by the maintainers after the parallel build. Every parallel A2UI
+  feature that changes the artifact has its own gate-open/export task; they are serialized by the maintainers.
 - **Exclusive (`parallel: false`)**: regenerates a shared generated artifact (`spec/parrot_catalog.json`) and drives
   cross-repo re-vendors.
 - Precedent: the `overlays` opening, commit `a0ff08864a` ("open the overlays gate — catalog 1.6.0").
@@ -125,7 +125,7 @@ PARROT_CATALOG_VERSION: Final[str] = "1.7.0"
 ## Implementation Blueprint
 
 ### Steps (in order)
-1. Confirm the block is lifted (Juan's version decision; navigator-svelte FEAT-1091 merged).
+1. Confirm the block is lifted (the maintainers' version decision; navigator-svelte FEAT-1091 merged).
 2. Open the gate; add the docstring entries — *why*: D8; the docstring is exported.
 3. Bump the minor; regenerate the artifact and lock — *why*: D7; the hash changes.
 4. Update the gate tests and `test_filterbar_gate.py`'s Map entry.
@@ -152,7 +152,7 @@ ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2", "n
 ```
 
 ### FILL IN checklist
-- [ ] the version Juan assigns
+- [ ] the version the maintainers assigns
 - [ ] the gate set as on dev at that time
 - [ ] guide printing decision (only by trimming)
 
@@ -195,6 +195,6 @@ Existing gate/export tests, flipped to the open state as described in Scope.
 
 **Completed by**: Claude (a2ui-catalog 1.8.0 release)
 **Date**: 2026-12-06
-**Notes**: Opened the `map-regions` gate in `ENABLED_FEATURES` as part of the single parrot-catalog 1.8.0 release (one export, all gates open). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by Juan, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
+**Notes**: Opened the `map-regions` gate in `ENABLED_FEATURES` as part of the single parrot-catalog 1.8.0 release (one export, all gates open). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by the maintainers, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
 
 **Deviations from spec**: none

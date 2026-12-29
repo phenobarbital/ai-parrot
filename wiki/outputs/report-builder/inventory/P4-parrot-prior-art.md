@@ -50,7 +50,7 @@ Paths are relative to `sdd/` unless they say otherwise. "Tasks" comes from `sdd/
 | FEAT-544 | a2ui-form-output-renderer · `specs/a2ui-form-output-renderer.spec.md` | approved | 8/8; 2026-09-10 | Adds an `a2ui` render format for FormDesigner forms, with a full render → validate → submit → respond cycle over A2UI and no agent in the loop. | **Reusable**: parameter/filter input forms for reports (e.g. a "run report for month X" prompt). |
 | FEAT-598 | a2ui-linked-surfaces · `specs/a2ui-linked-surfaces.spec.md` / `wiki/outputs/a2ui-linked-surfaces.md` | approved | 29/29; 2026-09-26 | Data-source descriptors (`metadata.extensions.parrot_data_sources`) instead of baked rows. The renderer fetches QuerySource with the viewer's JWT, and a Python executor handles the server lane. A 10-operation transform DSL. Only TOOL-origin builders may emit descriptors. | **Core reusable piece** for live reports. **Constraint**: an LLM-origin envelope with descriptors fails validation. Open ledger bugs: `request.limit` dropped, empty snapshot vs KPI binding, fail-closed slug auth adapter (major). |
 | FEAT-610 | a2ui-linked-e2e-test · `specs/a2ui-linked-e2e-test.spec.md` | approved | 13/13; 2026-09-28 | Self-contained E2E: an agent emits a multi-widget linked dashboard (4 KPIs, 2 bars, 1 pie, a paged grid) and a plain HTML5 client renders and refreshes it. | Proof that a plain client can render a report. |
-| FEAT-611 | a2ui-linked-e2e-parallel · `specs/a2ui-linked-e2e-parallel.spec.md` | approved | **9/10** (TASK-3840 done-with-issues); 2026-09-29 | Staging E2E (Epson, querysource 5.1.2): server lane, share tokens, PBAC, join/union, FilterBar `parrot_param`, Python↔TS parity. | **Risk**: drift between the Svelte linked lane and Python, which the spec itself flags. The S4 checklist is manual. |
+| FEAT-611 | a2ui-linked-e2e-parallel · `specs/a2ui-linked-e2e-parallel.spec.md` | approved | **9/10** (TASK-3840 done-with-issues); 2026-09-29 | Staging E2E (the client, querysource 5.1.2): server lane, share tokens, PBAC, join/union, FilterBar `parrot_param`, Python↔TS parity. | **Risk**: drift between the Svelte linked lane and Python, which the spec itself flags. The S4 checklist is manual. |
 | FEAT-200 | `proposals/ai-parrot-visualizations.proposal.md` | accepted | — | Moves `parrot/outputs/formats` into the `ai-parrot-visualizations` package. | Renderers live in the satellite package. |
 | — | `proposals/a2ui-outputs-brainstorm.md` | brainstorm-input | — | Original input for integrating A2UI into `parrot.outputs`. | Background only. |
 | — | `proposals/output-mode-intent-router.brainstorm.md` | exploration (no spec) | — | LLM-driven choice between chart, map and table output. | Possible "auto-suggest widget" for a builder. Unbuilt. |
@@ -116,7 +116,7 @@ All of these are approved and fully implemented unless noted. The lines below gi
   7. Fail fast on schema drift.
 
   Option D stays as a possible complement: an LLM skill that helps author recipes.
-- **All 7 open questions were resolved** (owner: Jesús):
+- **All 7 open questions were resolved** (owner: the maintainers):
   1. Vendor Chart.js v4 alongside ECharts. The v1 behaviours are day tabs, metric toggle and column sort in vanilla JS driven by the embedded dataModel.
   2. Versioning is overwrite + `updated_at` + `schema_version`; history is a follow-up.
   3. Parameters use plain `{param}` substitution plus fixed resolvers (`current_month`, `previous_month`, `today`, `yesterday`, `first_of_month`). No expression language.

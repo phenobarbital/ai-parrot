@@ -148,7 +148,7 @@ Complete example (`select_basic.json`):
 ```json
 {
   "description": "select keeps only the listed columns, in the listed order",
-  "input": [{"day": "2026-09-01", "visits": 3, "program": "epson"},
+  "input": [{"day": "2026-09-01", "visits": 3, "program": "client"},
             {"day": "2026-09-02", "visits": 5, "program": "hisense"}],
   "ops": [{"op": "select", "columns": ["visits", "day"]}],
   "expected": [{"visits": 3, "day": "2026-09-01"}, {"visits": 5, "day": "2026-09-02"}]

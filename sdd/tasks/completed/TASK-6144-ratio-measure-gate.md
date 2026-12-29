@@ -1,7 +1,7 @@
 # TASK-6144: Ratio measure behind the `ratio-subtotals` gate (M2)
 
-**Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
-**Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
+**Feature**: FEAT-977 — A2UI catalog — the legacy-report author fidelity round 3 (catalog vocabulary)
+**Spec**: `sdd/specs/a2ui-catalog-report-fidelity.spec.md`
 **Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
@@ -14,7 +14,7 @@ Paths: `CAT` = `packages/ai-parrot/src/parrot/outputs/a2ui/catalog`, `T` = `pack
 
 ## Context
 
-Spec D3 and M2. Carlos's margin % and "% Worked" subtotals are Σnumerator / Σdenominator (Flex total 73.71%; an
+Spec D3 and M2. the legacy margin % and "% Worked" subtotals are Σnumerator / Σdenominator (Flex total 73.71%; an
 unweighted mean gives 75.3%). The catalog only offers sum/count/avg/min/max. The gate stays **closed**: a renderer that
 does not know `ratio` would print a wrong number that looks right. Opening it is a later one-line follow-up once
 navigator-svelte computes Σn/Σd.
@@ -208,7 +208,7 @@ def _check_measures(comp: dict[str, Any], findings: list[_Finding]) -> None:
 - `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py -q`
 
 ## Agent Instructions
-Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6144 a2ui-catalog-carlos-fidelity verified`.
+Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6144 a2ui-catalog-report-fidelity verified`.
 
 ## Completion Note
 

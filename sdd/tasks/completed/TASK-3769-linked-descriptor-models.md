@@ -493,7 +493,7 @@ def activity_frame() -> pd.DataFrame:
     """12 rows: day (date), visits (int), program (str)."""
     days = [dt.date(2026, 9, 1) + dt.timedelta(days=i) for i in range(12)]
     return pd.DataFrame({"day": days, "visits": [10 * (i + 1) for i in range(12)],
-                         "program": ["epson" if i % 2 == 0 else "pokemon" for i in range(12)]})
+                         "program": ["client" if i % 2 == 0 else "pokemon" for i in range(12)]})
 
 
 @pytest.fixture

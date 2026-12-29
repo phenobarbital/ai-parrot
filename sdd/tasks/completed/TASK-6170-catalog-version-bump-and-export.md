@@ -8,10 +8,10 @@
 **Depends-on**: TASK-6169
 **Assigned-to**: unassigned
 
-> **BLOCKED (external)** — catalog version sequencing, decided by Juan after the parallel build. Several features
+> **BLOCKED (external)** — catalog version sequencing, decided by the maintainers after the parallel build. Several features
 > built in parallel tonight (drill-navigation, page-finish, map-regions, photo-gallery, this one) each want a catalog
-> minor; Juan decides tomorrow the order and which gates are open in each export. The `Depends-on` chain
-> (6167 → 6168 → 6169 → 6170) only serialises file edits; Juan may export after any subset of the gate openings
+> minor; the maintainers decides tomorrow the order and which gates are open in each export. The `Depends-on` chain
+> (6167 → 6168 → 6169 → 6170) only serialises file edits; the maintainers may export after any subset of the gate openings
 > (spec D5) — then flip only the assertions for the gates that are open.
 
 ---
@@ -129,7 +129,7 @@ def test_artifact_carries_the_1_5_0_vocabulary():                         # line
 # occurrences: 1 (verified: grep -cF 'PARROT_CATALOG_VERSION: Final' base.py)
 # REPLACE line 56
 PARROT_CATALOG_VERSION: Final[str] = "<next minor>"
-# FILL IN: the next minor after whatever origin/dev carries at unblock time — bounded by Juan's sequencing
+# FILL IN: the next minor after whatever origin/dev carries at unblock time — bounded by the maintainers' sequencing
 ```
 
 ### `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` (MODIFY)
@@ -145,7 +145,7 @@ PARROT_CATALOG_VERSION: Final[str] = "<next minor>"
 ```
 
 ### FILL IN checklist
-- [ ] version number — Juan's sequencing
+- [ ] version number — the maintainers' sequencing
 - [ ] presence assertions — only for the gates open at export time
 
 ---
@@ -174,7 +174,7 @@ The presence assertions above; the existing freshness/lock/hash tests prove the 
 
 ## Agent Instructions
 
-Do not start while the index status is `blocked-external`. When Juan unblocks it: work in the feature worktree,
+Do not start while the index status is `blocked-external`. When the maintainers unblocks it: work in the feature worktree,
 implement from the blueprint, run the Validation Commands, commit only the listed files, then
 `parrot sdd task close TASK-6170 a2ui-catalog-micro-charts verified`.
 

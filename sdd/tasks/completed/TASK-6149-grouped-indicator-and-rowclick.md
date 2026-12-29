@@ -1,7 +1,7 @@
 # TASK-6149: ▲▼ `indicator` format and grouped `rowClick` behind `grouped-interactions` (M7)
 
-**Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
-**Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
+**Feature**: FEAT-977 — A2UI catalog — the legacy-report author fidelity round 3 (catalog vocabulary)
+**Spec**: `sdd/specs/a2ui-catalog-report-fidelity.spec.md`
 **Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
@@ -14,7 +14,7 @@ Paths: `CAT` = `packages/ai-parrot/src/parrot/outputs/a2ui/catalog`, `T` = `pack
 
 ## Context
 
-Spec D8 and M7 (Juan put them in this release, 2026-12-05). troc-0's "EBITDA Indicator" column shows ▲/▼ on leaf rows
+Spec D8 and M7 (the maintainers put them in this release, 2026-12-05). troc-0's "EBITDA Indicator" column shows ▲/▼ on leaf rows
 (group and total rows blank). flex-0's Region/Type ledger should filter the page on a row click, which the validator
 rejects today for `grouped` (`_conformance.py:505`). Both go behind a **closed** gate `grouped-interactions`; opening it
 is a follow-up once navigator-svelte draws the glyph and emits group-row clicks.
@@ -159,7 +159,7 @@ from parrot.outputs.a2ui.catalog.base import EVENT_NOT_EMITTED_BY_VARIANT, INVAL
 - `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py -q`
 
 ## Agent Instructions
-Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6149 a2ui-catalog-carlos-fidelity verified`.
+Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6149 a2ui-catalog-report-fidelity verified`.
 
 ## Completion Note
 

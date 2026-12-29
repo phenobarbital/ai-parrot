@@ -189,7 +189,7 @@ pytestmark = pytest.mark.asyncio
 def fake_core_qs(monkeypatch):
     """Patch parrot.tools.dataset_manager.sources.query_slug._get_qs/_get_multiqs; count query() calls."""
     state = SimpleNamespace(executions=0, kwargs=[], frame=pd.DataFrame(
-        {"day": pd.date_range("2026-09-01", periods=3, tz="UTC"), "visits": [1, 2, 3], "program": ["epson"] * 3}
+        {"day": pd.date_range("2026-09-01", periods=3, tz="UTC"), "visits": [1, 2, 3], "program": ["client"] * 3}
     ))
     # FILL IN: FakeQS(**kw) appends kw; async query(output_format=None) → (state.frame.copy(), None) and
     # state.executions += 1; async close(); same for FakeMultiQS; monkeypatch both lazy slots (TASK-3779) — bounded by

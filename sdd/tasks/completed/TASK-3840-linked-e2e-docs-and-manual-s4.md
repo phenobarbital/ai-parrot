@@ -144,7 +144,7 @@ Admin UI: A2UI is on unless PUBLIC_AGENTCHAT_A2UI=false|0 (ui/src/lib/features.t
 ````markdown
 # Linked surfaces end to end (FEAT-611)
 
-This directory is an asserting end-to-end harness for **linked A2UI surfaces** (FEAT-598) over the Epson
+This directory is an asserting end-to-end harness for **linked A2UI surfaces** (FEAT-598) over the the client
 slugs `epson_field_activity` and `epson_program_targets`, plus the seeded multiquery
 `epson_activity_vs_targets_mq`. It is meant to run against **staging** with **querysource ≥ 5.1.2**.
 Nothing here writes to production: every script refuses to run unless `ENV=staging`.
@@ -162,12 +162,12 @@ Nothing here writes to production: every script refuses to run unless `ENV=stagi
 - FILL IN: bullets — `ENV=staging` + staging DB/credentials; querysource >= 5.1.2 (TASK-3831 pin);
   navigator-auth installed (the guard fails open without it — docs §6); an E2E user (E2E_USER/E2E_PASSWORD) and
   optionally a second share user; Node >= 24 + pnpm 9.15.9 for the vitest parity leg; the demo policy
-  `policies/source-epson.yaml` — bounded by spec §7 External Dependencies
+  `policies/source-client.yaml` — bounded by spec §7 External Dependencies
 
 ## Files
 
 - FILL IN: one line each for dashboard_tool.py, agent.py, server.py, run_e2e.py, seed_staging.py,
-  policies/source-epson.yaml — bounded by what exists in this directory
+  policies/source-client.yaml — bounded by what exists in this directory
 
 ## 1. Seed staging (once)
 
@@ -224,7 +224,7 @@ locked) and rows for both lanes; `PARROT_REGEN_GOLDEN=1` regenerates the golden 
 ## 6. Manual S4 — admin chat (exploratory, never required)
 
 1. FILL IN: start server.py (policy mode) and the admin UI against it; log in as the E2E user.
-2. FILL IN: open agent `epson_linked`, set output mode to A2UI, ask for the Epson activity dashboard for a range with data.
+2. FILL IN: open agent `epson_linked`, set output mode to A2UI, ask for the the client activity dashboard for a range with data.
 3. Expected: a canvas tab opens (linked Column root) and `A2UISurface` renders KPIs, the bar chart and the attainment table.
 4. Expected: changing "From"/"To" in the date FilterBar re-queries the chart (browser lane, `parrot_param`).
 5. Expected: the "Program" FilterBar filters rows locally, with no network request.

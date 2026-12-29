@@ -13,7 +13,7 @@ docs:
 
 **Feature ID**: FEAT-967
 **Date**: 2026-12-04
-**Author**: Claude (unattended spec run for Juan; scope and decisions from the operator brief and navigator-svelte FEAT-1078 rev 0.7)
+**Author**: Claude (unattended spec run for the maintainers; scope and decisions from the operator brief and navigator-svelte FEAT-1078 rev 0.7)
 **Status**: approved
 **Target version**: the next minor catalog version above the one on `dev` when the gate task (M8) runs (`PARROT_CATALOG_VERSION` is `1.1.0` today)
 
@@ -154,7 +154,7 @@ Every new hard code applies only when `filterbar-v2` is on **and** the bar is op
 | `FILTER_COLUMN_ABSENT` | hard | M4 | the named (or inferred) source resolves to an inline data-model row list that is non-empty and whose rows carry no key `column` (`optionsFrom.column` when given) |
 | `FILTER_DATE_RANGE_SOURCE` | hard | M4 | a `dateRange`'s source resolves to a `parrot_data_sources` entry of `kind: "derived"` or with `transform.python` (FEAT-1078 matrix: "not offered") |
 
-**Source resolution** (M4; parity with navigator-svelte FEAT-1078 `filter-sources.ts`, decided by Juan 2026-12-04 — `sdd/state/FEAT-967/source-parity.md`). A written `source` is first **normalised to a bare key**, exactly as the svelte resolver does:
+**Source resolution** (M4; parity with navigator-svelte FEAT-1078 `filter-sources.ts`, decided by the maintainers 2026-12-04 — `sdd/state/FEAT-967/source-parity.md`). A written `source` is first **normalised to a bare key**, exactly as the svelte resolver does:
 
 | Written `source` | Normalised key |
 |---|---|
@@ -729,7 +729,7 @@ Revision 0.2 preparation also registers `outputs` in `sdd/taxonomy/subsystems.ya
 
 - **FilterBar joining the strip set changes today's behaviour** for any emitter that puts an unknown key on a FilterBar. Today it passes silently (`test_conformance_props.py:56`). Existing in-repo emitters use legacy props only (e.g. `linked/contract/fixtures/envelopes/linked_epson_dashboard.json:71,118`). The conformance call-site tests must stay green.
 - **Off-state byte identity (AC2)** is measured against a fixed baseline with its flags/version pinned; current release fidelity is measured separately by `export --check`. M8 changes the release artifact, never the legacy fixture. Unknown-prop stripping is a deliberate runtime change despite identical exported vocabulary.
-- **Guide budget**: the FilterBar line plus `filterbar_derived` (dataModel omitted, since `requires ⊄ _FULL_DOCUMENT_FEATURES`) must fit `GUIDE_MAX_CHARS` with every flag on. `GUIDE_MAX_CHARS` is raised to 10,500 by waiver (Juan, 2026-12-04): the guide with every existing flag is already 8,949 characters and the untrimmable FilterBar golden adds ~1.1k (TASK-6093 Completion Note). Any further raise needs a new waiver.
+- **Guide budget**: the FilterBar line plus `filterbar_derived` (dataModel omitted, since `requires ⊄ _FULL_DOCUMENT_FEATURES`) must fit `GUIDE_MAX_CHARS` with every flag on. `GUIDE_MAX_CHARS` is raised to 10,500 by waiver (the maintainers, 2026-12-04): the guide with every existing flag is already 8,949 characters and the untrimmable FilterBar golden adds ~1.1k (TASK-6093 Completion Note). Any further raise needs a new waiver.
 - **`model_from_schema` ignores `if/then`**: the structured-output model is looser than the schema; the hard `FILTER_SHAPE_INVALID` check is what enforces shapes.
 - **Source-name resolution must match svelte M6 (`filter-sources.ts`)** — see §8 Q2. A mismatch can falsely reject a valid surface; unknown lanes are not proof of ambiguity. M8 requires executable parity evidence against the merged renderer, and M4 must stay conservative until then.
 - **Version (D25)**: FEAT-950's own Module 8 also regenerates the artifact. Whichever gate opens second must bump above the first; M8 reads the version on `dev` when it runs.
@@ -906,7 +906,7 @@ Coverage:
 ## 8. Open Questions
 
 - [x] **Q1 — Severity of the FilterBar shape/semantic codes.** Adopted in revision 0.2 following the requested review changes: **hard** only for provably invalid opted-in bars with the gate on; unknown keys stay soft. Unknown/incomplete source inventories do not justify hard errors. This retains repair-loop feedback without treating uncertainty as invalidity.
-- [x] **Q2 — Source-name resolution parity with svelte M6.** — *Juan, 2026-12-04*: both resolvers normalise `/data/<id>` and `/<key>/rows` to the bare key, then resolve lane → `data.<k>` → `<k>.rows`; cases P1–P12 in `sdd/state/FEAT-967/source-parity.md`. svelte implements it on the FEAT-1078 branch before its merge; report-builder FEAT-035 is unchanged. → §2 Source resolution, M4, M8.
+- [x] **Q2 — Source-name resolution parity with svelte M6.** — *the maintainers, 2026-12-04*: both resolvers normalise `/data/<id>` and `/<key>/rows` to the bare key, then resolve lane → `data.<k>` → `<k>.rows`; cases P1–P12 in `sdd/state/FEAT-967/source-parity.md`. svelte implements it on the FEAT-1078 branch before its merge; report-builder FEAT-035 is unchanged. → §2 Source resolution, M4, M8.
 
 Resolved (carried from FEAT-1078 / its brainstorm / the operator brief — not reopened):
 
@@ -960,7 +960,7 @@ Design checked against `CLAUDE.md` and `.claude/rules/codebase-conventions.md`. 
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.4 | 2026-12-04 | Claude (for Juan) | Waiver: `GUIDE_MAX_CHARS` 9,000 → 10,500, accepted by Juan (TASK-6093) |
-| 0.3 | 2026-12-04 | Claude (for Juan) | Q2 resolved: source normalisation (`/data/<id>`, `/<key>/rows` → bare key), svelte resolution order, parity cases P1–P12; M8 prerequisite names the svelte normalisation; approved by Juan |
+| 0.4 | 2026-12-04 | Claude (for the maintainers) | Waiver: `GUIDE_MAX_CHARS` 9,000 → 10,500, accepted by the maintainers (TASK-6093) |
+| 0.3 | 2026-12-04 | Claude (for the maintainers) | Q2 resolved: source normalisation (`/data/<id>`, `/<key>/rows` → bare key), svelte resolution order, parity cases P1–P12; M8 prerequisite names the svelte normalisation; approved by the maintainers |
 | 0.2 | 2026-12-04 | Codex | Applied review: numbered prose gates; preserved lowering descriptors; explicit HTML scope/semantic degradation; date-range endpoint validation; immutable legacy baseline and explicit gate fixtures; conservative source inference and executable parity prerequisite; registered outputs taxonomy and regenerated decision audit. Renderer parity remains pending |
-| 0.1 | 2026-12-04 | Claude (unattended, for Juan) | Initial draft from navigator-svelte FEAT-1078 rev 0.7 §7 (ai-parrot row), its brainstorm § Catalog gate, and FEAT-950. FEAT-967 pre-reserved. Anchors first read on the FEAT-950 head `d788f4269c`; after the operator reported the merge (`5dbbe549ec`), re-verified on `origin/dev` `8ed92123a6` (all lines unchanged); P2 marked met |
+| 0.1 | 2026-12-04 | Claude (unattended, for the maintainers) | Initial draft from navigator-svelte FEAT-1078 rev 0.7 §7 (ai-parrot row), its brainstorm § Catalog gate, and FEAT-950. FEAT-967 pre-reserved. Anchors first read on the FEAT-950 head `d788f4269c`; after the operator reported the merge (`5dbbe549ec`), re-verified on `origin/dev` `8ed92123a6` (all lines unchanged); P2 marked met |

@@ -2,7 +2,7 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot]
-tags: [a2ui, catalog, system-a, fidelity, infocard, carlos-dashboards]
+tags: [a2ui, catalog, system-a, fidelity, infocard, legacy-dashboards]
 docs:
   policy: required
   pages: [wiki/outputs/a2ui-system-a-and-interactions.md]
@@ -13,8 +13,8 @@ docs:
 
 **Feature ID**: FEAT-979 (reserved at `dev` `b24df12b0e`, label `a2ui-hero-title-style`)
 **Date**: 2026-12-05 (rev 0.3)
-**Author**: Claude (for Juan, who approved opening this spec on 2026-12-05: "si claro")
-**Status**: approved (Juan, 2026-12-06)
+**Author**: Claude (for the maintainers, who approved opening this spec on 2026-12-05: "si claro")
+**Status**: approved (the maintainers, 2026-12-06)
 **Target version**: `parrot-catalog@1.7.0`
 **Counterparts**:
 - **navigator-svelte FEAT-1086** `a2ui-hero-title-style` renders the prop. It lands **before** this repo exports it (its M1), and
@@ -33,17 +33,17 @@ docs:
 ### Problem Statement
 
 navigator-svelte's System A look renders every hero title in Georgia, italic, bold and underlined (navigator-svelte
-`a2ui-visual-system-a` D9/Q3, `InfoCard.svelte:113-119`). The troc pilot of 5 Dec 2026 showed that Carlos's troc dashboard uses a
-sans, upright, non-underlined title (fieldsync `artifacts/carlos-pilot/troc-0.jpg`, `rb-run/gaps.md` row 1). Making the title sans
+`a2ui-visual-system-a` D9/Q3, `InfoCard.svelte:113-119`). The troc pilot of 5 Dec 2026 showed that the legacy troc dashboard uses a
+sans, upright, non-underlined title (fieldsync `artifacts/legacy-pilot/troc-0.jpg`, `rb-run/gaps.md` row 1). Making the title sans
 for everyone would break the dashboards that do use the Georgia title. The catalog has no way to say which title a dashboard
 wants.
 
-**Survey of Carlos's 89 exported dashboards** (fieldsync `artifacts/carlos-dashboards-audit/export-for-carlos/*.html`, page title
+**Survey of the legacy 89 exported dashboards** (fieldsync `artifacts/legacy-dashboards-audit/export-for-legacy-reports/*.html`, page title
 rule = `.page-title` or `h1`, 5 Dec 2026):
 
 | Title style | Dashboards | CSS |
 |---|---|---|
-| **Editorial**: Georgia, italic, bold, underlined | **14** — 11 via `.page-title` (epson attendee-survey, compliance-audits ×2, market-performance, retail-events ×2, sales-performance, visits-performance; pokemon labor-billing ×2, last-13-months) and 3 via `h1` (flex roadshows export, hr employee-roster export, retail-stores export) | `font-family: Georgia, 'Times New Roman', serif; font-style: italic; font-weight: 700; text-decoration: underline` (`font: italic bold 22px Georgia,serif` in the 3 `h1`) |
+| **Editorial**: Georgia, italic, bold, underlined | **14** — 11 via `.page-title` (client attendee-survey, compliance-audits ×2, market-performance, retail-events ×2, sales-performance, visits-performance; pokemon labor-billing ×2, last-13-months) and 3 via `h1` (flex roadshows export, hr employee-roster export, retail-stores export) | `font-family: Georgia, 'Times New Roman', serif; font-style: italic; font-weight: 700; text-decoration: underline` (`font: italic bold 22px Georgia,serif` in the 3 `h1`) |
 | **Plain**: the page's sans face, upright, no underline | **75** — including *Speed to Hire* (`12b03cc3`) and *Regions* (`12a89044`) | `.top-row h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.01em }` is the common rule; of the 71 plain title rules found, 61 are weight 700 and 60 set a negative letter-spacing; none uses `text-transform` |
 
 No third style exists. Two values cover every dashboard.
@@ -51,7 +51,7 @@ No third style exists. Two values cover every dashboard.
 ### Goals
 
 - **G1** `InfoCard` gains an optional `titleStyle: "editorial" | "plain"` for the `hero` variant.
-- **G2** Omitted = `plain` under System A (Juan, 2026-12-05: the System A default becomes plain; `editorial` is opt-in). The
+- **G2** Omitted = `plain` under System A (the maintainers, 2026-12-05: the System A default becomes plain; `editorial` is opt-in). The
   catalog states this in the prop description, the instructions and the guide. The renderer side, which supersedes
   navigator-svelte `a2ui-visual-system-a` D9/Q3, is FEAT-1086.
 - **G3** The catalog instructions and the guide teach it in one short phrase: pick the style that matches the source's title.
@@ -72,7 +72,7 @@ No third style exists. Two values cover every dashboard.
 
 | # | Decision | Reason |
 |---|---|---|
-| D1 | **Prop.** `INFOCARD_SCHEMA.properties.titleStyle = {"type": "string", "enum": ["editorial", "plain"], "description": "Hero title face. plain = the sans heading, upright, no underline; editorial = serif italic bold underlined. Omitted = plain under System A."}`. Not in `required`. | Two values, from the survey; names confirmed by Juan (2026-12-05). They describe the look, not a font, so a renderer maps them to its own tokens. Omitted = plain because 75 of 89 dashboards are plain. |
+| D1 | **Prop.** `INFOCARD_SCHEMA.properties.titleStyle = {"type": "string", "enum": ["editorial", "plain"], "description": "Hero title face. plain = the sans heading, upright, no underline; editorial = serif italic bold underlined. Omitted = plain under System A."}`. Not in `required`. | Two values, from the survey; names confirmed by the maintainers (2026-12-05). They describe the look, not a font, so a renderer maps them to its own tokens. Omitted = plain because 75 of 89 dashboards are plain. |
 | D2 | **On the InfoCard, not a theme/surface token.** | The catalog is producer- and host-agnostic; theme tokens (`look`, `header`) are report-builder/svelte host concepts. One hero per page means the prop is per-dashboard in practice. |
 | D3 | **Only meaningful on `variant: "hero"`.** The schema does not couple it to `variant` (no `if/then`, which the conformance enum checker does not read); the description and instructions say "hero", and renderers ignore it elsewhere. Conformance: the existing generic enum check (`_violates_enum`, `CAT/_conformance.py:155`) drops an invalid value with `INVALID_PROP_VALUE`, exactly as for `variant` (`T/catalog/test_infocard_banner.py:27-29`). | No new validator code; same soft-drop behaviour as every other enum. |
 | D4 | **`lower()` unchanged.** The Basic Catalog tree (`CAT/parrot/infocard.py:72-93`) has no typography; Basic renderers ignore the prop. | Display-only hint for parrot renderers. |
@@ -199,11 +199,11 @@ from parrot.outputs.a2ui.models import Component, CreateSurface
 
 ## 8. Open Questions
 
-- [x] **Q1 — the System A default.** *Decided by Juan, 2026-12-05*: `plain` is the default; `editorial` is opt-in for the 14
+- [x] **Q1 — the System A default.** *Decided by the maintainers, 2026-12-05*: `plain` is the default; `editorial` is opt-in for the 14
       editorial dashboards. Evidence: *Speed to Hire* (`12b03cc3`) and *Regions* (`12a89044`), the sources navigator-svelte D9
       cites for the Georgia title, both use `.top-row h1 {26px; 700; letter-spacing -0.01em}`, as do 75 of 89.
-- [x] **Q2 — names.** *Decided by Juan, 2026-12-05*: `editorial` | `plain`.
-- [x] **Q3 — explicit `plain` vs omitted.** *Accepted by Juan, 2026-12-06 (draft answer kept)*: omit it. Both mean the same under System A. Should the instructions tell the model to omit the
+- [x] **Q2 — names.** *Decided by the maintainers, 2026-12-05*: `editorial` | `plain`.
+- [x] **Q3 — explicit `plain` vs omitted.** *Accepted by the maintainers, 2026-12-06 (draft answer kept)*: omit it. Both mean the same under System A. Should the instructions tell the model to omit the
       prop for plain titles (this draft: yes, to keep surfaces small), or always set it so the intent is visible in the JSON?
 
 ## Design Compliance
@@ -214,7 +214,7 @@ real schema, the real exported artifact and `validate_envelope`; no doubles.
 
 ## Revision History
 
-- 0.1 (2026-12-05): draft from the troc pilot (fieldsync `rb-run/gaps.md` row 1) and a survey of Carlos's 89 exported dashboards.
-- 0.2 (2026-12-05): Juan's answers — omitted = `plain` under System A (description, instructions, guide say so); names kept;
+- 0.1 (2026-12-05): draft from the troc pilot (fieldsync `rb-run/gaps.md` row 1) and a survey of the legacy 89 exported dashboards.
+- 0.2 (2026-12-05): the maintainers' answers — omitted = `plain` under System A (description, instructions, guide say so); names kept;
   renderer sizes/colours recorded as FEAT-1086's.
-- 0.3 (2026-12-06): Q3 closed (omit for plain); approved by Juan.
+- 0.3 (2026-12-06): Q3 closed (omit for plain); approved by the maintainers.

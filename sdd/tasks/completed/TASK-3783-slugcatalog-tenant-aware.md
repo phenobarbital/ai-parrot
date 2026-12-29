@@ -319,7 +319,7 @@ async def test_catalog_get_tenant_uses_definition_repository(fake_repo):
 
 
 async def test_catalog_tenant_allowlist_applies(fake_repo):
-    # FILL IN: TenantGuard(["epson"]) + tenant "acme" → TenantDeniedError (program_slug 'acme' ∉ allowlist)
+    # FILL IN: TenantGuard(["client"]) + tenant "acme" → TenantDeniedError (program_slug 'acme' ∉ allowlist)
     raise NotImplementedError
 
 
@@ -335,7 +335,7 @@ async def test_catalog_list_tenant(fake_repo):
 
 async def test_catalog_tenant_none_keeps_query_model_path(patched_qs):
     rec = await SlugCatalog("postgres://fake", TenantGuard(None)).get("epson_field_activity")
-    assert rec.program_slug == "epson" and patched_qs["get"]
+    assert rec.program_slug == "client" and patched_qs["get"]
 ```
 
 ### FILL IN checklist

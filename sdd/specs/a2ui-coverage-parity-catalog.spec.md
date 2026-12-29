@@ -2,7 +2,7 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot]
-tags: [a2ui, catalog, map, datatable, phase-gate, carlos-dashboards]
+tags: [a2ui, catalog, map, datatable, phase-gate, legacy-dashboards]
 docs:
   policy: required
   pages: [wiki/outputs/a2ui-system-a-and-interactions.md]
@@ -13,7 +13,7 @@ docs:
 
 **Feature ID**: FEAT-985 (label `a2ui-coverage-parity-catalog`)
 **Date**: 2026-12-07
-**Author**: Claude (for Juan; from the second fidelity pass of the P3 "Epson Dashboard — Coverage" port)
+**Author**: Claude (for the maintainers; from the second fidelity pass of the P3 "the client Dashboard — Coverage" port)
 **Status**: draft
 **Target version**: one `parrot-catalog` minor opens the three gates of this spec together: **1.9.0** (1.8.0 on `origin/dev`; the next free minor if another gate opens first) — D19.
 **Counterparts** (one contract, defined HERE, consumed there):
@@ -22,8 +22,8 @@ docs:
 - navigator-svelte **FEAT-1098** `sdd/specs/a2ui-dashboard-parity.spec.md` and navigator-report-builder **FEAT-43**
   `sdd/specs/rb-dashboard-parity.spec.md` (P6 HR Metrics) — render / author D12-D18 (rev 0.4).
 
-**Colour policy (binding, rev 0.3):** Juan's colour decision of 2026-12-07 (`navigator-report-builder/.parrot/cov-src/
-DECISION-COLORES.md`, mock option "A"): colours *make sense* and follow the **tenant theme**; Carlos's exact colours are
+**Colour policy (binding, rev 0.3):** the maintainers' colour decision of 2026-12-07 (`navigator-report-builder/.parrot/cov-src/
+DECISION-COLORES.md`, mock option "A"): colours *make sense* and follow the **tenant theme**; the legacy exact colours are
 not a target. A report names colour **roles**, never hex; the theme paints them (D2). The P6 parity specs (svelte
 FEAT-1098 `a2ui-dashboard-parity`, RB FEAT-43 `rb-dashboard-parity`) use the same model — see "Relation to the P6
 parity specs" after D11.
@@ -37,14 +37,14 @@ gate task here opens each gate, bumps the minor, exports and RB re-vendors (FEAT
 ## 1. Motivation & Business Requirements
 
 ### Problem Statement
-The P3 port of Carlos's "Epson Dashboard — Coverage" was rendered in the A2UI report harness on 2026-12-07 next to the original
-(`epson.html`, Leaflet + Chart.js + inline SVG). Data parity is exact (10,634 stores, 63 regions); the look and the behaviour are
+The P3 port of the legacy "the client Dashboard — Coverage" was rendered in the A2UI report harness on 2026-12-07 next to the original
+(`client.html`, Leaflet + Chart.js + inline SVG). Data parity is exact (10,634 stores, 63 regions); the look and the behaviour are
 not. Reference captures (1440×1000, light theme): `navigator-report-builder/.parrot/cov-src/shots/orig-default.png`,
 `orig-filter-retailer.png` (Retailer = Best Buy), `orig-covered-only.png`, `orig-filters-open.png`; the port's `port-v2-*.png`.
 Visual parity is accepted on the renderer side (FEAT-1099 §5) and the authoring side (RB FEAT-44 §5); this spec's
 acceptance is the contract. The gaps that no authoring can close come from props the catalog does not have:
 
-| Original (epson.html) | Today's `Map` / `DataTable` / `Chart` | Missing prop |
+| Original (client.html) | Today's `Map` / `DataTable` / `Chart` | Missing prop |
 |---|---|---|
 | State fill = region hue **×** covered-% intensity: `mixHexColors(lighten(base,.82), darken(base,.28), ratio)` (E3:2412-2423) | a region layer takes `colorField` **or** `valueField`; both set → `valueField` wins (FEAT-982 D1, `_conformance_map.py:92-93`) | `MapLayer.intensityField` |
 | A stable colour per region and per retailer (the original hard-codes them: `REGION_COLORS`, E3:2030-2037; 12 colours over 18 retailers, E3:2097-2107) | first-seen palette per layer; two layers with the same `colorField` give one value two colours; colours are not the tenant's | colour roles (D2): `categoryOrder`, `neutralValues` on `MapLayer` |
@@ -58,7 +58,7 @@ acceptance is the contract. The gaps that no authoring can close come from props
 | Region table sorted by total, no total row (E3:1756-1758) | grouped tables keep today's group order (not by total) and always add "Grand Total" | `groupSort`, `totalRow`, `totalLabel` |
 | Donut: main measure (Covered) in a strong colour, the rest (Uncovered) grey, `1,047 (10%)` outside each slice, legend at the right (E3:1600-1660) | theme palette (navy / teal), category name as label, legend below | Chart `categoryOrder` + `neutralValues` (roles, D2), `pointLabels: "value-pct"`, `legendPosition` |
 
-Carlos's exact hex values are **not** reproduced (colour decision): the port shows the same *meaning* (main measure in
+the legacy exact hex values are **not** reproduced (colour decision): the port shows the same *meaning* (main measure in
 the tenant `primary`, the rest `neutral`, one stable identity colour per region/retailer) in the tenant's colours. The
 difference is an accepted deviation in RB's fidelity sheet (FEAT-44 §5).
 
@@ -116,7 +116,7 @@ decision audit not configured in this repository
 
 ### Overview
 All new props are optional and inert when unset, so the exported artifact and an agent-chat rendering are unchanged.
-The one intended rendering change without new props is D2's scope: report surfaces paint by colour role (Juan, 2026-12-07).
+The one intended rendering change without new props is D2's scope: report surfaces paint by colour role (the maintainers, 2026-12-07).
 
 **D1 — `label`, `toggle`, `visible` (MapLayer).** `label` is the display name of a layer (legend block heading, layer
 control); default = `layer`. `toggle: true` puts the layer in the map's layer control (a checkbox with the layer's swatch and
@@ -138,7 +138,7 @@ order: `primary`; the theme's `palette` token entries in order; the derived slot
 dropping any colour already taken; the first 8 are `categorical[0..7]`. (So `primary` is always slot 0, a token entry equal
 to `primary` or repeated is skipped, and a short token is completed from the derived slots.)
 *Derived slots:* with `primary` → HSL (h, s, l), slot i (i = 1…7) = `hsl(h + k_i, clamp(s, 45 %, 62 %), L)`, k = 150°,
-45°, 255°, 105°, 300°, 200°, 20°, L = 44 % in light mode and 64 % in dark mode, rounded to 8-bit sRGB (Juan's approved
+45°, 255°, 105°, 300°, 200°, 20°, L = 44 % in light mode and 64 % in dark mode, rounded to 8-bit sRGB (the maintainers' approved
 mock). Where the theme tokens live (RB `rb_theme`, the CSS variables) is the theme's business (P6 C8, FEAT-1099 R3);
 this contract fixes only the roles and the maths. Until the P6 `palette` token exists, every theme uses the derived slots.
 
@@ -410,13 +410,13 @@ from `sparkline` in `KPICard.properties` (RB FEAT-43 RB10, the D11 marker patter
 `title?, subtitle?, eyebrow?, meta?` (strings), `sections: [{heading (≤ 120), tone?: "primary" | "positive" |
 "negative" (default "primary": the section's accent bar), paragraphs?: [string] (≤ 20), bullets?: [string] (≤ 20)}]`
 (0-24; each string ≤ 2,000), `disclaimer?`, `agent?`. `agent: {instructions? (≤ 4,000: a short report-specific preamble; the analyst prompt lives
-in the agent, Juan's P6 decision 2026-12-07), sections: [{label (≤ 80),
+in the agent, the maintainers' P6 decision 2026-12-07), sections: [{label (≤ 80),
 instruction (≤ 4,000)}] (1-12), concurrency?: 1-4 (3), retry?: 0-2 (1; the number of additional attempts per section after a failure),
 retryDelayMs?: 0-10,000 (2,500), context?: string (≤ 24,000), contextIntro?: string (≤ 500), contextFrom?: [component id] (0-16), restrictions?:
 [string ≤ 300] (≤ 4), exportRecordsFrom?: component id, exportFileName?: string (≤ 120), generateLabel?: string
 (≤ 40), periodLabel?: string (≤ 80)}`. Without `agent` the block renders `sections` as plain text (no HTML, no
 Markdown); with `agent` it starts empty with a Generate button and runs **only** when the viewer presses it — never on open, on a
-parameter/filter change or automatically (Juan's P6 decision 2026-12-07). The request protocol (body
+parameter/filter change or automatically (the maintainers' P6 decision 2026-12-07). The request protocol (body
 `{query, context, session_id}`, reply-text fields, Markdown through the renderer's sanitiser, the Excel export) is
 renderer behaviour, fixed in svelte FEAT-1098 C7/SV10; the catalog names no agent, URL or credential — the renderer
 takes the agent from the host's allow-listed `explain` capability. Display-only otherwise (no events).
@@ -444,11 +444,11 @@ one minor later; RB and svelte re-vendor the same files once instead of twice (F
 FEAT-1098 SV11 would otherwise serialize two re-vendor rounds and two golden rewrites). *Cost:* the publishable P3
 port (FEAT-44 M4) waits for the P6 renderer. *Merge ≠ deploy:* opening the gates needs the renderers **merged**;
 publishing a report that uses the props in an environment needs the renderer (FEAT-1099, and for P6 FEAT-1098 incl.
-the viewer modules SV1-SV3) **deployed** there first (FEAT-44 §7, FEAT-43 RB12). If Juan wants P3 published first, M6 splits without other changes:
+the viewer modules SV1-SV3) **deployed** there first (FEAT-44 §7, FEAT-43 RB12). If the maintainers wants P3 published first, M6 splits without other changes:
 1.9.0 opens `map-parity` + `report-parity`, the next minor opens `dashboard-parity` (open question §8).
 
 ### Relation to the P6 parity specs (svelte FEAT-1098 `a2ui-dashboard-parity`, RB FEAT-43 `rb-dashboard-parity`)
-On `dev` since 2026-12-07 (svelte `b8f5077bb`, RB `49228f0`, both rev 0.2 "colour roles per Juan's decision"). They
+On `dev` since 2026-12-07 (svelte `b8f5077bb`, RB `49228f0`, both rev 0.2 "colour roles per the maintainers' decision"). They
 already follow the colour decision; this rev uses their names and fixes the shared rules here, once.
 
 | Topic | P6 (C4, C6, C8, SV3, SV5) | This spec (rev 0.3) | Choice |
@@ -931,13 +931,13 @@ None.
 
 ## 8. Open Questions
 
-- [x] ~~`categoryColors` at Map level?~~ — *Resolved by Juan's colour decision 2026-12-07*: no `categoryColors`; the
+- [x] ~~`categoryColors` at Map level?~~ — *Resolved by the maintainers' colour decision 2026-12-07*: no `categoryColors`; the
   colour domain (D2) is surface-wide by column name, so no Map-level prop is needed.
 - [x] ~~`framing` behind its own gate?~~ — *Closed in rev 0.4*: the three gates open in one release (D19), so a
   separate framing gate would buy nothing; `us-ca-insets` stays in `map-parity`, `us-insets` in `dashboard-parity`.
   (Also closes RB FEAT-43 Q9.)
 - [x] One release for the three gates (D19, recommended) or P3 first (1.9.0 = `map-parity` + `report-parity`, next
-  minor = `dashboard-parity`)? — *Closed — Juan 2026-12-07 (`.parrot/cov-src/DECISIONES-CRUCE.md`): one release 1.9.0 for the three gates (D19); TASK-6201 is not split.*
+  minor = `dashboard-parity`)? — *Closed — the maintainers 2026-12-07 (`.parrot/cov-src/DECISIONES-CRUCE.md`): one release 1.9.0 for the three gates (D19); TASK-6201 is not split.*
 
 ---
 
@@ -960,14 +960,14 @@ None.
 | 9 | Filtering changes existing behaviour (contradiction) | CONFIRM | maps narrow only when a FilterBar targets them | D6 |
 | 10 | Gate dependencies/readiness (gap) | CONFIRM | requires map-regions; opens after FEAT-1099 §5 passes; framing question stays open | D11 |
 | 11 | UNKNOWN_PROP vs INVALID_PROP_VALUE boundary (contradiction) | CONFIRM | closed/open split; whole-prop drop; FEAT-982 boundary | G5, §5 |
-| 12 | Colour stability/rounding (ambiguity) | CONFIRM in part | colour maths and rounding defined; stability is FEAT-1099 R3 + Juan's Q1 | D3 |
+| 12 | Colour stability/rounding (ambiguity) | CONFIRM in part | colour maths and rounding defined; stability is FEAT-1099 R3 + the maintainers' Q1 | D3 |
 | 13 | Table sort/decimals details (ambiguity) | CONFIRM | percent dropped; defaults, ties, nulls, scope | D8 |
 | 14 | Tooltip formatting/gating (contradiction) | CONFIRM | gate covers D1-D6; null/unsupported/escaping rules | D7, D11 |
 | 15 | Layer control/flag visuals (gap) | CONFIRM in part | `toggle: true` clarified; dimensions/order are renderer (FEAT-1099 R5/R6) | D1 |
 | 16 | Edit sites omit files (contradiction) | CONFIRM | _conformance.py, chart.py, wiki, gate files; models listed as public | §2, §6 |
 
 Summary: rev 0.2. Rows 6 and 12 spoke of exact/hex colours and of stability as an open question; rev 0.3 supersedes them
-(D2, D3, D9: roles, stable assignment decided by Juan).
+(D2, D3, D9: roles, stable assignment decided by the maintainers).
 
 ### 9b. Codex check of rev 0.3 (colour model across FEAT-985 / FEAT-1099 / FEAT-44)
 Run: `codex exec --sandbox read-only` (codex-cli 0.174.0), neutral brief = the three rev 0.3 texts + DECISION-COLORES.md +
@@ -1031,7 +1031,7 @@ FEAT-44, S6 = FEAT-1098, B6 = FEAT-43.
 | F22 | Split geometry / numeric sanitising (M, ambiguity) | CONFIRM | A D15; S6 SV8 |
 | F23 | `retry` 0-2 vs "one retry" (M, conflict) | CONFIRM | A D16; S6 SV10 |
 | F24 | Markdown narrative export has no owner (M, gap) | CONFIRM | S6 SV10 (`.md` export) |
-| F25 | Acceptance depends on uncommitted inventory and open height/projection questions (M, ambiguity) | ESCALATE | Juan: RB FEAT-43 Q10 (inventory), svelte FEAT-1099 Q2/Q3; rule fixtures already required (RB11) |
+| F25 | Acceptance depends on uncommitted inventory and open height/projection questions (M, ambiguity) | ESCALATE | the maintainers: RB FEAT-43 Q10 (inventory), svelte FEAT-1099 Q2/Q3; rule fixtures already required (RB11) |
 | F26 | Revision leftovers (M6 "one per gate", `catalog-delta.md` CREATE, framing note, D6 vs Q3) (L, conflict) | CONFIRM in part | A ladder; S6 §6/§2.7; B6 Q3 closed as D6 (SQL); A §8's release question stays open on purpose (D19 is the default) |
 
 Transcript: `/tmp/claude-1000/s/078647856250/scratchpad/codex-cruce-out.md` (summarised in RB `.parrot/cov-src/REPORT-CRUCE.md`).
@@ -1053,7 +1053,7 @@ Transcript: `/tmp/claude-1000/s/078647856250/scratchpad/codex-cruce-out.md` (sum
 |---|---|---|---|
 | 0.1 | 2026-12-07 | Claude | Initial draft from the P3 second fidelity pass |
 | 0.2 | 2026-12-07 | Claude | codex review folded (see §9): maps narrow only when targeted; aggregate names incl. `regionName`/`valueField`/tooltip; numeric and empty-region rules; legend merge; insets background; colour maths; table/donut details; gate/finding boundary; edit sites |
-| 0.3 | 2026-12-07 | Claude | rev 0.3 — colour policy per Juan 2026-12-07: D2 `categoryColors` (hex) replaced by colour roles (`categoryOrder`, `neutralValues`, surface colour domains, 8 + Others, stable under filters); D3 intensity = OKLab mix from `neutral` to the categorical hue (option A); D9 donut Covered = `primary`, Uncovered = `neutral`; gates, conformance, tests, acceptance updated; relation to the P6 parity specs; codex triage §9b |
+| 0.3 | 2026-12-07 | Claude | rev 0.3 — colour policy per the maintainers 2026-12-07: D2 `categoryColors` (hex) replaced by colour roles (`categoryOrder`, `neutralValues`, surface colour domains, 8 + Others, stable under filters); D3 intensity = OKLab mix from `neutral` to the categorical hue (option A); D9 donut Covered = `primary`, Uncovered = `neutral`; gates, conformance, tests, acceptance updated; relation to the P6 parity specs; codex triage §9b |
 | 0.4 | 2026-12-07 | Claude | rev 0.4 — one catalog contract for P3 and P6: D12-D18 (KPICard `sparkline`, Chart `tone`/`legendValues`, pivot v2 + compare, `us-insets`/MapLayer `tone`/insets clicks/region labels/split fill, `Narrative`, overlay `subtitle`/`size`) behind gate `dashboard-parity`; one `framing` enum; one totals shape for grouped and pivot; tone = role names; D19 one release (1.9.0) for the three gates; modules M7-M10; cross-check with FEAT-1098/43/1099/44 and codex pass (§9c) |
 | 0.4.1 | 2026-12-07 | Claude | task-writing fixes: D8 `groupSort` unset = today's order (was wrongly stated as label asc); D14 measures-mode total column aggregates source rows; compare `higherIsBetter` default true; D2 split-band size = band-field sum over unfiltered rows |
 | 0.4.2 | 2026-12-07 | Claude | from task writing: stray `---` in §4 removed; existing regression tests (artifact unchanged, guide, gates) added to the Validation Contract; M10 component gate declared (`GATED_COMPONENTS`, `component_offered`; `export.py`, `catalog/__init__.py`, `_conformance.py`); M5 edits `guide.py` `_REACTION_TEXT`; M7 edits `_conformance.py`; M3 before M1/M2; pivot rowClick in `_variant_problem` |

@@ -10,7 +10,7 @@ base_branch: dev
 
 **Feature ID**: FEAT-273
 **Date**: 2026-07-10
-**Author**: Jesus Lara (decisions) + Claude (research/synthesis)
+**Author**: the maintainers (decisions) + Claude (research/synthesis)
 **Status**: approved
 **Target version**: 0.26.0
 **Brainstorm**: `sdd/proposals/a2ui-implementation.brainstorm.md` (authoritative input; decisions D1–D10 from `sdd/proposals/a2ui-outputs-brainstorm.md` carried forward)
@@ -644,4 +644,4 @@ class GraphClient                    # :76 — NO file-upload methods today (Mod
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-07-10 | Jesus Lara + Claude | Initial draft from brainstorm `a2ui-implementation.brainstorm.md` |
+| 0.1 | 2026-07-10 | the maintainers + Claude | Initial draft from brainstorm `a2ui-implementation.brainstorm.md` |
