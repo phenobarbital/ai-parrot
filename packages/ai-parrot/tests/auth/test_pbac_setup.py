@@ -186,7 +186,8 @@ def test_setup_pbac_is_idempotent_per_app(sample_policies_dir: Path):
     assert list(app.middlewares).count(abac_middleware) == 1
 
 
-def test_real_handler_policy_diagnostics_and_decisions():
+@pytest.mark.asyncio
+async def test_real_handler_policy_diagnostics_and_decisions():
     """Diagnostics do not grant permissions on either identity URI."""
     from aiohttp import web
     from aiohttp.test_utils import make_mocked_request
@@ -194,12 +195,16 @@ def test_real_handler_policy_diagnostics_and_decisions():
     from navigator_auth.abac.context import EvalContext
     from navigator_auth.abac.policies.abstract import PolicyEffect
     from navigator_auth.abac.policies.resources import ResourceType
+    from navigator_auth.decorators import policy_allows
     from navigator_auth.handlers.clients import ClientManager
+    from navigator_auth.handlers.mfa import setup_mfa_routes
     from parrot.auth.pbac import setup_pbac
 
     app = web.Application()
     AuthHandler(app_name="auth", enable_authdb=False).setup(app)
     ClientManager.configure(app, "/api/v1/clients")
+    if "mfa_admin_access" not in app.get("abac_required_policies", {}):
+        setup_mfa_routes(app, app.router)
     policy_dir = Path(__file__).resolve().parents[4] / "policies"
     pdp, evaluator, _ = setup_pbac(app, policy_dir=str(policy_dir))
     assert pdp is not None
@@ -211,17 +216,21 @@ def test_real_handler_policy_diagnostics_and_decisions():
         identity = {"username": role, "groups": [role]}
         request = make_mocked_request("GET", "/")
         ctx = EvalContext(request, identity, identity, None)
-        for uri in ("/api/v1/user_identity/123", "/api/v1/user/identities/123"):
+        for uri in ("/api/v1/user_identity", "/api/v1/user_identity/123", "/api/v1/user/identities/123"):
             for action in ("identity:read", "identity:revoke", "identity:delete"):
                 result = evaluator.check_access(ctx, ResourceType.URI, uri, action)
-                expected = PolicyEffect.ALLOW if role == "superuser" and "/user_identity/" in uri else PolicyEffect.DENY
+                expected = (
+                    PolicyEffect.ALLOW if role == "superuser" and uri == "/api/v1/user_identity" else PolicyEffect.DENY
+                )
                 assert result.effect == expected
-        for uri, action in (
-            ("/api/v1/api_keys/123", "apikey:revoke"),
-            ("/api/v1/clients/123", "client:update"),
-            ("/api/v1/mfa/123", "mfa:disenroll"),
+        for policy, uri, action in (
+            ("api_keys_admin_access", "/api/v1/api_keys/123", "apikey:revoke"),
+            ("clients_admin_access", "/api/v1/clients/123", "client:update"),
+            ("mfa_admin_access", "/auth/mfa/123", "mfa:disenroll"),
         ):
-            assert evaluator.check_access(ctx, ResourceType.URI, uri, action).effect == PolicyEffect.DENY
+            request = make_mocked_request("DELETE", uri, app=app)
+            allowed, _, _ = await policy_allows(policy, request, action=action, resource=uri)
+            assert not allowed
 
 
 @pytest.mark.asyncio
@@ -245,7 +254,7 @@ async def test_real_auth_and_pbac_startup_preserves_evaluator():
     ctx = EvalContext(make_mocked_request("GET", "/"), identity, identity, None)
 
     def decision():
-        return evaluator.check_access(ctx, ResourceType.URI, "/api/v1/user_identity/123", "identity:read").effect
+        return evaluator.check_access(ctx, ResourceType.URI, "/api/v1/user_identity", "identity:read").effect
 
     assert decision() == PolicyEffect.ALLOW
     runner = web.AppRunner(app)
