@@ -55,6 +55,7 @@ from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant, get_scope_resolver
 from .agent_rate_limit import enforce_agent_talk_rate_limit
+from .navigator_access import authorize_protected_action
 from .agenttalk_cors import AgentTalkCorsMixin
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
@@ -478,73 +479,49 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         self,
         agent_id: str,
         action: str = "agent:chat",
-    ) -> web.Response:
-        """Check PBAC policy for agent access. Returns 403 response if denied.
+    ) -> web.Response | None:
+        """Solo una autorización explícita permite continuar con el agente.
 
-        Uses ``PolicyEvaluator.check_access()`` from the PDP for real-time
-        policy evaluation.  Returns ``None`` if access is allowed or if PBAC
-        is not configured (graceful degradation — fail open).
+        Delegates to :func:`authorize_protected_action` with the resolved agent and
+        the received action, using the identity bound to this request only. Returns
+        ``None`` only when the PDP grants the action explicitly. Every denial and
+        every failure (missing identity, scope, PDP or malformed decision) returns a
+        sanitized :class:`web.Response`, so the caller never reaches the agent session.
+        Exception text is never sent to the client.
 
         Args:
             agent_id: The agent identifier extracted from the URL route.
-            action: The PBAC action string (e.g. ``"agent:chat"``).
+            action: The protected action string (e.g. ``"agent:chat"``).
 
         Returns:
-            ``None`` if access is allowed, or a :class:`web.Response` with
-            HTTP 403 status if access is denied.
+            ``None`` when access is explicitly granted; otherwise a sanitized
+            :class:`web.Response` with status 401, 403 or 503.
         """
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            # PBAC not configured — allow access (backward compatible)
+        try:
+            await authorize_protected_action(self.request, action=action, resource_name=agent_id)
+        except web.HTTPException as exc:
+            status = exc.status if exc.status in (401, 503) else 403
+        except ValueError:
+            # An action outside the protected set is never an implicit grant.
+            status = 403
+        except Exception:  # noqa: BLE001 - any authorization failure fails closed
+            status = 503
+        else:
             return None
 
-        try:
-            pdp = self.request.app.get("abac")
-            if pdp is None:
-                return None
-            evaluator = getattr(pdp, "_evaluator", None)
-            if evaluator is None:
-                return None
-
-            if not _PBAC_DECORATORS_AVAILABLE:
-                return None
-
-            eval_ctx = await self._build_eval_context()
-            if eval_ctx is None:
-                return None
-
-            from navigator_auth.abac.policies.environment import Environment
-
-            result = evaluator.check_access(
-                ctx=eval_ctx,
-                resource_type=ResourceType.AGENT,
-                resource_name=agent_id,
-                action=action,
-                env=Environment(),
-            )
-            if not result.allowed:
-                userinfo = eval_ctx.store.get("userinfo", {}) or {}
-                username = (userinfo.get("username", "") if isinstance(userinfo, dict) else "") or getattr(
-                    eval_ctx.store.get("user"), "username", ""
-                )
-                self.logger.warning(
-                    "PBAC agent access DENIED: agent=%s user=%s action=%s policy=%s reason=%s",
-                    agent_id,
-                    username,
-                    action,
-                    result.matched_policy,
-                    result.reason,
-                )
-                return self.json_response(
-                    {
-                        "error": "Access Denied",
-                        "reason": result.reason or f"Policy denied access to agent:{agent_id}",
-                    },
-                    status=403,
-                )
-        except Exception as exc:
-            self.logger.warning("PBAC agent access check failed (fail-open): %s", exc)
-        return None
+        self.logger.warning(
+            "PBAC agent access not granted: agent=%s action=%s status=%s",
+            agent_id,
+            action,
+            status,
+        )
+        messages = {
+            401: ("Unauthorized", "Navigator authentication is required"),
+            403: ("Access Denied", "Access denied"),
+            503: ("Service Unavailable", "Navigator authorization is temporarily unavailable"),
+        }
+        error, reason = messages[status]
+        return self.json_response({"error": error, "reason": reason}, status=status)
 
     async def _filter_tools_for_user(self, tool_manager: "ToolManager") -> None:
         """Filter tools in-place using PBAC policies for the current user.
