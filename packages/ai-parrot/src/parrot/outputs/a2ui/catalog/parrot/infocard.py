@@ -81,6 +81,8 @@ INFOCARD_INSTRUCTIONS = (
     "On a hero, set `titleStyle` 'editorial' only when the source's title is serif italic underlined; "
     "omitted means 'plain' (sans, upright) under System A. "
     "On a hero, set `logo` 'tenant' to show the program's logo left of the title (never an image URL). "
+    "⟦head-icon|On a banner or hero, set `icon` ('prefix:name', e.g. 'tabler:star') for the icon chip next to the title.⟧"
+    "⟦head-meta|On a banner or hero, set `meta` {template, aggregate?} for a data-driven note next to the title.⟧"
     "Display-only."
 )
 
