@@ -32,7 +32,7 @@ Implement the bounded deliverable for spec §2–§4, modules M6. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -169,6 +169,8 @@ Preserve valid frontmatter and the existing page title; follow sdd/templates/tec
 - [ ] `wiki/sdd-tooling/sdd/delegated-fix-lane.md` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
 ## Acceptance Criteria
+
+Covers: AC17, AC24
 
 - [ ] AC24: exactly the three required pages cover all declared documented modules and contain usable examples.
 - [ ] AC17–AC23: phases/exits, explicit assertions, pending operations, conservative recovery and advisory Jira are accurately explained.

@@ -545,6 +545,11 @@ host entry for already-pending operations. A nonexistent original worktree is no
 Remove automatic `close --force` and pre-push closure snippets in every host copy. Preserve review, required
 E2E, hotfix-base, Jira advisory and event-outbox authorization/cleanup policies.
 
+Four existing document-contract tests assert the text this module replaces (§6). M6 updates those assertions to the new
+contract in the same task; it never deletes a test or weakens an unrelated assertion. The current workflows also carry
+two later additions that must survive: the FEAT-1093 acceptance steps of `/sdd-done` and the FEAT-1092 plan lane
+(`/sdd-brief --plan`), which claims, records assertions and closes under the same rules as a brief.
+
 ## 4. Test Specification
 
 ### Unit Tests
@@ -598,6 +603,10 @@ runners:
     - packages/ai-parrot/tests/knowledge/wiki/test_ledger_outbox_integration.py
     - packages/ai-parrot/tests/sdd/test_scripts_closeout_helpers.py
     - packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py
+    - tests/sdd_scripts/test_sdd_done_brief_contract.py
+    - tests/sdd_scripts/test_sdd_brief_command_contract.py
+    - tests/sdd/test_ledger_workflow_twins.py
+    - packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py
   markers: none
 
 ### Validation Scope
@@ -616,30 +625,30 @@ issue is reopened or closed by the suite. Store test logs under `artifacts/logs/
 
 ## 5. Acceptance Criteria
 
-- [ ] AC1. All explicit association sources produce exactly one report row per issue with provenance.
-- [ ] AC2. Index-only follow-ups are visible; no empty-task shortcut or feature-wide inference closes them.
-- [ ] AC3. Explicit follow-up commit/file evidence supports fixes outside `about`; accidental overlap does not.
-- [ ] AC4. Partial/deferred/forced/unverified outcomes and missing/stale validation cannot close an issue.
-- [ ] AC5. Identical preparation is idempotent; all acknowledged evidence and pinned objects survive cleanup/GC.
-- [ ] AC6. Corruption, escaped paths, unsupported schemas, storage limits and lock failure fail closed.
-- [ ] AC7. A crash at any durability boundary is resumable with visible pending state and no false success.
-- [ ] AC8. Closing/releasing checks the exact effective lifecycle revision inside the ledger write transaction.
-- [ ] AC9. Reassignment and same-actor ABA reclaim block stale operations; unrelated Jira links do not.
-- [ ] AC10. Replay/retry preserves terminal evidence and emits at most one effective transition per operation/issue.
-- [ ] AC11. Legacy events/materialized rows remain readable; guarded delivery rejects stale remote expectations.
-- [ ] AC12. No feature, brief or inline fast-lane issue closes merely because tasks finished or a PR opened.
-- [ ] AC13. Merge/squash/rebase proof checks intended repository/base/head and implementation file manifest.
-- [ ] AC14. Changed PR head, conflict-edited files, missing objects and network failure remain pending/blocked.
-- [ ] AC15. Confirmation after merge and worktree deletion uses pinned immutable evidence, never moving-base diff.
-- [ ] AC16. Retry after local close/receipt/delivery failures creates no duplicate close and keeps publication state visible.
-- [ ] AC17. CLI JSON, exit codes, dry-run and default-preview migration are implemented and documented.
-- [ ] AC18. New claims have revision-bound execution bindings; failed launches and unbound legacy claims are visible.
-- [ ] AC19. Unknown host/process/tmux activity never implies inactivity; matching active observations block release.
-- [ ] AC20. Recovery is per-issue, reasoned and revision-guarded; reviewed-orphan override cannot bypass active owners.
-- [ ] AC21. Pending closure is retried before a claim becomes available for duplicate work.
-- [ ] AC22. All workflow twins and packaged assets use the same contracts; automatic force/pre-push closes are removed.
-- [ ] AC23. Existing review/E2E/hotfix/outbox gates remain intact; Jira failure stays advisory after valid closure.
-- [ ] AC24. Regression and temporary-repo acceptance tests pass, declared wiki pages are updated, and no new dependency
+- [ ] **AC1** All explicit association sources produce exactly one report row per issue with provenance.
+- [ ] **AC2** Index-only follow-ups are visible; no empty-task shortcut or feature-wide inference closes them.
+- [ ] **AC3** Explicit follow-up commit/file evidence supports fixes outside `about`; accidental overlap does not.
+- [ ] **AC4** Partial/deferred/forced/unverified outcomes and missing/stale validation cannot close an issue.
+- [ ] **AC5** Identical preparation is idempotent; all acknowledged evidence and pinned objects survive cleanup/GC.
+- [ ] **AC6** Corruption, escaped paths, unsupported schemas, storage limits and lock failure fail closed.
+- [ ] **AC7** A crash at any durability boundary is resumable with visible pending state and no false success.
+- [ ] **AC8** Closing/releasing checks the exact effective lifecycle revision inside the ledger write transaction.
+- [ ] **AC9** Reassignment and same-actor ABA reclaim block stale operations; unrelated Jira links do not.
+- [ ] **AC10** Replay/retry preserves terminal evidence and emits at most one effective transition per operation/issue.
+- [ ] **AC11** Legacy events/materialized rows remain readable; guarded delivery rejects stale remote expectations.
+- [ ] **AC12** No feature, brief or inline fast-lane issue closes merely because tasks finished or a PR opened.
+- [ ] **AC13** Merge/squash/rebase proof checks intended repository/base/head and implementation file manifest.
+- [ ] **AC14** Changed PR head, conflict-edited files, missing objects and network failure remain pending/blocked.
+- [ ] **AC15** Confirmation after merge and worktree deletion uses pinned immutable evidence, never moving-base diff.
+- [ ] **AC16** Retry after local close/receipt/delivery failures creates no duplicate close and keeps publication state visible.
+- [ ] **AC17** CLI JSON, exit codes, dry-run and default-preview migration are implemented and documented.
+- [ ] **AC18** New claims have revision-bound execution bindings; failed launches and unbound legacy claims are visible.
+- [ ] **AC19** Unknown host/process/tmux activity never implies inactivity; matching active observations block release.
+- [ ] **AC20** Recovery is per-issue, reasoned and revision-guarded; reviewed-orphan override cannot bypass active owners.
+- [ ] **AC21** Pending closure is retried before a claim becomes available for duplicate work.
+- [ ] **AC22** All workflow twins and packaged assets use the same contracts; automatic force/pre-push closes are removed.
+- [ ] **AC23** Existing review/E2E/hotfix/outbox gates remain intact; Jira failure stays advisory after valid closure.
+- [ ] **AC24** Regression and temporary-repo acceptance tests pass, declared wiki pages are updated, and no new dependency
   or public symbol/file beyond this contract is introduced without a spec revision.
 
 ## 6. Codebase Contract
@@ -695,7 +704,12 @@ Verified searches at the base below:
 ### Edit Sites (Blueprint Anchors)
 
 Verified against base commit `c994e6a421ef8876bcd992c9e546f04fc7ef46f7`. All MODIFY anchors occur exactly once
-when matched as complete lines (`grep -Fxc`).
+when matched as complete lines (`grep -Fxc`). Re-checked on 2026-12-30 at `2d7ed0884c`: every anchor still occurs exactly
+once, but several line numbers moved; the task files carry the refreshed numbers. The four document-contract test rows
+were added in revision 0.2.
+
+The four `.claude/` paths below are host-protected (`parrot.flows.dev_loop.protected_paths`): a host session applies
+those edits on the feature branch, and no task may declare them as coder write targets.
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
@@ -731,6 +745,10 @@ when matched as complete lines (`grep -Fxc`).
 | `wiki/sdd-tooling/sdd/ledger-outbox.md` | MODIFY | `# Ledger outbox (FEAT-758)` | `wiki/sdd-tooling/sdd/ledger-outbox.md:5` | 1 |
 | `wiki/sdd-tooling/sdd/ledger-fix-groups.md` | MODIFY | `# Ledger issue and fix-group identifiers (FEAT-934)` | `wiki/sdd-tooling/sdd/ledger-fix-groups.md:6` | 1 |
 | `wiki/sdd-tooling/sdd/delegated-fix-lane.md` | MODIFY | `# Delegated fix lane (FEAT-965)` | `wiki/sdd-tooling/sdd/delegated-fix-lane.md:6` | 1 |
+| `tests/sdd_scripts/test_sdd_done_brief_contract.py` | MODIFY | `def test_fix_group_brief_closes_with_claim_actor() -> None:` | `tests/sdd_scripts/test_sdd_done_brief_contract.py:74` | 1 |
+| `tests/sdd_scripts/test_sdd_brief_command_contract.py` | MODIFY | `def test_hand_off_launches_worker_by_default() -> None:` | `tests/sdd_scripts/test_sdd_brief_command_contract.py:48` | 1 |
+| `tests/sdd/test_ledger_workflow_twins.py` | MODIFY | `class TestFixTwins:` | `tests/sdd/test_ledger_workflow_twins.py:219` | 1 |
+| `packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py` | MODIFY | `LIFECYCLE_RULES = (` | `packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py:40` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py` | CREATE | `` | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py` | CREATE | `` | — | — |
 | `packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py` | CREATE | `` | — | — |
@@ -945,3 +963,4 @@ the necessity ladder were checked in this authoring session.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-15 | Jesus Lara / Codex | Initial draft from the 24-claim reconciliation and accepted full scope |
+| 0.2 | 2026-12-30 | Jesus Lara / Claude | Review against current `dev`: criterion IDs in the FEAT-1093 format (statements unchanged), host-applied `.claude/` edits, four document-contract tests added to M6 and the Validation Contract |

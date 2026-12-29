@@ -33,7 +33,7 @@ Implement the bounded deliverable for spec §2–§4, modules M4. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -148,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
 - [ ] `packages/ai-parrot/tests/sdd/test_close_resolved_issues.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
 ## Acceptance Criteria
+
+Covers: AC17
 
 - [ ] AC17: all six closure actions accept the documented arguments and produce one JSON report.
 - [ ] Omitted action plans with a visible migration warning; no force or premerge close remains in the helper.

@@ -34,7 +34,7 @@ Implement the bounded deliverable for spec §2–§4, modules M5. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -53,13 +53,13 @@ Imports from modules this task creates are test imports and become available dur
 ### Existing Signatures to Use
 
 ```python
-# verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:662
+# verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:765
 def tmux_session_name(feature_id: str, slug: str) -> str:
 
-# verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:725
+# verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:828
 def live_worker_sessions(primary: Path) -> list[str]:
 
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:165
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:195
 class LedgerService:
 
 # verified: packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349
@@ -198,6 +198,8 @@ class TestClaimRecovery:
 - [ ] `packages/ai-parrot/tests/sdd/test_issue_claims.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
 ## Acceptance Criteria
+
+Covers: AC17, AC18, AC19, AC20, AC21
 
 - [ ] AC18–AC19: claim bindings match effective revisions; unknown and handoff-pending remain visible and unreleased.
 - [ ] AC20: default release requires positively inactive identity plus exact revision; reviewed-orphan requires an explicit reason and no active observation.

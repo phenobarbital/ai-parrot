@@ -35,7 +35,7 @@ Implement the bounded deliverable for spec §2–§4, modules M3. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -56,13 +56,13 @@ Imports from modules this task creates are test imports and become available dur
 ### Existing Signatures to Use
 
 ```python
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:69
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:70
 class IssueClosedPayload(BaseModel):
 
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:48
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:49
 class IssueUnclaimedPayload(BaseModel):
 
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:117
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:118
 class LedgerEvent(BaseModel):
 
 # verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py:139
@@ -79,18 +79,18 @@ class LedgerIndex:
         self, issue_id: str, actor: str, reason: str, resolved_by: str | None = None, force: bool = False
     ) -> bool:
 
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:165
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:195
 class LedgerService:
 
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:93
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:101
 def find_transition_conflicts(
     remote: Sequence[LedgerEvent], new: Sequence[LedgerEvent]
 ) -> list[LedgerDeliveryConflict]:
 
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:128
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:136
 def drop_redundant_closes(remote: Sequence[LedgerEvent], plan: MergePlan) -> MergePlan:
 
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:170
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:178
 def _apply(state: dict[str, dict[str, Any]], event: LedgerEvent) -> None:
 ```
 
@@ -145,6 +145,8 @@ def _apply(state: dict[str, dict[str, Any]], event: LedgerEvent) -> None:
 
 ## Implementation Notes
 
+**Jira group intents (FEAT-1081).** `integration.py` now also stages Jira intents (`_stage_group_intents`, `_retry_deferred`) and dispatches them after publication, and `IssueOpenedPayload` has `jira_auto_eligible`. Preserve that behaviour: only conflict detection, redundancy filtering and `_apply` change here. A guarded conflict must be found before anything is staged or published. Line numbers moved; locate the anchors by text.
+
 Consumes IssueExpectation and GuardedMutationResult from TASK-6467 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); modifies ledger files disjoint from storage and planning.
 
 
@@ -164,7 +166,7 @@ Use the shared activated environment and `PYTHONPATH=packages/ai-parrot/src` in 
 
 ```python
 # occurrences: 1 (verified with grep -Fxc, full-line match)
-# MODIFY at `class IssueClosedPayload(BaseModel):` (verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:69)
+# MODIFY at `class IssueClosedPayload(BaseModel):` (verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:70)
 from parrot.knowledge.wiki.ledger.resolution_models import IssueExpectation
 
 # Add to BOTH existing IssueClosedPayload and IssueUnclaimedPayload:
@@ -203,7 +205,7 @@ from parrot.knowledge.wiki.ledger.resolution_models import IssueExpectation, Gua
 
 ```python
 # occurrences: 1 (verified with grep -Fxc, full-line match)
-# MODIFY at `class LedgerService:` (verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:165)
+# MODIFY at `class LedgerService:` (verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:195)
 from typing import Literal
 from parrot.knowledge.wiki.ledger.resolution_models import IssueExpectation, GuardedMutationResult
 # Add the same signatures to LedgerService; delegate to self.index.
@@ -226,16 +228,16 @@ from parrot.knowledge.wiki.ledger.resolution_models import IssueExpectation, Gua
 
 ```python
 # occurrences: 1 (verified with grep -Fxc, full-line match)
-# MODIFY at `def find_transition_conflicts(` (verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:93)
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:93
+# MODIFY at `def find_transition_conflicts(` (verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:101)
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:101
 def find_transition_conflicts(
     remote: Sequence[LedgerEvent], new: Sequence[LedgerEvent]
 ) -> list[LedgerDeliveryConflict]:
     # FILL IN: compare lifecycle expectations in replay before publication; AC11.
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:128
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:136
 def drop_redundant_closes(remote: Sequence[LedgerEvent], plan: MergePlan) -> MergePlan:
     # FILL IN: preserve guarded conflicts; recognize only the exact already-applied operation; AC10–AC11.
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:170
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:178
 def _apply(state: dict[str, dict[str, Any]], event: LedgerEvent) -> None:
     # FILL IN: mirror effective lifecycle IDs and guarded transition rules; AC8–AC11.
 ```
@@ -283,6 +285,8 @@ class TestGuardedResolution:
 - [ ] `packages/ai-parrot/tests/knowledge/wiki/test_guarded_issue_resolution.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
 ## Acceptance Criteria
+
+Covers: AC8, AC9, AC10, AC11
 
 - [ ] AC8–AC11: stale expectations append nothing, including same-actor ABA; Jira links/acknowledgements do not advance lifecycle.
 - [ ] Exact retries return already_applied; unrelated terminal results remain already_terminal with original evidence.

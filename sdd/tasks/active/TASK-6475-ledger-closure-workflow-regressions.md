@@ -32,7 +32,7 @@ Implement the bounded deliverable for spec §2–§4, modules M4. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -78,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
 ```
 
 ## Implementation Notes
+
+**Re-read the wheel suite first.** `test_wheel_only_foreign_repo.py` changed in nine commits after this task was written. The `close_resolved_issues` scenario now seeds a per-brief index and accepts `_ANY_CLEAN`; extend that entry with the new actions and exit codes, and keep its brief case. TASK-6474 owns the edits to the existing document-contract tests; do not change them here.
 
 Consumes the host and packaged command examples updated by TASK-6474 (including .claude/commands/sdd-done.md); exercises their transitive CLI/ledger implementations in isolated fixtures.
 
@@ -126,7 +128,7 @@ class TestClosureWorkflowContract:
 
 ```python
 # occurrences: 1 (verified with grep -Fxc, full-line match)
-# MODIFY at `SCENARIOS: dict[str, Scenario] = {` (verified: packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py:424)
+# MODIFY at `SCENARIOS: dict[str, Scenario] = {` (verified: packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py:448)
 # Within the existing close_resolved_issues Scenario:
 # FILL IN: seed assertion/validation/binding inputs and operation/issue identities for all documented actions.
 # Accept documented 0/2/3/4 outcomes for controlled states; reject traceback, invalid syntax and unknown flags.
@@ -142,6 +144,8 @@ class TestClosureWorkflowContract:
 - [ ] `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
 ## Acceptance Criteria
+
+Covers: AC22, AC23, AC24
 
 - [ ] AC22–AC24: all declared workflow pairs preserve semantics and existing gates.
 - [ ] Each lane prepares without closure and confirms exactly once after integration; excluded partial work stays unresolved.

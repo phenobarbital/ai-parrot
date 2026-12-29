@@ -36,7 +36,7 @@ Implement the bounded deliverable for spec §2–§4, modules M1. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -75,7 +75,7 @@ def close_resolved_issues(
 # verified: packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349
 def main(argv: list[str] | None = None) -> int:
 
-# verified: packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py:270
+# verified: packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py:274
 def write_brief_index(
     meta: BriefMeta,
     tasks: list[dict[str, Any]],
@@ -85,10 +85,10 @@ def write_brief_index(
     kinds: Sequence[str] = (),
 ) -> Path:
 
-# verified: packages/ai-parrot/src/parrot/flows/dev_loop/test_scope/verdict.py:231
+# verified: packages/ai-parrot/src/parrot/flows/dev_loop/test_scope/verdict.py:236
 def verdict_from_json(payload: Mapping[str, object]) -> ValidationVerdict:
 
-# verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:177
+# verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:196
     async def read_artifact(
         self, execution_id: str, artifact_id: str, offset: int = 0, limit: int = 8192
     ) -> dict[str, object]:
@@ -140,6 +140,8 @@ def verdict_from_json(payload: Mapping[str, object]) -> ValidationVerdict:
 
 ## Implementation Notes
 
+**Plan lane (FEAT-1092).** `BriefMeta.lane` (`brief` or `plan`) decides the document name: `brief_path` returns `sdd/briefs/<slug>.brief.md` or `<slug>.plan.md`. Collect frontmatter issue IDs from the document the index header names in `spec`, never from a hard-coded `.brief.md` path, and cover a plan document in the regression tests.
+
 Consumes IssueResolution/ResolutionPlan/ClosureValidation from TASK-6467 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); serializes its packages/ai-parrot/tests/sdd/test_issue_resolution_plan.py writer.
 
 The legacy source row is MODIFY for the complexity schema; its concrete action is the spec-authorized move. Test node names may change, behavior coverage may not. CLI action dispatch belongs to the later CLI task; do not import a coordinator that does not exist yet.
@@ -186,8 +188,8 @@ def validate_closure_evidence(worktree: Path, plan: ResolutionPlan, validation: 
 
 ```python
 # occurrences: 1 (verified with grep -Fxc, full-line match)
-# MODIFY at `def write_brief_index(` (verified: packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py:270)
-# verified: packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py:270
+# MODIFY at `def write_brief_index(` (verified: packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py:274)
+# verified: packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py:274
 def write_brief_index(
     meta: BriefMeta,
     tasks: list[dict[str, Any]],
@@ -266,6 +268,8 @@ from parrot.sdd.scripts.close_resolved_issues import close_resolved_issues, coll
 - [ ] `packages/ai-parrot/tests/sdd/test_close_resolved_issues.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
 ## Acceptance Criteria
+
+Covers: AC1, AC2, AC3, AC4, AC12
 
 - [ ] AC1–AC4: every explicit issue has one provenance-bearing row; malformed links are visible errors.
 - [ ] Index-only links never inherit every task; partial/forced/unverified outcomes remain ineligible.
