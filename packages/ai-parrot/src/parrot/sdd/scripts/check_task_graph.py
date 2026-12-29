@@ -645,7 +645,11 @@ def _check_test_contract(data: dict, root: Path, tasks: dict[str, _Task]) -> lis
 
 
 def _read_graph_index(index_path: Path, root: Path) -> dict[str, object]:
-    """Read a contained index with unambiguous keys and finite JSON numbers."""
+    """Read an index with unambiguous keys and finite JSON numbers.
+
+    An index that declares an acceptance contract must be inside the worktree. Other indexes keep the
+    earlier behaviour: they may be anywhere (the brief flow checks an index from another checkout).
+    """
 
     def unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
         """Reject repeated keys at every object level."""
@@ -664,8 +668,8 @@ def _read_graph_index(index_path: Path, root: Path) -> dict[str, object]:
         return value
 
     resolved = index_path.resolve()
-    if not resolved.is_relative_to(root) or not resolved.is_file():
-        raise ValueError("index must be a file inside the worktree")
+    if not resolved.is_file():
+        raise ValueError("index must be a file")
     data = json.loads(
         resolved.read_text(encoding="utf-8"),
         object_pairs_hook=unique_keys,
@@ -674,6 +678,8 @@ def _read_graph_index(index_path: Path, root: Path) -> dict[str, object]:
     )
     if not isinstance(data, dict):
         raise ValueError("index must be a JSON object")
+    if "acceptance_contract" in data and not resolved.is_relative_to(root):
+        raise ValueError("an index with an acceptance contract must be inside the worktree")
     return data
 
 
