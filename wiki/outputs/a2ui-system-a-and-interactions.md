@@ -16,7 +16,7 @@ vocabulary.
 **The phase gate is open for `cross-filter`.** `ENABLED_FEATURES` is `frozenset({"cross-filter", "filterbar-v2", "nested-grouping"})`
 (catalog version `1.5.0`; `1.3.0` when this paragraph was written): a fresh process offers `setFilter` and `clear`, the phase-1 events, the `interactions`
 property and `KPICard.aggregate`. TASK-5979 opened it after navigator-svelte FEAT-1075 (PR #2477, merge `48028ce6`)
-shipped the renderer interaction tests; the AC18 first-shot measurement was missed and waived by Juan on 5 Dec 2026
+shipped the renderer interaction tests; the AC18 first-shot measurement was missed and waived by the maintainers on 5 Dec 2026
 (`sdd/state/FEAT-950/ac18-waiver.md`). Tests that pin the closed state set `ENABLED_FEATURES = frozenset()` explicitly.
 
 ## Public API
@@ -197,9 +197,9 @@ and say `not applied` for set controls with unsupported semantics rather than sh
 `revendor.py --target svelte` writes it to `__fixtures__/filterbar-derived.json` and refuses (exit 1, nothing
 written) when a different file is already there.
 
-## Catalog 1.5.0 (FEAT-977, Carlos fidelity)
+## Catalog 1.5.0 (FEAT-977, the legacy-report author fidelity)
 
-One release (`parrot-catalog@1.5.0`) adds the vocabulary Carlos's reports need. Everything is optional and ungated
+One release (`parrot-catalog@1.5.0`) adds the vocabulary the legacy reports need. Everything is optional and ungated
 except where a gate is named: an older renderer ignores the new props and draws the plain version. Snippets are
 copied from `guide_examples.EXAMPLES`.
 
@@ -263,7 +263,7 @@ first); `asOf`/`asOfLabel` apply. An older renderer shows the default card.
 
 (catalog 1.7.0) `InfoCard.titleStyle` picks the hero title face: `plain` (the page's sans heading, upright,
 no underline) or `editorial` (serif, italic, bold, underlined). Omitted means `plain` under System A, so producers set it only for an editorial source.
-Of Carlos's 89 dashboards, 14 use the editorial face and 75 the plain one. It only applies to `variant: "hero"`; an
+Of the legacy 89 dashboards, 14 use the editorial face and 75 the plain one. It only applies to `variant: "hero"`; an
 invalid value is dropped with `INVALID_PROP_VALUE`. The renderer is navigator-svelte FEAT-1086.
 
 ```json

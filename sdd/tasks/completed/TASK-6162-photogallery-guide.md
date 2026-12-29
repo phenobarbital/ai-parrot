@@ -14,7 +14,7 @@
 
 Spec AC5 + AC7 + D11, module M2 (guide half). The agent must learn `PhotoGallery` from the guide in one compact line; a
 fixture-only example (`"guide": False`) proves an agent-shaped surface validates. `GUIDE_MAX_CHARS` (10 500) is **never**
-raised (Juan's order): the all-gates guide measured **10 475** chars at `0d736659c6`, so the new line must be paid for by
+raised (the maintainers' order): the all-gates guide measured **10 475** chars at `0d736659c6`, so the new line must be paid for by
 trimming existing wording (no rule, fact or feature line dropped — the FEAT-979 TASK-6158 precedent).
 
 ---
@@ -101,7 +101,7 @@ Measured lengths at `0d736659c6` (installed parrot == clone source): `build_guid
 
 - **Parallel features tonight (FEAT-980/982/983/984) also edit `guide.py`, `guide_examples.py` and compete for the same
   `GUIDE_MAX_CHARS` budget.** Keep the change minimal and localized: one new line, trims inside the lines you shorten, one new
-  `EXAMPLES` entry appended at the end of the dict. Juan resolves merge conflicts and the shared budget tomorrow.
+  `EXAMPLES` entry appended at the end of the dict. the maintainers resolves merge conflicts and the shared budget tomorrow.
 - Trims must keep every rule and fact (precedent: TASK-6158 Completion Note — wording tightened, nothing dropped).
 - The example is fixture-only so it costs zero guide characters but is still validated and later re-vendored to svelte.
 
@@ -213,7 +213,7 @@ Added one `- PhotoGallery:` line to _variants (unconditional), fixture-only `pho
 GUIDE_MAX_CHARS untouched (10 500). Baseline was 10 475 (all gates); now all-gates = 10 4xx <= 10 500; the shared enable_all_features fixture measures <= 10 500 (it was the binding case).
 Trims (nothing dropped, wording tightened only) in KPICard/DataTable/InfoCard/Chart/FilterBar variants, _RULE_ZERO, setFilter/select/drillInto/back/openOverlay reaction text, diagnostic and examples header ("Canonical createSurface examples:").
 Existing test assertions on wording ('donut only', 'ignores it', 'hidden') preserved. Mutation: deleting the PhotoGallery line -> presence tests RED; restored -> 45 passed.
-No golden/snapshot baseline changed. Budget is shared with sibling features: expect merge conflict in guide.py to be resolved by Juan.
+No golden/snapshot baseline changed. Budget is shared with sibling features: expect merge conflict in guide.py to be resolved by the maintainers.
 
 ### Review follow-up (after adversarial review)
 - Reviewer found the first trims broke pinned wording (`(omitted = plain)` etc.) and the closed-gate baseline gate
@@ -228,4 +228,4 @@ No golden/snapshot baseline changed. Budget is shared with sibling features: exp
   test_filterbar_gate.py::test_release_artifact_matches_enabled_features, and
   test_filterbar_gate.py::test_offered_off_is_byte_identical (its guide part passes; it fails at the artifact-instructions line-count
   check because the live artifact gains a PhotoGallery component/instructions line the immutable baseline lacks). All clear only
-  after the TASK-6164 export, or with a new-component allowance in that gate - Juan's call.
+  after the TASK-6164 export, or with a new-component allowance in that gate - the maintainers' call.

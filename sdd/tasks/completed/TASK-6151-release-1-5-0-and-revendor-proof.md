@@ -1,7 +1,7 @@
 # TASK-6151: Release `parrot-catalog@1.5.0` and prove the re-vendor (M8)
 
-**Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
-**Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
+**Feature**: FEAT-977 — A2UI catalog — the legacy-report author fidelity round 3 (catalog vocabulary)
+**Spec**: `sdd/specs/a2ui-catalog-report-fidelity.spec.md`
 **Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
@@ -98,7 +98,7 @@ def test_artifact_carries_the_1_5_0_vocabulary():
 
 ## Agent Instructions
 Never touch the real navigator-svelte or report-builder checkouts. Close with
-`parrot sdd task close TASK-6151 a2ui-catalog-carlos-fidelity verified`.
+`parrot sdd task close TASK-6151 a2ui-catalog-report-fidelity verified`.
 
 ## Completion Note
 

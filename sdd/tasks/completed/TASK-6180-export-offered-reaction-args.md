@@ -8,13 +8,13 @@
 **Depends-on**: TASK-6176, TASK-6179
 **Assigned-to**: unassigned
 
-> **BLOCKED-EXTERNAL**: catalog version sequencing — decided by Juan after the parallel build; this task changes the committed artifact (back loses `widget`, the always-on back guide line changes) and needs a catalog version bump + re-export.
+> **BLOCKED-EXTERNAL**: catalog version sequencing — decided by the maintainers after the parallel build; this task changes the committed artifact (back loses `widget`, the always-on back guide line changes) and needs a catalog version bump + re-export.
 
 ---
 
 ## Context
 
-Spec §2 D4, §3 Module 1 export half, Q5. `export.py` emits `offered_reaction_args(name)` instead of the static `args_schema`; the always-on `back` guide line drops `{widget?}` while `drill` is closed; artifact and `version.lock` regenerated at the version Juan picks.
+Spec §2 D4, §3 Module 1 export half, Q5. `export.py` emits `offered_reaction_args(name)` instead of the static `args_schema`; the always-on `back` guide line drops `{widget?}` while `drill` is closed; artifact and `version.lock` regenerated at the version the maintainers picks.
 
 ---
 
@@ -34,7 +34,7 @@ Spec §2 D4, §3 Module 1 export half, Q5. `export.py` emits `offered_reaction_a
 |---|---|---|
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py` | MODIFY | emit offered_reaction_args |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/guide.py` | MODIFY | phase-dependent back line |
-| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY | version bump (value decided by Juan) |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY | version bump (value decided by the maintainers) |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json` | MODIFY | regenerated artifact |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock` | MODIFY | regenerated lock |
 | `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` | MODIFY | version + back args assertions |
@@ -105,7 +105,7 @@ from parrot.outputs.a2ui.catalog.parrot._interactions import DEFINED_REACTIONS, 
 
 ## Implementation Notes
 
-- Version value and batching with other features' exports are Juan's decision; do not start before the unblock note.
+- Version value and batching with other features' exports are the maintainers' decision; do not start before the unblock note.
 
 ---
 
@@ -123,7 +123,7 @@ from parrot.outputs.a2ui.catalog.parrot._interactions import DEFINED_REACTIONS, 
 ```
 
 ### FILL IN checklist
-- [ ] version value — Juan
+- [ ] version value — the maintainers
 - [ ] back line text — D4
 
 ---
@@ -166,6 +166,6 @@ from parrot.outputs.a2ui.catalog.parrot._interactions import DEFINED_REACTIONS, 
 
 **Completed by**: Claude (a2ui-catalog 1.8.0 release)
 **Date**: 2026-12-06
-**Notes**: export.py now emits `offered_reaction_args` for reaction functions (clear.scope gains selection/drill; back.widget present with drill open); artifact regenerated in the 1.8.0 export. Guide `back` line unchanged (drill is open, so `{widget?}` is correct). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by Juan, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
+**Notes**: export.py now emits `offered_reaction_args` for reaction functions (clear.scope gains selection/drill; back.widget present with drill open); artifact regenerated in the 1.8.0 export. Guide `back` line unchanged (drill is open, so `{widget?}` is correct). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by the maintainers, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
 
 **Deviations from spec**: none

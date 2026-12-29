@@ -2,19 +2,19 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot]
-tags: [a2ui, catalog, system-a, fidelity, phase-gate, carlos-dashboards]
+tags: [a2ui, catalog, system-a, fidelity, phase-gate, legacy-dashboards]
 docs:
   policy: required
   pages: [wiki/outputs/a2ui-system-a-and-interactions.md]
   api_modules: [parrot.outputs.a2ui.catalog.parrot.datatable, parrot.outputs.a2ui.catalog.parrot.kpicard, parrot.outputs.a2ui.catalog.parrot.chart, parrot.outputs.a2ui.catalog.parrot.infocard, parrot.outputs.a2ui.catalog.parrot.map, parrot.outputs.a2ui.catalog._conformance, parrot.outputs.a2ui.catalog.parrot._interactions]
 ---
 
-# Feature Specification: A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
+# Feature Specification: A2UI catalog — the legacy-report author fidelity round 3 (catalog vocabulary)
 
 **Feature ID**: FEAT-977
 **Date**: 2026-12-05
-**Author**: Claude (Juan asked to advance the Carlos-pilot items that need ai-parrot)
-**Status**: approved for implementation (Juan confirmed D1–D8 and the §8 answers on 2026-12-05)
+**Author**: Claude (the maintainers asked to advance the the legacy-report author-pilot items that need ai-parrot)
+**Status**: approved for implementation (the maintainers confirmed D1–D8 and the §8 answers on 2026-12-05)
 **Target version**: `parrot-catalog@1.5.0`. FEAT-972 (ai-parrot PR #2288, catalog `1.4.0`, also edits `kpicard.py` and the
 artifact) lands first: **implementation starts only after #2288 merges**, and every `kpicard.py`/artifact anchor below is
 re-verified then.
@@ -24,7 +24,7 @@ re-verified then.
 - Shipped already, svelte-only: FEAT-1081 and FEAT-1082 (System A accounting notation).
 
 **Input.**
-- The Carlos pilot of 5 Dec 2026 (fieldsync `artifacts/carlos-pilot/`: `expressibility.md`, `troc-0.jpg`, `flex-0.jpg`, `epson_dash-0.jpg`).
+- The the legacy-report author pilot of 5 Dec 2026 (fieldsync `artifacts/legacy-pilot/`: `expressibility.md`, `troc-0.jpg`, `flex-0.jpg`, `epson_dash-0.jpg`).
 - navigator-svelte FEAT-1081 spec §8, items 1–7.
 
 **Anchors.** Every `path:NN` is verified on ai-parrot `origin/dev` `b8268ba095`. The catalog files are byte-identical to
@@ -35,20 +35,20 @@ re-verified then.
 
 ## 1. Motivation & Business Requirements
 
-Juan's goal is that a person or Claude can rebuild any of Carlos's dashboards faithfully from the catalog. After FEAT-1081
+the maintainers' goal is that a person or Claude can rebuild any of the legacy dashboards faithfully from the catalog. After FEAT-1081
 and FEAT-1082 (renderer-only), the remaining differences need vocabulary the catalog does not have.
 
-| # | Carlos does | Catalog today | Evidence |
+| # | the legacy-report author does | Catalog today | Evidence |
 |---|---|---|---|
 | 1 | 3–4 grouping levels | `groupBy` offered `maxItems` 2; gate `nested-grouping` closed (`CAT/parrot/_interactions.py:51-53`) | troc-0 Division › Program |
 | 2 | margin % subtotal = Σ EBITDA / Σ Revenue | measure `aggregate` ∈ {sum,count,avg,min,max} (`CAT/parrot/datatable.py:67-80`); a ratio subtotal is averaged | troc-0 "Margin %" |
 | 3 | compact KPI `$5.46M`, signed variance `+$110.6K` | `KPICard.format` ∈ {percent,currency,number} (`CAT/parrot/kpicard.py:48-56`); Chart has no number format | troc-0 KPIs, chart labels |
 | 4 | boxed point labels, dashed projected line, one colour per category | nothing (`MODELS:419-466`, `:526`) | troc-0 trends |
-| 5 | section banner ("Actuals as of October 2026") | `InfoCard.variant` ∈ {default, hero} (`CAT/parrot/infocard.py:30`) | troc-0, epson |
+| 5 | section banner ("Actuals as of October 2026") | `InfoCard.variant` ∈ {default, hero} (`CAT/parrot/infocard.py:30`) | troc-0, client |
 | 6 | bubble size by value, legend by category | `MapLayer.markerColor` only (`MODELS:768-798`) | flex-0 map |
 | 7 | ▲▼ indicator column in a grouped ledger; row click on a grouped row | `formats` kinds badge/bar/threshold/heat (`CAT/parrot/datatable.py:93-127`); rowClick on grouped rejected (`CAT/_conformance.py:503-506`) | troc-0 "EBITDA Indicator" |
 
-## Governing Decisions (confirmed by Juan, 2026-12-05)
+## Governing Decisions (confirmed by the maintainers, 2026-12-05)
 
 - **D1 — Renderer first, then catalog (FEAT-950 D25 order).** Each item exports only after navigator-svelte implements it.
   Items that change what an agent may author go behind a feature gate in `ENABLED_FEATURES`, like `cross-filter` and
@@ -63,15 +63,15 @@ and FEAT-1082 (renderer-only), the remaining differences need vocabulary the cat
   - `numerator`/`denominator` must be other measures, or columns in the rows. A dangling name is a validator error.
   - Rejected alternative: producer-supplied subtotal rows. They break client-side filtering, which cross-filter needs.
   - **Gated** behind `ratio-subtotals`: a renderer that does not know `ratio` would print an averaged or summed
-    subtotal, a wrong number that looks right (Flex "% Worked" total: Carlos 73.71%, unweighted mean 75.3%).
+    subtotal, a wrong number that looks right (Flex "% Worked" total: the legacy-report author 73.71%, unweighted mean 75.3%).
 - **D4 — Notation as two props, not new format values.** The `format` enums stay as they are; KPICard and Chart gain:
   - `notation: "full" | "compact"` (default `full`);
   - `signDisplay: "auto" | "always"` (default `auto`).
   - `compact` has **no threshold**; it is opt-in per KPI or chart, and its digits are a fixed renderer rule read off
-    Carlos's dashboards (troc-0, epson_dash-0): |v| ≥ 1,000,000 → 2 decimals and `M` (`$5.46M`, `($2.91M)`);
+    the legacy dashboards (troc-0, epson_dash-0): |v| ≥ 1,000,000 → 2 decimals and `M` (`$5.46M`, `($2.91M)`);
     |v| ≥ 1,000 → 1 decimal and `K` (`($193.9K)`, `+$110.6K`, `13.2K`); below that, whole (`+$0`). Percent is not
     compacted. The catalog INSTRUCTIONS describe the rule; they do not make it configurable.
-  - Carlos uses full notation where he wants it (epson KPI `$4,487,678`, every ledger cell), so the default stays
+  - the legacy-report author uses full notation where he wants it (client KPI `$4,487,678`, every ledger cell), so the default stays
     `full`.
   - Accounting parentheses stay a **look** decision (System A, navigator-svelte FEAT-1082), not catalog vocabulary.
   - Chart also gains `valueFormat: "number" | "currency" | "percent"`, the one meaning the chart lacks today.
@@ -80,7 +80,7 @@ and FEAT-1082 (renderer-only), the remaining differences need vocabulary the cat
   - `seriesStyles: {<series>: {line: "solid" | "dashed" | "dotted"}}`;
   - `colorBy: "series" | "category"`.
 - **D6 — Banner as an `InfoCard.variant: "banner"`**, not a new component: a full-width navy title strip with an optional
-  `asOf`. A nested chart inside the banner (epson hero) is out of scope; it needs `Card` composition.
+  `asOf`. A nested chart inside the banner (client hero) is out of scope; it needs `Card` composition.
 - **D7 — Map bubbles:** `MapLayer` gains `sizeField` (numeric; radius scaled by `sqrt`) and `colorField` (categorical;
   renderer legend). A flat US base map (no tiles) stays out: `baseLayer` is a free string, and the renderer decides.
 - **D8 — Grouped ledger interactions (M7, in scope), gated behind `grouped-interactions`:**
@@ -179,7 +179,7 @@ tests:
 markers: none
 
 ## 5. Acceptance Criteria
-- [x] Juan confirmed D1–D9 (2026-12-05).
+- [x] the maintainers confirmed D1–D9 (2026-12-05).
 - [ ] M3 notation: `compact` documented with the fixed M/K rule; no threshold prop.
 - [ ] M2 and M7 gated (`ratio-subtotals`, `grouped-interactions`), closed until the renderer lands.
 - [ ] Each module exports only after its renderer counterpart is merged in navigator-svelte.
@@ -237,7 +237,7 @@ markers: none
 - Never hand-edit the exported artifact or the lock.
 - The renderer readiness for every gate is recorded in that gate's task Completion Note (FEAT-950 TASK-5994 pattern).
 
-## 8. Open Questions — resolved by Juan, 2026-12-05
+## 8. Open Questions — resolved by the maintainers, 2026-12-05
 1. D3 ratio subtotal: **gated** behind `ratio-subtotals`.
 2. D4 compact: **no threshold**; fixed M (2 decimals) / K (1 decimal) / whole rule, opt-in per component.
 3. M7 ▲▼ and grouped `rowClick`: **in this release** (D8), gated behind `grouped-interactions`, last task.
@@ -249,9 +249,9 @@ export mechanics; no new helper. R4: each validator rule is a small function. R6
 and real fixtures, no doubles.
 
 ## Revision History
-- 0.1 (2026-12-05): draft from the Carlos pilot and navigator-svelte FEAT-1081 §8; anchors from a read-only survey of
+- 0.1 (2026-12-05): draft from the the legacy-report author pilot and navigator-svelte FEAT-1081 §8; anchors from a read-only survey of
   `5a93dff967` (identical catalog files on `b8268ba095`).
-- 0.2 (2026-12-05): approved. Juan's answers to §8: ratio gated, compact without threshold (M/K rule read off troc-0
+- 0.2 (2026-12-05): approved. the maintainers' answers to §8: ratio gated, compact without threshold (M/K rule read off troc-0
   and epson_dash-0), M7 in scope as D8 behind `grouped-interactions`, one 1.4.0 (D9).
 - 0.3 (2026-12-05): task-time findings: guide budget (fixture-only examples), version bump first, ratio findings reuse
   `INVALID_PROP_VALUE`, grouped `rowClick` event contract.

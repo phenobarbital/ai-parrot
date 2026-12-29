@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-981 — A2UI catalog `PhotoGallery` component (grid, lazy loading, zoomable lightbox)
 **Spec**: `sdd/specs/a2ui-photo-gallery.spec.md`
-**Status**: blocked-external — catalog version sequencing, decided by Juan after the parallel build
+**Status**: blocked-external — catalog version sequencing, decided by the maintainers after the parallel build
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6161, TASK-6162
@@ -12,11 +12,11 @@
 
 ## Context
 
-Spec M3, AC6, D10. Exports the next catalog minor that carries `PhotoGallery`. **Blocked-external**: Juan ordered (2026-12-06)
+Spec M3, AC6, D10. Exports the next catalog minor that carries `PhotoGallery`. **Blocked-external**: the maintainers ordered (2026-12-06)
 that every group-7-family feature be built in parallel on the working catalog source, and that version bumps / exports /
 re-vendors be sequenced by him afterwards. Two preconditions before anyone starts this task:
 
-1. Juan has assigned the version number for FEAT-981 (do NOT pick "next minor" yourself — FEAT-980/982/983/984 compete for it;
+1. the maintainers has assigned the version number for FEAT-981 (do NOT pick "next minor" yourself — FEAT-980/982/983/984 compete for it;
    `1.7.0` is current at `base.py:56`).
 2. navigator-svelte FEAT-1092 (renderer, TASK-6108..6111) is merged (renderer-first rule, spec counterparts).
 
@@ -26,7 +26,7 @@ Until this task lands, `test_export_artifact.py::test_committed_artifact_is_fres
 
 ## Scope
 
-- Set `PARROT_CATALOG_VERSION` to the version Juan assigns.
+- Set `PARROT_CATALOG_VERSION` to the version the maintainers assigns.
 - Regenerate `parrot_catalog.json` + `version.lock` with the export CLI (never by hand).
 - Update the version pin in `test_export_artifact.py::test_artifact_validates_and_carries_the_version`.
 - Add an artifact assertion to `test_photogallery.py`: `PhotoGallery` is in the artifact's `components` with `data` + `urlField`
@@ -112,7 +112,7 @@ from parrot.outputs.a2ui.catalog.base import PARROT_CATALOG_VERSION   # verified
 ### `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` (MODIFY)
 ```python
 # occurrences: 1 (verified: grep -c 'PARROT_CATALOG_VERSION: Final\[str\] = "1.7.0"' base.py → line 56)
-PARROT_CATALOG_VERSION: Final[str] = "<version assigned by Juan>"   # FILL IN
+PARROT_CATALOG_VERSION: Final[str] = "<version assigned by the maintainers>"   # FILL IN
 ```
 
 ### `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` (MODIFY)
@@ -137,7 +137,7 @@ def test_photogallery_in_artifact():
 `parrot_catalog.json` and `version.lock` come only from `python -m parrot.outputs.a2ui.catalog.export --write <abs path>`.
 
 ### FILL IN checklist
-- [ ] Version string from Juan.
+- [ ] Version string from the maintainers.
 - [ ] Artifact key path for `PhotoGallery`.
 
 ---
@@ -166,7 +166,7 @@ See the `test_photogallery.py` block above.
 
 ## Agent Instructions
 
-Do not start until Juan unblocks it (index status changes from `blocked-external` to `pending`). Then standard SDD flow; close
+Do not start until the maintainers unblocks it (index status changes from `blocked-external` to `pending`). Then standard SDD flow; close
 with `parrot sdd task close TASK-6164 a2ui-photo-gallery verified`.
 
 ---

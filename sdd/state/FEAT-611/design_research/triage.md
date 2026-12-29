@@ -10,6 +10,6 @@
 | S7 | Identical multiquery frame selection across lanes (api) | CONFIRM | Verified divergence: Python raises (query_slug.py:238), TS falls back to `result`/`[]` (fetch.ts:22-40) | §3 M3, §4 |
 | S8 | Validate FilterBar bindings at envelope validation (api) | CONFIRM | Already M4; locked names are an explicit issue code | §3 M4 |
 | S9 | Separate the fake tier from the gated staging verdict (testing) | CONFIRM | Already M9 (offline + `-m staging`); the staging suite refuses non-staging targets | §3 M9 |
-| S10 | Keep the Epson TOOL thin and example-scoped (alternative) | CONFIRM | Consistent with the M8 design | §3 M8 |
+| S10 | Keep the the client TOOL thin and example-scoped (alternative) | CONFIRM | Consistent with the M8 design | §3 M8 |
 
 Summary: **10** confirmed (1 also escalated) · **0** rejected · **1** escalated.

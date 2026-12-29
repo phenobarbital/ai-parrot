@@ -1,6 +1,6 @@
 # FilterBar source-resolution parity (FEAT-967 Q2 / FEAT-1078 M6 / FEAT-035 D4) — 4 Dec 2026
 
-Decided by Juan, 4 Dec 2026 (operator session). Renderer reference: navigator-svelte `feat-FEAT-1078-a2ui-filterbar-completeness`
+Decided by the maintainers, 4 Dec 2026 (operator session). Renderer reference: navigator-svelte `feat-FEAT-1078-a2ui-filterbar-completeness`
 @ `0504256b6`, `src/lib/components/agents/canvas/a2ui/parrot/filter-sources.ts` (+ `filter-sources.test.ts`,
 `filter-contracts.ts` `modelRowsFor` / `dataMetaFor`).
 

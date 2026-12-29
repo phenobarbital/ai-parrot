@@ -25,9 +25,9 @@ Reports: fieldsync `artifacts/workers/first-shot-cross-filter-2026-12-05.json` a
   13/13 in 3 consecutive runs.
 - An invalid envelope is never shown: the catalog validator rejects it, the producer repairs it up to 3 attempts,
   and otherwise degrades to text.
-- The goal is that hand- and Claude-authored reports (rebuilding Carlos's dashboards) can use cross-filter now. The
+- The goal is that hand- and Claude-authored reports (rebuilding the legacy dashboards) can use cross-filter now. The
   cheaper models' authoring quality is followed up separately: the guide revision (proposal pending) and
   `issue:9fafd8af28a2` (the producer does not retry a truncation).
 
 ## Sign-off
-Signed off: Juan Rodriguez, 2026-12-05 — AC18 waived: cross-filter opens below the 70 % first-shot threshold (gemini-flash-latest 20 %, gemini-3.6-flash 30 %); authoring quality followed up separately (guide revision, issue:9fafd8af28a2)
+Signed off: the maintainers Rodriguez, 2026-12-05 — AC18 waived: cross-filter opens below the 70 % first-shot threshold (gemini-flash-latest 20 %, gemini-3.6-flash 30 %); authoring quality followed up separately (guide revision, issue:9fafd8af28a2)

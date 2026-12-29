@@ -322,7 +322,7 @@
     {
       "commit": "1450dda35",
       "when": "2026-09-05",
-      "author": "Jesus",
+      "author": "the maintainers",
       "message": "feat(infographic-a2ui-migration): TASK-2863 — HtmlDocument Parrot catalog component + build_html_document() builder",
       "files": [
         "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot"
@@ -334,7 +334,7 @@
     {
       "commit": "5efc51fa7",
       "when": "2026-09-02",
-      "author": "Jesus Lara",
+      "author": "the maintainers",
       "message": "feat(formfield-content-type): make VoiceAnswerEnvelope enforceable, close review gaps",
       "files": [
         "packages/parrot-formdesigner/src/parrot_formdesigner/renderers"
@@ -346,7 +346,7 @@
     {
       "commit": "74384aba9",
       "when": "2026-08-28",
-      "author": "Jesus Lara",
+      "author": "the maintainers",
       "message": "feat(a2ui-v1-dialect): TASK-2540 — build_form(), export_catalog_definition(), builders emit root + catalogId",
       "files": [
         "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/form.py"
@@ -358,7 +358,7 @@
     {
       "commit": "2246eaa18",
       "when": "2026-08-28",
-      "author": "Jesus Lara",
+      "author": "the maintainers",
       "message": "feat(a2ui-v1-dialect): TASK-2539 — parrot catalog moved to catalog/parrot/, lower() to v1.0 primitives",
       "files": [
         "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot"
@@ -370,7 +370,7 @@
     {
       "commit": "48227a5fd",
       "when": "2026-08-25",
-      "author": "Jesus Lara",
+      "author": "the maintainers",
       "message": "feat(raw-upload-field-types): TASK-2449 — Other Renderers Update (html5/pdf/adaptive_card)",
       "files": [
         "packages/parrot-formdesigner/src/parrot_formdesigner/renderers"

@@ -13,7 +13,7 @@ docs:
 
 **Feature ID**: FEAT-1002
 **Date**: 2026-12-09
-**Author**: Jesus Lara / Codex
+**Author**: the maintainers / Codex
 **Status**: approved
 **Target version**: Next development release after the current 2.3.0 baseline; no version bump in this feature.
 
@@ -694,4 +694,4 @@ skipped because there is no source document to submit.
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-12-09 | Jesus Lara / Codex | Initial draft from the agreed runtime-skill and catalog-driven authoring scope. |
+| 0.1 | 2026-12-09 | the maintainers / Codex | Initial draft from the agreed runtime-skill and catalog-driven authoring scope. |

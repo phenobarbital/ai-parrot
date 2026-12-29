@@ -8,7 +8,7 @@
 **Depends-on**: TASK-6181
 **Assigned-to**: unassigned
 
-> **BLOCKED-EXTERNAL**: catalog version sequencing — decided by Juan after the parallel build; opening `tabs` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6132/6135 merged plus a first-shot report >= 70 % on attempt 1.
+> **BLOCKED-EXTERNAL**: catalog version sequencing — decided by the maintainers after the parallel build; opening `tabs` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6132/6135 merged plus a first-shot report >= 70 % on attempt 1.
 
 ---
 
@@ -22,7 +22,7 @@ Spec §2 D9, G4, §3 Modules 5–7, AC5. Gate order drill → tabs → selection
 
 - `ENABLED_FEATURES |= {"tabs"}` with its comment line (one commit).
 - Regenerate artifact + lock at the agreed version; update `test_export_artifact.py::test_released_artifact_offers_exactly_the_open_interactions`.
-- Record the first-shot report (E4/E-tabs/E-select + Carlos intents × 5 phrasings) in the Completion Note.
+- Record the first-shot report (E4/E-tabs/E-select + the legacy-report author intents × 5 phrasings) in the Completion Note.
 
 **NOT in scope**: any schema/validator change (earlier tasks).
 
@@ -33,7 +33,7 @@ Spec §2 D9, G4, §3 Modules 5–7, AC5. Gate order drill → tabs → selection
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py` | MODIFY | ENABLED_FEATURES |
-| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY | version bump (value decided by Juan) |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py` | MODIFY | version bump (value decided by the maintainers) |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json` | MODIFY | regenerated artifact |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/version.lock` | MODIFY | regenerated lock |
 | `packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py` | MODIFY | offered interactions assertion |
@@ -114,7 +114,7 @@ Spec §2 D9, G4, §3 Modules 5–7, AC5. Gate order drill → tabs → selection
 ```
 
 ### FILL IN checklist
-- [ ] version value — Juan
+- [ ] version value — the maintainers
 - [ ] first-shot report — AC5
 
 ---
@@ -157,6 +157,6 @@ Spec §2 D9, G4, §3 Modules 5–7, AC5. Gate order drill → tabs → selection
 
 **Completed by**: Claude (a2ui-catalog 1.8.0 release)
 **Date**: 2026-12-06
-**Notes**: Opened the `tabs` gate in `ENABLED_FEATURES` as part of the single parrot-catalog 1.8.0 release (one export, all gates open). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by Juan, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
+**Notes**: Opened the `tabs` gate in `ENABLED_FEATURES` as part of the single parrot-catalog 1.8.0 release (one export, all gates open). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by the maintainers, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
 
 **Deviations from spec**: none

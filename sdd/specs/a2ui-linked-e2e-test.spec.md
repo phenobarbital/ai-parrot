@@ -9,7 +9,7 @@ tags: [a2ui, linked-surfaces, querysource, dashboard, e2e-example, echarts]
 
 **Feature ID**: FEAT-610
 **Date**: 2026-09-28
-**Author**: Jesus Lara
+**Author**: the maintainers
 **Status**: approved
 **Target version**: next release after ai-parrot 1.0.6
 
@@ -686,10 +686,10 @@ Verified against: `91c9e3e31`
 - [x] Where does the slug live? — *Resolved in proposal*: prod `public.queries`, data in schema `polestar`; always
   `ENV=prod`.
 - [x] Grid with 17k rows? — *Resolved in proposal*: server-side paging.
-- [x] Which LLM does the dashboard agent use by default (`--llm`)? — *Resolved by Jesus Lara (2026-09-29)*: Anthropic
+- [x] Which LLM does the dashboard agent use by default (`--llm`)? — *Resolved by the maintainers (2026-09-29)*: Anthropic
   Sonnet 5 — `--llm` defaults to `anthropic:claude-sonnet-5`.
-- [x] Free-text search in the grid? — *Resolved by Jesus Lara (2026-09-29)*: column filters only; no free-text search.
-- [x] Seed mechanism for `polestar_graduates_by_course`? — *Resolved by Jesus Lara (2026-09-29)*: a SQL upsert into
+- [x] Free-text search in the grid? — *Resolved by the maintainers (2026-09-29)*: column filters only; no free-text search.
+- [x] Seed mechanism for `polestar_graduates_by_course`? — *Resolved by the maintainers (2026-09-29)*: a SQL upsert into
   `public.queries` (copying the base row's columns), not the QS management API.
 
 ---
@@ -742,5 +742,5 @@ Summary: **10** confirmed · **0** rejected · **0** escalated. All `affected_pa
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-09-28 | Jesus Lara | Initial draft from the FEAT-610 proposal (research + live verification F040–F042) |
-| 0.2 | 2026-09-29 | Jesus Lara | §8 resolved (Sonnet 5, column filters, SQL upsert); codex design research folded (10 confirmed); status approved |
+| 0.1 | 2026-09-28 | the maintainers | Initial draft from the FEAT-610 proposal (research + live verification F040–F042) |
+| 0.2 | 2026-09-29 | the maintainers | §8 resolved (Sonnet 5, column filters, SQL upsert); codex design research folded (10 confirmed); status approved |

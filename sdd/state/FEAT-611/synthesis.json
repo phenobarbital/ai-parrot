@@ -2,7 +2,7 @@
   "feat_id": "FEAT-611",
   "mode": "enrichment",
   "overall_confidence": "medium",
-  "summary": "Parallel E2E track for FEAT-598 covering what FEAT-610 excludes: server lane (publish/persist/refresh/share/PBAC), multi-source join + DSL + FilterBar parrot_param, multiquery slugs, and admin-UI chat wiring so the Svelte linked lane is reachable from a real agent. Dataset: epson_field_activity + epson_program_targets (+ epson multiquery). Environment: env/staging.",
+  "summary": "Parallel E2E track for FEAT-598 covering what FEAT-610 excludes: server lane (publish/persist/refresh/share/PBAC), multi-source join + DSL + FilterBar parrot_param, multiquery slugs, and admin-UI chat wiring so the Svelte linked lane is reachable from a real agent. Dataset: epson_field_activity + epson_program_targets (+ client multiquery). Environment: env/staging.",
   "localization": [
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/builders.py", "symbol": "build_linked_surface", "evidence": ["F011"]},
     {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py", "symbol": "execute_sources", "evidence": ["F010", "F012"]},
@@ -33,9 +33,9 @@
   ],
   "unknowns": [
     {"id": "U1", "question": "Coverage scope", "user_answer": "all four: server lane+share+PBAC, join+DSL+FilterBar, multiquery, admin chat wiring"},
-    {"id": "U2", "question": "Dataset", "user_answer": "Epson (epson_field_activity + epson_program_targets)"},
+    {"id": "U2", "question": "Dataset", "user_answer": "the client (epson_field_activity + epson_program_targets)"},
     {"id": "U3", "question": "Environment", "user_answer": "Staging (env/staging)"},
-    {"id": "U4", "question": "Real definitions of epson slugs in staging and whether an epson multiquery slug exists", "user_answer": null},
+    {"id": "U4", "question": "Real definitions of client slugs in staging and whether an client multiquery slug exists", "user_answer": null},
     {"id": "U5", "question": "querysource version in the runtime venv (4.5.11 vs >=5.1.1) and PBAC policy for query_slug:public:epson_*", "user_answer": null}
   ],
   "recommended_next_command": {"command": "sdd-spec", "target": "FEAT-611", "rationale": "Localization is high-confidence and all scope questions are resolved; remaining unknowns are staging environment checks that the first spec task can verify."}

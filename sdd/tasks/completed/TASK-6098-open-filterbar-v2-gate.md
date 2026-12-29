@@ -212,7 +212,7 @@ No new tests. `test_filterbar_release_default` flips; `test_release_artifact_mat
 - `ENABLED_FEATURES = frozenset({"filterbar-v2"})` (cross-filter stays closed); `PARROT_CATALOG_VERSION` 1.1.0 -> **1.2.0** (dev `1cb42cc` still at 1.1.0).
 - Artifact + `version.lock` regenerated with `export --write`; D25 guard passes against merge-base `6ccb279e5e` ("schema changed, version bumped 1.1.0 -> 1.2.0").
 - Validation Commands: 109 passed, and 116 passed / 3 xfailed. Immutable baseline and closed/open fixture tests unchanged and green.
-- **Wildcard prose**: with only `filterbar-v2` open, Map's `⟦*|Map takes no `interactions` in this version.⟧` switches on in `instructions` / `catalog_instructions`. Everything else in the prompt diff is FilterBar-only. **Accepted by Juan (5 Dec 2026).**
+- **Wildcard prose**: with only `filterbar-v2` open, Map's `⟦*|Map takes no `interactions` in this version.⟧` switches on in `instructions` / `catalog_instructions`. Everything else in the prompt diff is FilterBar-only. **Accepted by the maintainers (5 Dec 2026).**
 - Re-vendor (svelte only, run by the operator from the host with revendor.py at `6d6a78e587`): modified `__fixtures__/agent-output/expected.json`, `schema/SOURCE.md`, `schema/parrot_catalog.json`, `schema/version.lock`; added `__fixtures__/agent-output/valid/filterbar_derived.json` and 14 `lowered/*.json`. Svelte a2ui vitest on those files: 1370 tests, all green except one known load flake (Chart keyboard picker), which passes 3/3 alone. The operator commits it on svelte branch `chore/revendor-catalog-filterbar-v2`. Report-builder is not a target here (FEAT-035 TASK-160 re-vendors after this merges).
 - FEAT-950's own gate (TASK-5979) remains pending; its `cross-filter` flag is untouched.
 

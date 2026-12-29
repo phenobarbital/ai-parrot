@@ -32,7 +32,7 @@ You have read-only access to the repository in your working directory.
 ## Accepted design intent (verbatim from the exploration document)
 
 ### Problem statement
-FEAT-598 (A2UI Linked Surfaces) has landed on `dev`, but nobody has tested it end to end yet. Jesús Lara is building FEAT-610, an E2E example over `polestar_graduates_directory`. It is a static renderer (echarts + grid.js) that refreshes each widget with a `POST /api/v3/queries/{slug}`. Jesús asked for an alternative E2E test, because "two people test better than one".
+FEAT-598 (A2UI Linked Surfaces) has landed on `dev`, but nobody has tested it end to end yet. the maintainers is building FEAT-610, an E2E example over `polestar_graduates_directory`. It is a static renderer (echarts + grid.js) that refreshes each widget with a `POST /api/v3/queries/{slug}`. the maintainers asked for an alternative E2E test, because "two people test better than one".
 
 This proposal is **parallel and independent**. It reuses what FEAT-610 builds as a base: the aiohttp server with QuerySource and AuthHandler, the login pattern, and the renderer. With that base it builds **other examples** that cover the parts of FEAT-598 that FEAT-610 leaves out. The raw source is in `sdd/state/FEAT-611/source.md`.
 
@@ -69,12 +69,12 @@ The research surfaced three things that change the approach:
 
    This proposal runs against **staging**.
 
-The recommendation is four scenarios over the Epson slugs (`epson_field_activity` + `epson_program_targets`, the ones FEAT-598's own fixtures use, F001), plus the admin-UI chat wiring and the drift fixes.
+The recommendation is four scenarios over the the client slugs (`epson_field_activity` + `epson_program_targets`, the ones FEAT-598's own fixtures use, F001), plus the admin-UI chat wiring and the drift fixes.
 
 ### Constraints and goals
 - **The tool cannot compose a dashboard.** `qs_build_linked_surface` emits one component and one source, so a FilterBar plus a join needs a custom TOOL over `builders.build_linked_surface`. *Evidence*: F011. *Coordination*: FEAT-610 is adding a multi-widget helper to the toolkit, so this track **reuses** it if it lands first. Otherwise it uses its own example TOOL and does not modify the toolkit.
 - **The server lane fails closed.** Without PBAC policies loaded there is no guard, and without a guard every request gets a 403. There is no `query_slug` policy in `policies/`. *Evidence*: F013.
-- **Runtime version.** `querysource` was 4.5.11 in the venv (no tenants, no `@>`); it is now **5.1.2**, and every scenario must pass against 5.1.2. Tenant slugs stay **out of scope** (no demo tenant in staging). Epson only needs `{firstdate}/{lastdate}` placeholders and `fields`/`group_by`. *Evidence*: F003.
+- **Runtime version.** `querysource` was 4.5.11 in the venv (no tenants, no `@>`); it is now **5.1.2**, and every scenario must pass against 5.1.2. Tenant slugs stay **out of scope** (no demo tenant in staging). the client only needs `{firstdate}/{lastdate}` placeholders and `fields`/`group_by`. *Evidence*: F003.
 - **Slugs live in `public.queries`.** The only way to register a multiquery slug is to write to that table (`save_multiquery(allow_write=True)`), so any seed goes to **staging** and must be idempotent. *Evidence*: F004.
 - **Python renderers ignore `parrot_data_sources`.** Live refresh can only be checked in the Svelte lane or in the FEAT-610 renderer. *Evidence*: F014.
 - **Gitignore.** `examples/**/*.py` is ignored, and `examples/agents/a2ui/` is already whitelisted. The new examples should live there, or come with their own whitelist entry. *Evidence*: F002.
@@ -95,7 +95,7 @@ The recommendation is four scenarios over the Epson slugs (`epson_field_activity
 
 - **`examples/agents/a2ui/linked_e2e/`**:
   - `server.py`: aiohttp + QuerySource + AuthHandler + BotManager, using the FEAT-610 mount order; it reuses FEAT-610's `server.py` if that lands first.
-  - `agent.py`: an Epson agent with QuerysourceToolkit and the dashboard TOOL.
+  - `agent.py`: an the client agent with QuerysourceToolkit and the dashboard TOOL.
   - `seed_staging.py`: idempotent. It creates the multiquery slug and a `query_slug:public:epson_*` policy in a demo policy directory.
   - `run_e2e.py`: an asserting HTTP client for S1–S3; the exit code is the verdict.
   - `README.md`: requirements (staging env, QS version, PBAC).
@@ -131,12 +131,12 @@ The recommendation is four scenarios over the Epson slugs (`epson_field_activity
 
 - Mount order and login from FEAT-610 §3 (`app.py`, `admin_login_page`).
 - The fakes in `test_linked_surfaces_e2e.py` for the offline tier of the same tests (F015).
-- The Epson fixtures `linked_dashboard_join.json` / `linked_multiquery_public.json` as the starting shape (F001, F012).
+- The the client fixtures `linked_dashboard_join.json` / `linked_multiquery_public.json` as the starting shape (F001, F012).
 - Idempotent seeding via `SlugCatalog.upsert` (`save_multiquery(overwrite=True)`) (F004).
 
 ### Integration Risks
 
-- **Conflict with FEAT-610 in `linked/index.ts`.** FEAT-610 adds `refreshSource(key)`; this track touches `setParam` and `onUpdate`. *Mitigation*: agree on the order with Jesús; whichever merges second rebases.
+- **Conflict with FEAT-610 in `linked/index.ts`.** FEAT-610 adds `refreshSource(key)`; this track touches `setParam` and `onUpdate`. *Mitigation*: agree on the order with the maintainers; whichever merges second rebases.
 - **Staging data.** It is not verified that `epson_*` exist in `navigator_staging` with the SQL and columns the fixtures assume (inferred columns, F001). *Mitigation*: the spec's first task runs `qs_describe_slug` against staging and records the definition.
 - **PBAC.** The guard only exists if PBAC loads a policy directory. The seeded policy must not leak into `policies/` in the repo. *Mitigation*: a dedicated `PARROT_PBAC_POLICY_DIR` for the example.
 - **Vitest has never run.** The drift fixes may break tests that were never really green. *Mitigation*: run vitest before touching anything and record the baseline.
@@ -162,9 +162,9 @@ packages/ai-parrot/src/parrot/outputs/a2ui/linked/executor.py
 packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py
 
 ### Questions still open in the exploration document
-- [ ] **The real definition of the `epson_*` slugs in staging**, and whether an Epson multiquery slug already exists or has to be seeded. *Owner*: the spec's first task. *Blocks*: C7
+- [ ] **The real definition of the `epson_*` slugs in staging**, and whether an the client multiquery slug already exists or has to be seeded. *Owner*: the spec's first task. *Blocks*: C7
 - [ ] **The PBAC policy for `query_slug:public:epson_*`** in staging. *Owner*: the spec's first task. *Blocks*: S1
-- [ ] **Merge order with FEAT-610** for the multi-widget helper and `linked/index.ts`. *Owner*: Javier + Jesús.
+- [ ] **Merge order with FEAT-610** for the multi-widget helper and `linked/index.ts`. *Owner*: Javier + the maintainers.
 
 ## Question
 Given this accepted design intent and these verified code anchors, how would you build it? What is missing, risky, or better done another way?

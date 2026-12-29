@@ -183,8 +183,8 @@ def locked_values(source: LinkedDataSource) -> dict[str, Any]:
 ```json
 {
   "request": {"placeholders": {"program": "pokemon", "firstdate": "FDOM"}},
-  "locked": {"program": "epson", "store_id": 42},
-  "expected": {"program": "epson", "firstdate": "FDOM", "store_id": 42}
+  "locked": {"program": "client", "store_id": 42},
+  "expected": {"program": "client", "firstdate": "FDOM", "store_id": 42}
 }
 ```
 

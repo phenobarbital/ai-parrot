@@ -29,7 +29,7 @@ workstation, and `env/.env` targets production, so neither was used. Results:
 
 ## Seeded into dev public.queries (user-approved)
 - `epson_e2e_activity`: `SELECT {fields} FROM (visit_date AS day, account_name AS program, store_id, count(*) visits
-  FROM epson.vw_form_information WHERE visit_date BETWEEN {firstdate} AND {lastdate} ... GROUP BY 1,2,3) t {where_cond}`.
+  FROM client.vw_form_information WHERE visit_date BETWEEN {firstdate} AND {lastdate} ... GROUP BY 1,2,3) t {where_cond}`.
 - `epson_e2e_targets`: a static `VALUES` table of 7 programs, with **no-op `{firstdate}`/`{lastdate}` placeholders**.
 - `epson_e2e_activity_vs_targets_mq`: queries `result` and `targets`, with the child dates pinned (MQ_RANGE).
 
@@ -60,7 +60,7 @@ workstation, and `env/.env` targets production, so neither was used. Results:
 ## Citations
 - path: `examples/agents/a2ui/linked_e2e/seed_staging.py`
   symbol: `SQL_SLUGS`, `MQ_PIPELINE`, `MQ_RANGE`, `seed_sql_slugs`, `assert_live_target`
-- path: `examples/agents/a2ui/linked_e2e/policies/source-epson.yaml`
+- path: `examples/agents/a2ui/linked_e2e/policies/source-client.yaml`
 - path: `venv:querysource/models.py`
   lines: 68
   symbol: `QueryModel.columns_definition`

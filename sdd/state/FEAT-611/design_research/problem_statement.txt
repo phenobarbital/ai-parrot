@@ -1,4 +1,4 @@
-FEAT-598 (A2UI Linked Surfaces) has landed on `dev`, but nobody has tested it end to end yet. Jesús Lara is building FEAT-610, an E2E example over `polestar_graduates_directory`. It is a static renderer (echarts + grid.js) that refreshes each widget with a `POST /api/v3/queries/{slug}`. Jesús asked for an alternative E2E test, because "two people test better than one".
+FEAT-598 (A2UI Linked Surfaces) has landed on `dev`, but nobody has tested it end to end yet. the maintainers is building FEAT-610, an E2E example over `polestar_graduates_directory`. It is a static renderer (echarts + grid.js) that refreshes each widget with a `POST /api/v3/queries/{slug}`. the maintainers asked for an alternative E2E test, because "two people test better than one".
 
 This proposal is **parallel and independent**. It reuses what FEAT-610 builds as a base: the aiohttp server with QuerySource and AuthHandler, the login pattern, and the renderer. With that base it builds **other examples** that cover the parts of FEAT-598 that FEAT-610 leaves out. The raw source is in `sdd/state/FEAT-611/source.md`.
 
@@ -35,4 +35,4 @@ The research surfaced three things that change the approach:
 
    This proposal runs against **staging**.
 
-The recommendation is four scenarios over the Epson slugs (`epson_field_activity` + `epson_program_targets`, the ones FEAT-598's own fixtures use, F001), plus the admin-UI chat wiring and the drift fixes.
+The recommendation is four scenarios over the the client slugs (`epson_field_activity` + `epson_program_targets`, the ones FEAT-598's own fixtures use, F001), plus the admin-UI chat wiring and the drift fixes.

@@ -1,4 +1,4 @@
-# TASK-3838: Epson dashboard TOOL, golden envelope and Python↔TS parity harness
+# TASK-3838: the client dashboard TOOL, golden envelope and Python↔TS parity harness
 
 **Feature**: FEAT-611 — A2UI Linked Surfaces E2E (parallel track)
 **Spec**: `sdd/specs/a2ui-linked-e2e-parallel.spec.md`
@@ -291,7 +291,7 @@ Why this shape:
 
 ### `examples/agents/a2ui/linked_e2e/dashboard_tool.py` (CREATE) — block A: descriptors
 ```python
-"""S2 example TOOL: Epson activity dashboard over linked sources (FEAT-611 spec §3 M8).
+"""S2 example TOOL: the client activity dashboard over linked sources (FEAT-611 spec §3 M8).
 
 Example-scoped (spec §9 S10): composes descriptors, pre-authorizes them, executes, builds. No core API.
 Browser lane: the date FilterBar re-queries only `activity` (a FilterBar param names one source).
@@ -312,7 +312,7 @@ from parrot.tools.dataset_manager.sources.resolver import PhysicalResources
 
 logger = logging.getLogger("examples.a2ui.linked_e2e.dashboard_tool")
 
-SURFACE_ID = "linked-epson-dashboard"
+SURFACE_ID = "linked-client-dashboard"
 ACTIVITY_SLUG = "epson_field_activity"
 TARGETS_SLUG = "epson_program_targets"
 _JOIN_TARGETS = {"op": "join", "with": "targets", "how": "left", "on": [{"left": "program", "right": "program"}]}
@@ -420,7 +420,7 @@ async def build_epson_activity_dashboard(
     outcome = await execute_sources(sources, pctx=pctx, guard=guard)
     failed = {k: o.error for k, o in outcome.outcomes.items() if o.error is not None}
     if failed:
-        raise RuntimeError(f"epson dashboard sources failed: {failed}")
+        raise RuntimeError(f"client dashboard sources failed: {failed}")
     # FILL IN: when programs is None derive sorted(unique targets frame "program" values) — bounded by
     #   outcome.frames["targets"] (the transformed frame; executor.py:221)
     envelope = build_linked_surface(build_components(programs or []), sources, outcome.frames,
@@ -444,18 +444,18 @@ async def build_epson_activity_dashboard(
   "description": "FEAT-611 S2 parity: same descriptors + params + input frames => same conditions and rows in Python and TS",
   "max_fetch_rows": 5000,
   "input_frames": {
-    "epson_field_activity": "FILL IN: >=6 rows {day:'2026-09-0N' (ISO date STRING), visits:int, program:'epson'|'pokemon', store_id:int}; at least one store in two programs; choose visits/targets so (visits*100)/target is exact",
-    "epson_program_targets": "FILL IN: [{program:'epson', target:int}, {program:'pokemon', target:int}]"
+    "epson_field_activity": "FILL IN: >=6 rows {day:'2026-09-0N' (ISO date STRING), visits:int, program:'client'|'pokemon', store_id:int}; at least one store in two programs; choose visits/targets so (visits*100)/target is exact",
+    "epson_program_targets": "FILL IN: [{program:'client', target:int}, {program:'pokemon', target:int}]"
   },
   "sources": "FILL IN: {targets, activity, attainment, kpis} = build_sources('2026-09-01','2026-09-07') dumped with model_dump(mode='json', by_alias=True)",
-  "locked_source": "FILL IN: one extra descriptor (key 'activity_locked', slug epson_field_activity) with params {firstdate, lastdate, program} and locked ['program'], conditions from derive_conditions(request, locked={'program':'epson'})",
+  "locked_source": "FILL IN: one extra descriptor (key 'activity_locked', slug epson_field_activity) with params {firstdate, lastdate, program} and locked ['program'], conditions from derive_conditions(request, locked={'program':'client'})",
   "param_cases": [
     {"id": "declared", "source": "activity", "overrides": {"firstdate": "2026-09-02"}, "expected_ignored": [],
      "expected_conditions": "FILL IN: {firstdate:'2026-09-02', lastdate:'2026-09-07', querylimit:5000}"},
     {"id": "undeclared", "source": "activity", "overrides": {"store_id": 7}, "expected_ignored": ["store_id"],
      "expected_conditions": "FILL IN: base activity conditions + querylimit (undeclared never reaches the wire)"},
     {"id": "locked", "source": "activity_locked", "overrides": {"program": "pokemon"}, "expected_ignored": ["program"],
-     "expected_conditions": "FILL IN: locked program stays 'epson' + querylimit"}
+     "expected_conditions": "FILL IN: locked program stays 'client' + querylimit"}
   ],
   "expected_rows": "FILL IN: {targets, activity, attainment, kpis} = frame_to_records(apply_transform(...)) computed by the Python reference and pasted verbatim"
 }
@@ -468,7 +468,7 @@ async def build_epson_activity_dashboard(
 
 ### `packages/ai-parrot/tests/outputs/a2ui/linked/test_epson_dashboard_golden.py` (CREATE)
 ```python
-"""FEAT-611 M8 — Epson dashboard TOOL: golden equality, TOOL validation, unauthorized blocked before rows."""
+"""FEAT-611 M8 — the client dashboard TOOL: golden equality, TOOL validation, unauthorized blocked before rows."""
 from __future__ import annotations
 
 import importlib.util
@@ -566,7 +566,7 @@ async def test_dashboard_tool_guard_without_pctx_fails_closed(fake_qs):
 
 ### `packages/ai-parrot/tests/outputs/a2ui/linked/test_epson_dashboard_parity.py` (CREATE)
 ```python
-"""FEAT-611 M8 / §9 S6 — Python side of the shared Epson parity fixture (conditions, ignored params, rows)."""
+"""FEAT-611 M8 / §9 S6 — Python side of the shared the client parity fixture (conditions, ignored params, rows)."""
 from __future__ import annotations
 
 import json
@@ -612,7 +612,7 @@ pair is exactly what `execute_sources` would send and warn about, so the fixture
 
 ### `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/parity.test.ts` (CREATE)
 ```ts
-// FEAT-611 M8 / §9 S6: the TS lane reproduces the shared Epson parity fixture (conditions on the wire + rows).
+// FEAT-611 M8 / §9 S6: the TS lane reproduces the shared the client parity fixture (conditions on the wire + rows).
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -624,7 +624,7 @@ const FX = JSON.parse(readFileSync(resolve(process.cwd(),
 
 afterEach(() => vi.restoreAllMocks());
 
-describe('epson dashboard parity — rows', () => {
+describe('client dashboard parity — rows', () => {
   it('applyTransform matches the Python reference rows', () => {
     const frames: Record<string, Record<string, unknown>[]> = {};
     for (const key of ['targets', 'activity', 'attainment', 'kpis']) {
@@ -635,7 +635,7 @@ describe('epson dashboard parity — rows', () => {
   });
 });
 
-describe('epson dashboard parity — conditions on the wire', () => {
+describe('client dashboard parity — conditions on the wire', () => {
   it.each(FX.param_cases)('$id', async (fxCase: any) => {
     const bodies: Record<string, unknown>[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
@@ -665,7 +665,7 @@ describe('epson dashboard parity — conditions on the wire', () => {
 
 ### `packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_parity.py` (CREATE)
 ```python
-"""FEAT-611 (TASK-3838): run the Epson Python↔TS parity vitest from pytest."""
+"""FEAT-611 (TASK-3838): run the the client Python↔TS parity vitest from pytest."""
 
 from ._vitest import run_vitest
 

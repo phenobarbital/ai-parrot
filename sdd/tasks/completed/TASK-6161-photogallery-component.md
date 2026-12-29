@@ -144,7 +144,7 @@ STRIP_COMPONENTS: Final[frozenset[str]] = frozenset({"KPICard", "InfoCard", "Dat
   in the description; no conditional schema.
 - Parallel features tonight (FEAT-980/982/983/984) also edit `CAT/parrot/__init__.py`, `_conformance.py` and
   `test_conformance_props.py`: keep each change minimal and localized (one import line, one set member, one pin line). Merge
-  conflicts are resolved by Juan tomorrow.
+  conflicts are resolved by the maintainers tomorrow.
 
 ### References in Codebase
 - `CAT/parrot/timeline.py` — module/registration pattern.
