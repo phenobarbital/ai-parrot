@@ -157,6 +157,7 @@ stay with the thinking model — eligibility never delegates a design choice.
      is non-unique, include two or three lines of surrounding context; list
      only actual module files. For created files, record the path only.
    - tests and acceptance criteria
+   - §5 criteria numbered `AC1`, `AC2`, ... with stable IDs (gate: step 10c)
    - mandatory Codebase Contract
    - Worktree Strategy
    - `### Validation Contract` in §4 (FEAT-699): explicit pytest operands or `none — fallback` (repos with `test_command` set in `sdd/config.json`: write `none — fallback`)
@@ -183,6 +184,15 @@ stay with the thinking model — eligibility never delegates a design choice.
    - `parrot sdd spec consequences <spec> --render`, then the same without `--render`
    - exit 0 pass/skipped · 1 conflict · 2 invalid · 3 incomplete/stale/missing
    - refuse `**Status**: approved` on any non-zero exit; `skipped` proceeds
+10c. Acceptance criteria gate (FEAT-1093), on every new feature spec before approval:
+   - `parrot sdd spec criteria <spec> --json`
+   - exit 0 valid · 1 §5 findings (fix §5) · 2 unreadable spec (correct the input)
+   - show every finding (line, code, message) before asking for approval; refuse
+     `**Status**: approved` on any non-zero exit
+   - keep an ID when its statement is revised or reordered; retire a removed ID, never reuse it
+   - a legacy spec (index without `acceptance_contract`) stays advisory: report findings, do not
+     renumber or block unless the user asks to migrate it
+   - the ladder, consequence and publication checks stay as they are
 11. Commit:
    - on first publication, before staging, run `parrot sdd jira prepare "$spec" --work-kind "$work_kind"` and capture its optional stdout path as `$intent` (a configuration error reports the setting and keeps source publication); stage exactly `"$intent"` with the spec when a path is returned
    - preserve unrelated staging; stop before committing if it is outside this run's scope

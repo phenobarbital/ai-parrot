@@ -379,6 +379,8 @@ and ignored by all FEAT-145 commands). Schema:
   "completed_at": null,
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "<digest from `spec criteria --json`>",
   "test_contract": {"schema": 1, "tests": ["<operand>", "..."], "markers": [], "digest": "sha256:<hex>"},
   "tasks": [
     {
@@ -392,6 +394,7 @@ and ignored by all FEAT-145 commands). Schema:
       "priority": "<high|medium|low>",
       "effort": "<S|M|L|XL>",
       "depends_on": [],
+      "acceptance_criteria": ["AC1", "AC3"],
       "parallel": true,
       "parallelism_notes": "<per-task evidence: 'needs <symbol> from TASK-<X> (<file>)' | exclusive resource>",
       "assigned_to": null,
@@ -409,6 +412,34 @@ already exists (created by the migration script for older specs), append
 the new tasks to its `tasks[]` array — do NOT overwrite the header. Do not add
 `parallel_semantics` to an existing header whose tasks were written before these
 rules: their `parallel: false` meant something else and would serialize them.
+
+#### Acceptance ownership (FEAT-1093)
+
+For a **new ordinary feature index** (`type: feature`, created by this run), run this before writing tasks:
+
+```bash
+parrot sdd spec criteria sdd/specs/<feature-name>.spec.md --json
+```
+
+Exit 1 (fix §5) or exit 2 (correct the input) stops decomposition: never write an index from an
+invalid report. A spec written before numbered criteria needs its §5 numbered, confirmed with the
+user, before it can be decomposed. Assign work from the report's `criteria[]`, then:
+
+- Header: `"acceptance_contract": "required"` and `"acceptance_contract_sha"` set to the report's `digest`.
+- Each task file: exactly one `Covers: AC1, AC3` line in its `## Acceptance Criteria` section.
+- Each index entry: `acceptance_criteria` with the same set, as canonical IDs (`AC1`, not `AC-01`).
+- Every criterion needs at least one owner and every task at least one criterion (documentation
+  tasks included). Several tasks may own one ID.
+- `acceptance_contract` is independent of `validation_contract` and `test_contract`; generate those as before.
+
+**Existing indexes.** An index without `acceptance_contract` is legacy: never add the keys or migrate
+it, and its acceptance findings are warnings only. A brief or hotfix index omits all three keys and
+the `Covers:` line. When appending tasks to a required index, give them ownership the same way and
+keep unrelated keys.
+
+**Revised §5.** When the report's digest differs from the stored one, the graph reports
+`criteria-stale`. Review each changed statement and the `Covers:` line and `acceptance_criteria` of
+every task it affects, then write the new digest. Never restamp a digest to silence the finding.
 
 **Index location helper:**
 ```bash
@@ -557,6 +588,11 @@ parrot sdd task graph sdd/tasks/index/<feature-slug>.json
   (warning) — add or fix the task's `## Validation Commands` section.
   `non-pytest-validation-command` is a warning instead when `sdd/config.json`
   sets `test_command`; that warning may stay unresolved.
+- FEAT-1093 acceptance codes: `criterion-uncovered`, `criterion-unknown`, `criterion-invalid-id`,
+  `criterion-duplicate-id`, `task-without-criterion`, `criteria-mismatch` and `criteria-stale`, plus the
+  §5 parser codes. They are errors on an index with `acceptance_contract` (fix the ownership or §5 and
+  re-run). On a legacy index they are warnings: report them and leave the index unmigrated — the one
+  exception to resolving every warning.
 - Copy the report's first line (`<N> tasks, <W> waves, max width <M>`) into the
   §6 output. A width of 1 on a multi-task feature needs a one-line justification.
 

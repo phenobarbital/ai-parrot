@@ -229,6 +229,19 @@ Example:
    - template: `sdd/templates/task.md`
    - filename: `TASK-NNN-<slug>.md` or `HOTFIX-<KEY>-N-<slug>.md`
    - `Feature` header must include `FEAT-NNN - <title>` for features
+8b. Acceptance ownership (FEAT-1093), for a new ordinary feature index (`type: feature`):
+    - before writing tasks run `parrot sdd spec criteria <spec> --json`; exit 1 (fix §5) or 2 (correct the
+      input) stops decomposition. A spec without numbered criteria needs §5 numbered, confirmed with the user
+    - assign work from `criteria[]`: each task file has exactly one `Covers: AC1, AC3` line in
+      `## Acceptance Criteria`, and its index entry lists the same canonical IDs in `acceptance_criteria`
+    - every criterion needs at least one owner and every task at least one criterion (documentation
+      tasks included); several tasks may own one ID
+    - header: `"acceptance_contract": "required"` and `"acceptance_contract_sha"` = the report's `digest`
+    - independent of `validation_contract` and `test_contract`; generate those as before
+    - an index without `acceptance_contract` is legacy: never add the keys or migrate it (warnings only);
+      brief and hotfix indexes omit the keys and the `Covers:` line; keep unrelated keys when appending
+    - revised §5 reports `criteria-stale`: review each changed statement and every affected task's
+      ownership before writing the new digest; never restamp it to silence the finding
 9. Create or update `sdd/tasks/index/<feature-slug>.json`:
    - preserve existing header if present
    - new headers include `"parallel_semantics": "exclusive"`; do not retrofit
@@ -244,6 +257,9 @@ Example:
       unknown dependencies, cycles, and validation-contract errors, then rerun
     - resolve every warning: justify/remove edges, check possible missing
       dependencies, and replace generic parallelism notes with task evidence
+    - acceptance codes (`criterion-uncovered`, `criterion-unknown`, `criterion-invalid-id`,
+      `criterion-duplicate-id`, `task-without-criterion`, `criteria-mismatch`, `criteria-stale`, §5 parser
+      codes) are errors on a required index; on a legacy index they are warnings to report, not repair
     - report the task count, wave count and maximum width; justify width 1
       for multi-task features
 11. Commit:
