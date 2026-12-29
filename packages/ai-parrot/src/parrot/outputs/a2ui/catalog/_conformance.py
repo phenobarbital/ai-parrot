@@ -102,7 +102,7 @@ COMMON_PROPS: Final[frozenset[str]] = frozenset(
 
 #: D18 gate: only components whose ``INSTRUCTIONS`` are in step with their ``SCHEMA`` are stripped.
 STRIP_COMPONENTS: Final[frozenset[str]] = frozenset(
-    {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery", "Narrative"}
+    {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery", "Narrative", "Section"}
 )
 
 _TEXT_TONES: Final[tuple[str, ...]] = ("good", "warn", "bad", "info", "neutral")
@@ -852,7 +852,7 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_thermometer_targets(comp, findings)
         _check_category_tiles(comp, findings)
         _check_head_props(comp, findings)
-    elif name == "InfoCard":
+    elif name in ("InfoCard", "Section"):
         _check_head_props(comp, findings)
     elif name == "KPICard":
         _check_dashboard_props(comp, name, findings)
