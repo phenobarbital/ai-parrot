@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1094 — finalize_task and doctor fixes (fenced note heading, empty diff, sandbox-aware checks)
 **Spec**: `sdd/specs/scripts-finalize-task-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6876
@@ -221,14 +221,14 @@ def _is_ancestor(older: str, newer: str, repo_root: Path, *, subject: str, again
 
 ## Completion Note
 
-**BLOCKED (not done): the spec conflicts with an existing test outside this task's file list.**
+- Task: TASK-6877
+- Feature: scripts-finalize-task-tech-debt-2
+- Implementation SHA: 4e05af2c2fd91c26478c49929cfba8ad539aead9
+- Closed at (UTC): 2026-12-29T14:20:23+00:00
+- Fix commits: none
 
-- `test_stale_fix_and_full_compatibility` (`packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_optimization_workflow_contracts.py`)
-  closes a task that declares files with an empty fix commit as `implementation_sha`, and expects success. AC1 (spec AC4)
-  requires that to be refused. Spec AC12 also requires this test file to pass.
-- Task-tier validation of attempt `fe6ab175479b484ead802f8b944aceff`: 1 failed (that test), 37 passed.
-- Held, not merged: attempts `8d76ecb8a8274c4bbddc0b755b41e2df` and `fe6ab175479b484ead802f8b944aceff` (execution
-  `910b7c66-ca33-4194-a12b-0a760dfa080e`). Their recovery reports show the same blobs; the diff read from the second
-  one follows this task's blueprint.
-- Proposed, needs the owner's approval: add that test file to this task's files and make the fix commit in the test
-  change the task's declared file instead of being empty.
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 3 (two on gpt-6.1-terra, final on sonnet after an owner-approved file addition) · Duration: n/a · Tokens: n/a |
