@@ -47,7 +47,7 @@
       "feature_id": "FEAT-1095",
       "feature": "a2ui-catalog-section-cards",
       "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -61,8 +61,9 @@
       ],
       "assigned_to": null,
       "started_at": "2026-12-29T21:13:23+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6880-head-props-schema-and-gates.md"
+      "completed_at": "2026-12-29T21:20:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6880-head-props-schema-and-gates.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6881",
