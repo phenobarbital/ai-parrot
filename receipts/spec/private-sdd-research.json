@@ -1,6 +1,7 @@
 {
   "claim_id": "5f24074243a1289975c7b2bb",
   "identity": "private-sdd-research",
+  "key": "NAV-11087",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
