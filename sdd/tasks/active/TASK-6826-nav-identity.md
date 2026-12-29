@@ -144,6 +144,7 @@ async def test_request_identity_requires_membership() -> None:
 ## Acceptance Criteria
 
 - [ ] AC 4 — 401 para credencial o audiencia inválida, 403 para pertenencia o scope insuficiente y 503 ante dependencia propia no disponible. Roles solo de sesión, scopes inmutables en extra, sin JWT ni secretos.
+- [ ] AC 4 — Con audiencia y sujeto válidos, el cliente autorizado por Navigator para el recurso pasa y otro sin autorización no genera contexto. La presencia de client_id por sí sola no acredita permiso.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands
@@ -151,6 +152,8 @@ async def test_request_identity_requires_membership() -> None:
 - `pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py -q`
 
 ## Test Specification
+
+Usa evidencia de autorización de cliente del servidor para el recurso esperado. Mantén iguales sujeto, tenant, scopes y audiencia al variar el permiso de cliente. Prueba ausencia de evidencia y rechazo explícito. No construyas una lista de confianza desde la petición.
 
 Crea el arnés aiohttp con dos usuarios y organizaciones, dos clientes, reloj controlado y revocación simulada. Cubre sujeto contradictorio, programa ambiguo, clave, app, audiencia aislada, scopes vacíos, consentimiento válido y backend caído.
 

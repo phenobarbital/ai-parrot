@@ -172,6 +172,7 @@ it("uses the registered device fallback", () => {
 ## Acceptance Criteria
 
 - [ ] AC 9 — El servidor y la UI resuelven default read cuando procede y no añaden scopes a selecciones explícitas. Un perfil inválido permanece desactivado.
+- [ ] AC 9 — Adjuntar el resultado de Vitest para `src/lib/auth-sdk/config.test.ts` desde el directorio de UI. Comprobar la inclusión efectiva de esa suite según §4 al validar el conjunto.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands

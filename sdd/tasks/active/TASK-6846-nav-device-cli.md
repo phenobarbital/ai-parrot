@@ -19,7 +19,7 @@ Los scopes predeterminados incluyen openid y omiten el mínimo default esperado 
 M8: Dispositivo · Valores predeterminados y ayuda · AC 9. La estimación corresponde al módulo completo.
 
 - Fija DEFAULT_SCOPES en default y read y actualiza la ayuda de --scopes. Mantén --client-id, PARROT_CLI_CLIENT_ID y la selección explícita sin ampliar grants ni solicitar offline_access automáticamente.
-- La solicitud por defecto es default read. La configuración explícita manda y el registro local conserva los scopes concedidos. El token de dispositivo no sustituye al 3LO con audiencia de recurso.
+- La solicitud por defecto es default read. La configuración explícita manda y el registro local conserva solo read cuando se pide default read y el proveedor concede únicamente read. El token de dispositivo no sustituye al 3LO con audiencia de recurso.
 
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
@@ -114,7 +114,7 @@ from click.testing import CliRunner  # packages/ai-parrot/tests/cli/test_login.p
     "cli-tests"
   ],
   "acceptance_criteria": [
-    "La solicitud por defecto es default read. La configuración explícita manda y el registro local conserva los scopes concedidos. El token de dispositivo no sustituye al 3LO con audiencia de recurso."
+    "La solicitud por defecto es default read. La configuración explícita manda y el registro local conserva solo read cuando se pide default read y el proveedor concede únicamente read. El token de dispositivo no sustituye al 3LO con audiencia de recurso."
   ],
   "validation_commands": [
     [
@@ -136,17 +136,19 @@ DEFAULT_SCOPES = ("default", "read")
 # Inicializar en _FakeAuthorizationServer.__init__ y sobrescribir por escenario.
 self.expected_client = "parrot-cli"
 self.expected_scope = "default read"
+self.granted_scope = "default read"
 self.reject_scope = False
 # En post para dispositivo, validar ambos campos y conservar las comprobaciones PKCE.
 assert data["client_id"] == self.expected_client
 assert data["scope"] == self.expected_scope
 if self.reject_scope:
     return _FakeResponse(400, {"error": "invalid_scope"})
-# En el canje comprobar self.expected_client y responder con self.expected_scope en scope.
+# En el canje comprobar self.expected_client y responder con self.granted_scope en scope.
 # En test_login_device_grant_happy_path usar los casos siguientes, sin cambiar refresh ni logout.
 # 1. Sin opciones, guardar ["default", "read"] y verificar PKCE y polling.
-# 2. PARROT_CLI_CLIENT_ID=registered-client, --scopes read, guardar solo ["read"].
+# 2. PARROT_CLI_CLIENT_ID=registered-client, --scopes read, pedir y conceder read, guardar solo ["read"].
 # 3. Activar reject_scope. Verificar una solicitud, salida 2 y ausencia de archivo de login.
+# 4. Solicitar default read, conceder solo read y comprobar saved.scopes == ["read"].
 ```
 
 ## Implementation Notes
@@ -182,12 +184,12 @@ DEFAULT_SCOPES = ("default", "read")
 ```python
 # occurrences: 1 (grep -Fxc, línea completa)
 # UPDATE — `def test_login_device_grant_happy_path(monkeypatch, tmp_path):` (verified: packages/ai-parrot/tests/cli/test_login.py:201)
-assert data["scope"] == "default read"
+assert data["scope"] == self.expected_scope
 assert data["code_challenge_method"] == "S256"
 # FILL IN: Comprobar solicitud y scopes concedidos [AC 9]
 ```
 
-**Why** — La solicitud por defecto es default read. La configuración explícita manda y el registro local conserva los scopes concedidos. El token de dispositivo no sustituye al 3LO con audiencia de recurso.
+**Why** — La solicitud por defecto es default read. La configuración explícita manda y el registro local conserva solo read cuando se pide default read y el proveedor concede únicamente read. El token de dispositivo no sustituye al 3LO con audiencia de recurso.
 
 ### FILL IN checklist
 
@@ -196,7 +198,7 @@ assert data["code_challenge_method"] == "S256"
 
 ## Acceptance Criteria
 
-- [ ] AC 9 — La solicitud por defecto es default read. La configuración explícita manda y el registro local conserva los scopes concedidos. El token de dispositivo no sustituye al 3LO con audiencia de recurso.
+- [ ] AC 9 — La solicitud por defecto es default read. La configuración explícita manda y el registro local conserva solo read cuando se pide default read y el proveedor concede únicamente read. El token de dispositivo no sustituye al 3LO con audiencia de recurso.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands
@@ -204,6 +206,8 @@ assert data["code_challenge_method"] == "S256"
 - `pytest packages/ai-parrot/tests/cli/test_login.py -q`
 
 ## Test Specification
+
+Configura por separado solicitud y concesión en el proveedor. En el caso reducido comprueba que LoginStore persiste solo read después de pedir default read.
 
 Ajusta el proveedor simulado y prueba el formulario de dispositivo, PKCE S256, selección explícita de identificador generado, respuesta de scope limitado e invalid_scope. Comprueba que no hay reintento con permisos mayores.
 

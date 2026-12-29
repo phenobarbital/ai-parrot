@@ -16,10 +16,11 @@ El montaje registra transporte sin el GET anunciado por el reto. El registro OAu
 
 **Ladder**: R7 · reuses PRM — verified: `packages/ai-parrot-server/src/parrot/mcp/oauth_server.py:648`. Does NOT Exist `register_mount_metadata` (query: `rg 'def register_mount_metadata' packages`) · est. 50 LOC
 
-M5: Descubrimiento MCP · Registro selectivo y reto · AC 6. La estimación corresponde al módulo completo.
+M5: Descubrimiento MCP · Registro selectivo, reto e introspección por petición · AC 6, AC 7. La estimación corresponde al módulo completo.
 
 - Separa register_mount_metadata del conjunto de rutas OAuth. Registra exactamente una lectura pública PRM por agente y agregado en BEARER y OAUTH2_EXTERNAL. Construye la URI HTTPS por ruta desde la configuración, conservando el prefijo del proxy una vez. Rechaza colisiones y URI ambigua, sin confiar en Host.
 - Cada 401 apunta a GET 200 con resource, authorization_servers y scopes correctos. No quedan rutas locales de registro, autorización o canje ni exclusiones de transporte.
+- Desactivar la lectura y escritura de caché positiva del validador OAUTH2_EXTERNAL en agente y agregado antes de registrar rutas. Conservar la conducta autónoma y la plantilla compartida.
 
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
@@ -28,7 +29,7 @@ M5: Descubrimiento MCP · Registro selectivo y reto · AC 6. La estimación corr
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot-server/src/parrot/mcp/agent_mount.py` | MODIFY | Publicar PRM y completar retos de ambos montajes |
-| `packages/ai-parrot-server/src/parrot/mcp/oauth_server.py` | MODIFY | Separar PRM de las rutas del emisor |
+| `packages/ai-parrot-server/src/parrot/mcp/oauth_server.py` | MODIFY | Separar PRM y controlar la caché del validador por instancia |
 | `packages/ai-parrot-server/src/parrot/mcp/transports/base.py` | MODIFY | Publicar PRM y completar retos de ambos montajes |
 | `packages/ai-parrot-server/src/parrot/handlers/navigator_access.py` | MODIFY | Publicar PRM y completar retos de ambos montajes |
 | `packages/ai-parrot-server/tests/mcp/test_prm_metadata.py` | MODIFY | Seguir el reto en una aplicación real |
@@ -62,6 +63,8 @@ from collections.abc import Awaitable, Callable  # packages/ai-parrot-server/src
 - `TestAgentMCPMount.test_aggregate_prefix` · `packages/ai-parrot-server/tests/mcp/test_agent_mount.py:136` — `def test_aggregate_prefix(self, app, bot_manager, cfg_agg):`
 - `AgentMCPMountConfig` · `packages/ai-parrot-server/src/parrot/mcp/config.py:19` — `class AgentMCPMountConfig(BaseModel):`
 - `MCPServerConfig` · `packages/ai-parrot-server/src/parrot/mcp/config.py:131` — `class MCPServerConfig:`
+- `ExternalOAuthValidator.get_token_info` · `packages/ai-parrot-server/src/parrot/mcp/oauth_server.py:310` — `async def get_token_info(self, token: str) -> Dict[str, Any]:`
+- `ExternalOAuthValidator.__init__` · `packages/ai-parrot-server/src/parrot/mcp/oauth_server.py:255` — `def __init__(self, introspection_endpoint: str, client_id: str, client_secret: str, resource_server_url: Optional[str] = None, http_timeout: float = 15.0)`
 
 ### Does NOT Exist
 
@@ -99,6 +102,8 @@ from collections.abc import Awaitable, Callable  # packages/ai-parrot-server/src
     }
   ],
   "contract_symbols": [
+    "sym:packages/ai-parrot-server/src/parrot/mcp/oauth_server.py#ExternalOAuthValidator.__init__",
+    "sym:packages/ai-parrot-server/src/parrot/mcp/oauth_server.py#ExternalOAuthValidator.get_token_info",
     "sym:packages/ai-parrot-server/src/parrot/mcp/agent_mount.py#AgentMCPMount.setup",
     "sym:packages/ai-parrot-server/src/parrot/mcp/agent_mount.py#AgentMCPMount._build_server_config",
     "sym:packages/ai-parrot-server/src/parrot/mcp/oauth_server.py#OAuthRoutesMixin._handle_protected_resource_metadata",
@@ -122,8 +127,6 @@ TASK-6830 aporta escritor previo de navigator_access.py con el filtro exterior.
 
 Fija GET {ruta}/.well-known/oauth-protected-resource. En Navigator la URL pública base acaba en /mcp. Sustituye ese sufijo por la ruta concreta, separa emisor de descubrimiento y emisor JWT y no publiques authorize, register ni token. Conserva el proveedor externo.
 
-Regresión específica obligatoria además del contrato común — `pytest packages/ai-parrot-server/tests/mcp/test_agent_mount_config.py -q`. Conservar el resultado con la evidencia de esta tarea.
-
 Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las dependencias. Los símbolos señalados como altas se incorporan en el módulo indicado. No registrar tokens, argumentos ni secretos.
 
 ## Implementation Blueprint
@@ -132,7 +135,8 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 
 1. Separa register_mount_metadata del conjunto de rutas OAuth. Registra exactamente una lectura pública PRM por agente y agregado en BEARER y OAUTH2_EXTERNAL. Construye la URI HTTPS por ruta desde la configuración, conservando el prefijo del proxy una vez. Rechaza colisiones y URI ambigua, sin confiar en Host. Motivo — El montaje registra transporte sin el GET anunciado por el reto. El registro OAuth completo también expone un emisor local.
 2. En el filtro exterior añade el enlace del recurso a los 401 devueltos o lanzados por Navigator, sin perder errores ni demás retos. Prueba el montaje real sin registro manual y sigue el enlace exacto. Conserva el recurso declarado del proveedor externo. Es la comprobación de AC 6.
-3. Ejecuta los comandos de validación y conserva la evidencia saneada en `artifacts/logs/FEAT-1089/`.
+3. Inicializa una opción privada de caché por validador. En AgentMCPMount.setup desactívala en ambos servidores externos antes de registrar rutas. Con reloj fijo, comprobar dos consultas al proveedor por dos validaciones y la conducta autónoma previa.
+4. Ejecuta los comandos de validación y conserva la evidencia saneada en `artifacts/logs/FEAT-1089/`.
 
 ### `packages/ai-parrot-server/src/parrot/mcp/agent_mount.py` (MODIFY)
 
@@ -142,6 +146,7 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 def setup(self, app: web.Application) -> web.Application:
     """Registrar cada PRM una vez. Rechazar colisiones y configuración insegura."""
 # FILL IN: Separa register_mount_metadata del conjunto de rutas OAuth [AC 6]
+# FILL IN: Desactivar la caché en external_oauth de cada servidor externo antes de exponerlo [AC 7]
 ```
 
 **Why** — El montaje registra transporte sin el GET anunciado por el reto. El registro OAuth completo también expone un emisor local.
@@ -157,6 +162,10 @@ def register_mount_metadata(self, router: web.UrlDispatcher) -> None:
 async def _handle_protected_resource_metadata(self, request: web.Request) -> web.Response:
     """Publicar recurso, servidor de autorización y scopes de la configuración comprobada."""
 # FILL IN: Separar PRM de las rutas del emisor [AC 6]
+
+# occurrences: 1 (grep -Fxc, línea completa)
+# UPDATE — `async def get_token_info(self, token: str) -> Dict[str, Any]:` (verified: packages/ai-parrot-server/src/parrot/mcp/oauth_server.py:310)
+# FILL IN: Inicializar la opción privada en __init__ y condicionar tanto la lectura como la escritura en get_token_info [AC 7]
 ```
 
 **Why** — El montaje registra transporte sin el GET anunciado por el reto. El registro OAuth completo también expone un emisor local.
@@ -168,7 +177,7 @@ async def _handle_protected_resource_metadata(self, request: web.Request) -> web
 # UPDATE — `def _resource_metadata_url(self, request: web.Request) -> str:` (verified: packages/ai-parrot-server/src/parrot/mcp/transports/base.py:282)
 def _resource_metadata_url(self, request: web.Request) -> str:
     """Apuntar a la ruta pública efectiva sin confiar en cabeceras de origen."""
-# FILL IN: Separa register_mount_metadata del conjunto de rutas OAuth [AC 6]
+# FILL IN: Enlazar la ruta PRM registrada para el montaje [AC 6]
 ```
 
 **Why** — El montaje registra transporte sin el GET anunciado por el reto. El registro OAuth completo también expone un emisor local.
@@ -184,6 +193,7 @@ async def guard_navigator_credentials(
 ) -> web.StreamResponse:
     """Rechazar transporte ambiguo antes de AuthHandler. Nunca crear sesión ni interpretar JWT."""
 # FILL IN: Separa register_mount_metadata del conjunto de rutas OAuth [AC 6]
+# FILL IN: Desactivar la caché en external_oauth de cada servidor externo antes de exponerlo [AC 7]
 ```
 
 **Why** — El montaje registra transporte sin el GET anunciado por el reto. El registro OAuth completo también expone un emisor local.
@@ -208,6 +218,7 @@ async def test_mount_metadata_registration(self) -> None:
 def test_prm_route_collision(self) -> None:
     """Impedir la segunda ruta pública con la misma URI."""
 # FILL IN: Comprobar prefijos, agregado y colisiones [AC 6]
+# FILL IN: Verificar aislamiento de la caché en ambos montajes frente al validador autónomo [AC 7]
 ```
 
 **Why** — Cada 401 apunta a GET 200 con resource, authorization_servers y scopes correctos. No quedan rutas locales de registro, autorización o canje ni exclusiones de transporte.
@@ -215,7 +226,7 @@ def test_prm_route_collision(self) -> None:
 ### FILL IN checklist
 
 - [ ] `agent_mount.py` — Cablear las dos formas del montaje (AC 6).
-- [ ] `oauth_server.py` — Separar PRM de las rutas del emisor (AC 6).
+- [ ] `oauth_server.py` — Separar PRM y condicionar lectura y escritura de caché por instancia (AC 6, AC 7).
 - [ ] `base.py` — Adaptar el transporte remoto (AC 6).
 - [ ] `navigator_access.py` — Publicar PRM y completar retos de ambos montajes (AC 6).
 - [ ] `test_prm_metadata.py` — Seguir el reto en una aplicación real (AC 6).
@@ -224,13 +235,17 @@ def test_prm_route_collision(self) -> None:
 ## Acceptance Criteria
 
 - [ ] AC 6 — Cada 401 apunta a GET 200 con resource, authorization_servers y scopes correctos. No quedan rutas locales de registro, autorización o canje ni exclusiones de transporte.
+- [ ] AC 7 — Ningún montaje externo reutiliza ni guarda respuestas activas o tokens en la caché. El servidor autónomo conserva su política incluso si comparte plantilla con el montaje.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands
 
 - `pytest packages/ai-parrot-server/tests/mcp/test_prm_metadata.py packages/ai-parrot-server/tests/mcp/test_agent_mount.py -q`
+- `pytest packages/ai-parrot-server/tests/mcp/test_agent_mount_config.py -q`
 
 ## Test Specification
+
+Ejercita el validador real de cada montaje con proveedor local y reloj fijo. Comprueba peticiones sucesivas y ausencia de entradas nuevas en la caché. No simules get_token_info ni vacíes la caché entre llamadas. TASK-6842 comprueba la revocación en transporte real.
 
 En el filtro exterior añade el enlace del recurso a los 401 devueltos o lanzados por Navigator, sin perder errores ni demás retos. Prueba el montaje real sin registro manual y sigue el enlace exacto. Conserva el recurso declarado del proveedor externo.
 

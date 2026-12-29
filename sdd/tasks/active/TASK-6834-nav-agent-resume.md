@@ -73,8 +73,6 @@ TASK-6833 aporta mismo agent.py y enlace del turno protegido.
 
 Comprueba que el rechazo precede a la primera escritura en el flujo HITL. No cambies los códigos de interacción caducada o ya respondida. Si falta contexto previo, vuelve a construirlo con el sujeto validado.
 
-Regresión específica obligatoria además del contrato común — `pytest packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py -q`. Conservar el resultado con la evidencia de esta tarea.
-
 Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las dependencias. Los símbolos señalados como altas se incorporan en el módulo indicado. No registrar tokens, argumentos ni secretos.
 
 ## Implementation Blueprint
@@ -109,6 +107,7 @@ async def _handle_hitl_resume( self, hitl_response: dict, agent: Any, session_id
 ## Validation Commands
 
 - `pytest packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py -q`
+- `pytest packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py -q`
 
 ## Test Specification
 

@@ -82,8 +82,6 @@ TASK-6839 aporta diccionario mcp_user normalizado.
 
 Deriva el vínculo de user_id, tenant_id, client_id y resource de mcp_user. No uses repr de un objeto ni un hash de un token como vínculo de usuario delegado. Las pruebas de integración cruzada se añaden en TASK-6842.
 
-Regresión específica obligatoria además del contrato común — `pytest packages/ai-parrot-server/tests/mcp/test_streamable_http.py -q`. Conservar el resultado con la evidencia de esta tarea.
-
 Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las dependencias. Los símbolos señalados como altas se incorporan en el módulo indicado. No registrar tokens, argumentos ni secretos.
 
 ## Implementation Blueprint
@@ -118,6 +116,7 @@ def _principal(self, request: web.Request) -> Any:
 ## Validation Commands
 
 - `pytest packages/ai-parrot-server/tests/mcp/test_principal_resolution.py packages/ai-parrot-server/tests/mcp/test_pbac_guard.py -q`
+- `pytest packages/ai-parrot-server/tests/mcp/test_streamable_http.py -q`
 
 ## Test Specification
 

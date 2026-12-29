@@ -20,6 +20,7 @@ M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5
 
 - Añade authorize_protected_action a la frontera compartida. Toma PARROT_AUTH_RESOURCE_URL de NavConfig, exige el mínimo configurado y read para listar o write para conversar y ejecutar con delegación. Consulta el PDP del recurso preciso y mantén las comprobaciones del tenant.
 - agent:list y tool:list respetan 401, 403 y 503. Una lista permitida vacía no se repuebla y los elementos del host siguen excluidos.
+- Preparar los dobles de AgentTalk que usarán TASK-6831 a TASK-6834 con identidad validada y autorización explícita por recurso. Mantener el rechazo por contexto ausente.
 
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
@@ -31,12 +32,18 @@ M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5
 | `packages/ai-parrot-server/src/parrot/handlers/bots.py` | MODIFY | Aplicar la lista permitida al catálogo de agentes y herramientas |
 | `tests/handlers/test_chatbothandler_pbac.py` | MODIFY | Actualizar expectativas de acceso de agentes |
 | `tests/handlers/test_toollist_pbac.py` | MODIFY | Cubrir fallos y conjunto permitido vacío |
+| `packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py` | MODIFY | Preparar identidad y permiso del gestor de sesión |
+| `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py` | MODIFY | Vincular la autorización de servidor en la fixture SSE |
+| `packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py` | MODIFY | Proveer petición autorizada para reanudación HITL |
 
 ## Codebase Contract (Anti-Hallucination)
 
 ### Verified Imports
 
 ```python
+from aiohttp.test_utils import make_mocked_request  # packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py:19
+from parrot.handlers.agent import AgentTalk  # packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py:20
+from typing import Any  # packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py:14
 from aiohttp import web  # packages/ai-parrot-server/src/parrot/handlers/caller_context.py:10
 from parrot.auth.permission import PermissionContext, UserSession  # packages/ai-parrot-server/src/parrot/handlers/caller_context.py:14
 from navconfig import config  # packages/ai-parrot-server/src/parrot/server/ui/serving.py:26
@@ -63,6 +70,9 @@ from parrot.handlers.navigator_access import authorize_protected_action  # alta 
 - `TestToolListHostEntries.test_host_and_walk_entries_are_not_listed` · `tests/handlers/test_toollist_pbac.py:155` — `async def test_host_and_walk_entries_are_not_listed(self):`
 - `TestToolListHostEntries.test_builtin_entries_are_listed_from_their_class` · `tests/handlers/test_toollist_pbac.py:170` — `async def test_builtin_entries_are_listed_from_their_class(self):`
 - `PermissionContext` · `packages/ai-parrot/src/parrot/auth/permission.py:88` — `class PermissionContext:`
+- `_talk` · `packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py:70` — `def _talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:`
+- `_post_handler` · `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py:185` — `def _post_handler(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], accept: str = "") -> tuple[Any, Any]:`
+- `view` · `packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py:126` — `def view():`
 
 ### Does NOT Exist
 
@@ -89,9 +99,24 @@ from parrot.handlers.navigator_access import authorize_protected_action  # alta 
     {
       "path": "tests/handlers/test_toollist_pbac.py",
       "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
+    "sym:packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py#view",
+    "sym:packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py#_post_handler",
+    "sym:packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py#_talk",
     "sym:packages/ai-parrot/src/parrot/auth/pbac.py#setup_pbac",
     "sym:packages/ai-parrot-server/src/parrot/handlers/bots.py#_PBACHandlerMixin._get_pbac_evaluator",
     "sym:packages/ai-parrot-server/src/parrot/handlers/bots.py#ChatbotHandler._get_one",
@@ -124,7 +149,8 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 
 1. Añade authorize_protected_action a la frontera compartida. Toma PARROT_AUTH_RESOURCE_URL de NavConfig, exige el mínimo configurado y read para listar o write para conversar y ejecutar con delegación. Consulta el PDP del recurso preciso y mantén las comprobaciones del tenant. Motivo — Los catálogos actuales pueden devolver todos los elementos cuando falta el evaluador.
 2. En ChatbotHandler y ToolList conserva únicamente entradas expresamente permitidas. Sustituye las expectativas de apertura por 503 ante PDP ausente, contexto incompleto, excepción o respuesta mal formada. Conserva la distinción entre denegación individual, lista vacía y error global. Es la comprobación de AC 4.
-3. Ejecuta los comandos de validación y conserva la evidencia saneada en `artifacts/logs/FEAT-1089/`.
+3. Prepara los tres auxiliares de prueba antes del cambio de AgentTalk. Usa el mismo contrato de identidad y autorización que en los catálogos, sin sustituir el turno ni el despacho bajo prueba.
+4. Ejecuta los comandos de validación y conserva la evidencia saneada en `artifacts/logs/FEAT-1089/`.
 
 ### `packages/ai-parrot-server/src/parrot/handlers/navigator_access.py` (MODIFY)
 
@@ -177,23 +203,66 @@ async def test_tool_list_failed_evaluation(self) -> None:
 
 **Why** — agent:list y tool:list respetan 401, 403 y 503. Una lista permitida vacía no se repuebla y los elementos del host siguen excluidos.
 
+### `packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py` (MODIFY)
+
+```python
+# occurrences: 1 (grep -Fxc, línea completa)
+# UPDATE — `def _talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:` (verified: packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py:70)
+def _talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
+    """Preparar identidad y permiso del gestor de sesión."""
+# FILL IN: Usar una petición con sujeto, pertenencia, tenant y PDP para el agente y sus herramientas. Mantener las comprobaciones de aislamiento [AC 5]
+```
+
+**Why** — El acceso interno al turno no atraviesa la autenticación HTTP.
+
+### `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py` (MODIFY)
+
+```python
+# occurrences: 1 (grep -Fxc, línea completa)
+# UPDATE — `def _post_handler(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], accept: str = "") -> tuple[Any, Any]:` (verified: packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py:185)
+def _post_handler(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], accept: str = "") -> tuple[Any, Any]:
+    """Vincular la autorización de servidor en la fixture SSE."""
+# FILL IN: Sustituir el éxito vacío del mock de acceso por una decisión que vincule PermissionContext en la petición. Conservar selectores y streaming [AC 5]
+```
+
+**Why** — Un retorno None aislado pierde la identidad que consume el turno.
+
+### `packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py` (MODIFY)
+
+```python
+# occurrences: 1 (grep -Fxc, línea completa)
+# UPDATE — `def view():` (verified: packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py:126)
+def view() -> _FakeAgentTalk:
+    """Crear una vista con petición de servidor para las pruebas de reanudación."""
+# FILL IN: Dar a la vista un usuario y tenant coherentes con la interacción y una decisión por agente. Conservar los casos anónimos y cruzados [AC 5]
+```
+
+**Why** — Un identificador de usuario sin evidencia de sesión no acredita permiso para reanudar.
+
 ### FILL IN checklist
 
 - [ ] `navigator_access.py` — Autorizar acciones y filtrar los catálogos HTTP (AC 4).
 - [ ] `bots.py` — Aplicar la lista permitida al catálogo de agentes y herramientas (AC 4).
 - [ ] `test_chatbothandler_pbac.py` — Actualizar expectativas de acceso de agentes (AC 4).
 - [ ] `test_toollist_pbac.py` — Cubrir fallos y conjunto permitido vacío (AC 4).
+- [ ] `test_agent_tool_manager_scope.py` — Preparar identidad y permiso del gestor de sesión (AC 5).
+- [ ] `test_agenttalk_sse_stream.py` — Vincular la autorización de servidor en la fixture SSE (AC 5).
+- [ ] `test_agenttalk_resume_unit.py` — Proveer petición autorizada para reanudación HITL (AC 5).
 
 ## Acceptance Criteria
 
 - [ ] AC 4 — agent:list y tool:list respetan 401, 403 y 503. Una lista permitida vacía no se repuebla y los elementos del host siguen excluidos.
+- [ ] AC 5 — Las tres suites de AgentTalk conservan sus aserciones positivas con contexto de servidor, pertenencia y permiso concretos. Los casos negativos no reciben esa autorización por defecto.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands
 
 - `pytest tests/handlers/test_chatbothandler_pbac.py tests/handlers/test_toollist_pbac.py -q`
+- `pytest packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py -q`
 
 ## Test Specification
+
+Aislar los dobles por petición. Conservar la cobertura de herramientas privadas, SSE, destinatario, TTL y consumo único. Las pruebas de extremo a extremo de contexto ausente y PDP caído corresponden a TASK-6837.
 
 En ChatbotHandler y ToolList conserva únicamente entradas expresamente permitidas. Sustituye las expectativas de apertura por 503 ante PDP ausente, contexto incompleto, excepción o respuesta mal formada. Conserva la distinción entre denegación individual, lista vacía y error global.
 

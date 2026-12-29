@@ -16,7 +16,7 @@ docs:
 **Date**: 2026-12-27
 **Author**: Jesus Lara
 **Status**: approved
-**Target version**: Próxima versión compatible de AI-Parrot con navigator-auth 1.x
+**Target version**: AI-Parrot con `navigator-auth>=1.1.1,<2`
 
 ## 1. Motivation & Business Requirements
 
@@ -53,7 +53,7 @@ organizaciones y credenciales aun cuando falle una dependencia.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:06010720616e0db69c15786187a6e4907b1fb7af591819480f1591f603cb9850 evaluation_digest=sha256:96ced408db58fb38536e3993aaa05053b5402fc10cc8505d784bf23f3ede5548 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:cc7b46536c119a871974ce2801c33670374b8d22236ec47cef4e4ac23f163740 evaluation_digest=sha256:7308d7e525b5b7b45d45f1ff85a2f0ca67d353e46eb36a8c676bee98756086d0 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -85,7 +85,7 @@ Cliente MCP ← 401 con resource_metadata → GET público → emisor Navigator
 | Administración propia | Sesión propia, `first_party_only()` en operaciones que se reserven al titular | Mantener el control de propietario y las políticas de administración vigentes. |
 | Ruta técnica optativa | Par exacto de recurso aiohttp y verbo registrado, `X-API-KEY` única y opt-in de Navigator | Backend activo, clave vigente, solo esa petición, sin cookie nueva ni identidad humana. |
 | MCP de agentes con Navigator | `AuthMethod.BEARER`, token 3LO validado por el middleware | Audiencia exacta del recurso, permisos por agente y herramienta, misma decisión en el agregado. |
-| MCP con `OAUTH2_EXTERNAL` | Continúa el contrato específico del proveedor por introspección | Reparar descubrimiento. Nunca elegirlo automáticamente al fallar BEARER. |
+| MCP de agentes con `OAUTH2_EXTERNAL` | Introspección del proveedor en cada petición protegida, incluso con sesión abierta | Exigir usuario y audiencia del proveedor. Sin caché positiva ni sustitución automática de BEARER. |
 | A2A, MS Agent SDK, MCP autónomo y LiveAvatar | Mantienen su propio protocolo | Inventariar exclusiones y comprobar que su credencial no da acceso a un agente protegido. |
 
 **Transporte y errores.** Antes de Navigator, en la superficie gestionada por AI-Parrot,
@@ -162,11 +162,11 @@ arriba y el cableado de validación indicado en §3. Sin tablas propias ni SDK n
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Dependencias | R2 | Restricciones existentes — verified: `pyproject.toml:199` | AC 1 | Ajustar manifiestos y regenerar lock | ~5 |
+| M1: Dependencias | R2 | Restricciones existentes — verified: `pyproject.toml:199` | AC 1 | Ajustar manifiestos, regenerar lock y verificar resolución | ~5 |
 | M2: PDP | R5 | `PDP(evaluator=...)` — `packages/ai-parrot/pyproject.toml:116` | AC 2 | Inyección por constructor | ~2 |
 | M3: Identidad | R7 | `permission_context_for` — verified: `packages/ai-parrot-server/src/parrot/handlers/caller_context.py:29`. Does NOT Exist `guard_navigator_credentials` (query: `rg 'def guard_navigator_credentials' packages`) | AC 3, AC 4, AC 10 | Filtro de transporte, identidad por petición y guía | ~115 |
 | M4: Autorización HTTP | R7 | `ToolManager` — verified: `packages/ai-parrot/src/parrot/tools/manager.py:2042`. Does NOT Exist `protected_dispatch` (query: `rg 'def protected_dispatch' packages`) | AC 4, AC 5 | Vincular decisión a turno e invocación | ~110 |
-| M5: Descubrimiento MCP | R7 | PRM — verified: `packages/ai-parrot-server/src/parrot/mcp/oauth_server.py:648`. Does NOT Exist `register_mount_metadata` (query: `rg 'def register_mount_metadata' packages`) | AC 6 | Registro selectivo y reto | ~50 |
+| M5: Descubrimiento MCP | R7 | PRM — verified: `packages/ai-parrot-server/src/parrot/mcp/oauth_server.py:648`. Does NOT Exist `register_mount_metadata` (query: `rg 'def register_mount_metadata' packages`) | AC 6, AC 7 | Registro selectivo, reto e introspección por petición | ~50 |
 | M6: Delegación MCP | R7 | `PBACGuard` — verified: `packages/ai-parrot-server/src/parrot/mcp/principal_guard.py:459`. Does NOT Exist `require_mount_grant` (query: `rg 'def require_mount_grant' packages`) | AC 6, AC 7 | Adaptación de principal y permisos | ~85 |
 | M7: WebSockets | R7 | `TokenValidator` — verified: `packages/ai-parrot/src/parrot/core/ws_auth.py:77`. Does NOT Exist `validate_navigator_token` (query: `rg 'def validate_navigator_token' packages`) | AC 8 | Validar mediante IdP de la aplicación | ~65 |
 | M8: Dispositivo | R2 | Opciones CLI y perfiles — verified: `packages/ai-parrot/src/parrot/cli/login.py:422` | AC 9 | Valores predeterminados y ayuda | ~5 |
@@ -182,7 +182,7 @@ Totals: 9 modules — reuse 2 · stdlib/platform 0 · dependency 1 · single cha
 | M2 | yes | Constructor y resultado sin cambiar ABI | — |
 | M3 | no | 400/401/403/503 según §2 | Revisar orden de middleware, exclusiones y pertenencia |
 | M4 | no | Contexto aislado y denegación antes del despacho | Verificar todas las ramas de streaming y reanudación |
-| M5 | yes | Registrar solo GET de PRM, comprobar el enlace del 401 | — |
+| M5 | no | Registrar solo GET de PRM y comprobar el enlace del 401 | Aislar el comportamiento del validador externo en ambos montajes |
 | M6 | no | Adaptador en BEARER, PBAC canónico | Revisar el ciclo de vida de sesiones y tareas MCP |
 | M7 | no | Mismo IdP en handshake y primer mensaje | Revisar compatibilidad de validadores inyectados |
 | M8 | yes | Aplicar los valores de §3 y respetar opciones explícitas | — |
@@ -198,7 +198,8 @@ de la comprobación de AgentTalk y los parámetros de petición de WS indicados.
   `packages/ai-parrot/pyproject.toml`,
   `packages/ai-parrot-server/pyproject.toml`,
   `packages/parrot-formdesigner/pyproject.toml`,
-  `uv.lock`
+  `uv.lock`,
+  `packages/ai-parrot-server/tests/unit/test_navigator_auth_lock.py`
 - **Depends on**: Ninguno.
 
 **Interface Skeleton** (contrato declarativo, sin API Python)
@@ -207,6 +208,7 @@ de la comprobación de AgentTalk y los parámetros de petición de WS indicados.
   El piso excluye 1.0.x por la inyección SQL previa a la autenticación que corrige 1.1.0.
 - `navigator-session>=1.2.0` en raíz y core. Mantener extras y marcadores de navigator-api y verificar 4.0.1.
 - Regenerar `uv.lock` con uv. Revisar cambios transitivos y comentarios obsoletos. No apuntar a checkouts locales.
+- Probar los cuatro manifiestos y el lock con `tomllib` y `packaging` ya declarado por el servidor. Verificar los límites, el extra passkey y las versiones resueltas sin consultar la instalación activa.
 
 ### Module 2: PDP compartido
 
@@ -260,7 +262,9 @@ permite presentar la clave. Navigator decide su validez. Usar el resolver de
 `handlers/scope.py` antes de construir el contexto. Descartar los valores de
 respaldo de `permission_context_for` cuando falta pertenencia. Rechazar toda
 delegación sin recurso esperado, cliente autorizado, revocación verificable o
-coincidencia de sujeto. Integrar la lista de verificación de §7 en la guía.
+coincidencia de sujeto. Verificar la autorización del cliente para ese recurso con
+evidencia de servidor de Navigator. Un `client_id` presente por sí solo no prueba
+autorización. Integrar la lista de verificación de §7 en la guía.
 
 ### Module 4: HTTP protegido y ejecución
 
@@ -272,6 +276,9 @@ coincidencia de sujeto. Integrar la lista de verificación de §7 en la guía.
   `tests/handlers/test_chatbothandler_pbac.py`,
   `tests/handlers/test_toollist_pbac.py`,
   `packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py`,
+  `packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py`,
+  `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py`,
+  `packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py`,
   `packages/ai-parrot-server/src/parrot/handlers/navigator_access.py`,
   `packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py`
 - **Depends on**: M2 y M3.
@@ -323,6 +330,11 @@ La comprobación invoca directamente la política de ejecución y el scope aplic
 Preservar los controles adicionales del resolver y el comportamiento fuera del
 turno protegido. No depender de un resolver por defecto permisivo.
 
+Preparar en TASK-6830 las fixtures de gestor, SSE y reanudación que consumen
+TASK-6831 a TASK-6834. Las pruebas positivas deben vincular el contexto de servidor,
+usuario, pertenencia y PDP permisivo para la acción concreta. Mantener casos negativos
+sin contexto y con denegación. No introducir excepciones de producción para los dobles.
+
 ### Module 5: Metadatos de recurso MCP
 
 - **Path**: `packages/ai-parrot-server/src/parrot/mcp/agent_mount.py`,
@@ -354,6 +366,14 @@ Envolver las respuestas y excepciones 401 de esas rutas en el filtro exterior M3
 para añadir el reto si falta, sin perder errores de Navigator. No registrar
 registro dinámico, autorización ni canje local. Alias, prefijos y configuración
 se resuelven al iniciar, sin modificar la plantilla compartida.
+
+En TASK-6838, `AgentMCPMount.setup` desactiva la caché en cada instancia de
+`ExternalOAuthValidator` del agente y del agregado antes de registrar las rutas.
+Usar una opción privada por instancia que `get_token_info` respete tanto en lectura
+como en escritura. Conservar firmas y comportamiento del MCP autónomo. No vaciar
+una caché compartida por petición. TASK-6839 exige el resultado de esa introspección
+antes de resolver el principal. Un token inactivo devuelve 401 con PRM y un error de
+validación impide el despacho. Nunca reutilizar una decisión previa.
 
 ### Module 6: Principal y autorización MCP
 
@@ -409,7 +429,8 @@ ni tokens. El almacenamiento de sesión no conserva decisiones de autorización.
   `packages/ai-parrot-server/tests/handlers/test_voice_ws_auth.py`,
   `packages/ai-parrot-server/tests/handlers/test_user_socket_manager.py`,
   `packages/ai-parrot-integrations/tests/voice/test_voice_ws_require_auth.py`,
-  `packages/ai-parrot-server/src/parrot/handlers/stream.py`
+  `packages/ai-parrot-server/src/parrot/handlers/stream.py`,
+  `packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py`
 - **Depends on**: M1 y M4 por la entrada de stream.
 
 **Interface Skeleton**
@@ -493,9 +514,9 @@ sub-worktrees de tarea. Las flechas apuntan al requisito.
 | M6 | M3, M5 | Identidad y recurso anunciado por montaje |
 | M7 | M1, M4 | Validación de Navigator y ciclo de vida protegido del stream |
 
-M1, M8 y M9 pueden comenzar en paralelo. M1 es exclusivo (`parallel: false`)
+M1, M8 y M9 no tienen dependencias previas. M1 es exclusivo (`parallel: false`)
 por el lock. Serializar cambios en `navigator_access.py` (M3/M4/M5), `stream.py`
-(M4/M7), `agent_mount.py` y `transports/base.py` (M5/M6).
+y `test_saas_auth_hardening.py` (TASK-6836 → TASK-6843), `agent_mount.py` y `transports/base.py` (M5/M6).
 M3 entrega el arnés de integración que amplían M4 y M6. La guía forma parte de M3
 y se coteja al cerrar el conjunto. Sin otra spec previa pendiente. El ensayo con
 la plataforma y la base compartida queda fuera del worktree.
@@ -506,8 +527,9 @@ la plataforma y la base compartida queda fuera del worktree.
 
 | Test | Module | Description |
 |---|---|---|
+| `test_navigator_auth_lock` | M1 | Leer el workspace y las entradas de uv.lock. Fallar si falta una distribución, cambia un límite o extra obligatorio o se resuelve una versión incompatible, aunque la instalación local sea válida. |
 | `test_transport_rejected_before_backend` | M3 | URL codificada, duplicados, mezcla de clave y sesión o Bearer, ruta o método incorrecto. Contador del backend a cero. |
-| `test_request_identity_requires_membership` | M3 | Usuario contradictorio, varios programas, organización ajena, claim de tenant sin respaldo y ausencia de revocación. |
+| `test_request_identity_requires_membership` | M3 | Usuario contradictorio, varios programas, organización ajena, claim de tenant sin respaldo y ausencia de revocación. Comparar un cliente autorizado con otro sin permiso para el mismo recurso y audiencia. |
 | `test_protected_dispatch_denies_before_effect` | M4 | PDP ausente, contexto incompleto, excepción, lista vacía, fallo de filtrado y revocación entre catálogo y ejecución. Probar función simple, herramienta, remoto y reanudación. |
 | `test_mount_metadata_registration` | M5 | Una ruta PRM por recurso, prefijo externo, Host no confiable, colisión y ausencia de endpoints emisores. |
 | `test_grant_is_not_a_role` | M6 | Scope con nombre de rol, permiso interno sin scope, identidad de máquina, cruce de sesión y cliente. Denegar por ambas rutas MCP. |
@@ -518,12 +540,14 @@ la plataforma y la base compartida queda fuera del worktree.
 
 | Prueba | Evidencia observable |
 |---|---|
-| Instalación limpia y arranque | En checkout desechable y entorno separado, lock verificado, importación de las tres distribuciones consumidoras, passkey instalado, arranque de AuthHandler, Guardian y PDP. Setup repetido conserva evaluador antes y después de startup. |
+| Instalación limpia y arranque | TASK-6824 adjunta la evidencia de instalación de §4. TASK-6825 verifica el arranque de AuthHandler, Guardian y PDP. Setup repetido conserva evaluador antes y después de startup. |
 | Políticas y claves | Ejercitar ambos nombres de URI de identidades, usuarios propietarios y terceros. APIKeyAuth activo e inactivo. Solo el POST de prueba con clave válida funciona sin crear sesión. |
 | Agente, chat, catálogo y streaming | Sesión propia válida y 3LO autorizado. Repetir con usuario ajeno y con PDP caído. SSE, NDJSON, chunked y WS. Sin respuesta de éxito anticipada, conexiones externas, efectos ni historial nuevo al denegar. |
 | Montaje real aiohttp | `AgentMCPMount.setup()` con AuthHandler y sin registro manual. Seguir el enlace exacto del 401 hasta un 200 y verificar resource, issuer y scopes. Comprobar agente, agregado y proveedor externo. |
 | Sesiones MCP y concurrencia | Dos clientes, dos tenants y el mismo usuario. Cambiar permiso entre lista y llamada, repetir contra el agregado y probar GET/DELETE cruzados. Tras cancelación, el siguiente turno no hereda contexto. |
-| CLI, UI y salida | Interceptar formularios de dispositivo y canje con servidor local. Probar resource idéntico, ausente e inválido antes de enviar. Cubrir PKCE, selección explícita, MFA, scopes rechazados y ausencia de Bearer de entrada en solicitudes del proveedor. |
+| `test_external_mount_rechecks_revocation` | TASK-6842 prueba agente y agregado con el validador real y proveedor aiohttp local. Tras inicializar, dos llamadas con idéntico token, sesión y reloj. Introspección activa y después inactiva. Dos consultas adicionales, una ejecución total, segundo resultado 401 con PRM. Repetir con error del proveedor y sin efectos adicionales. |
+| `test_stream_ws_rechecks_each_turn` | TASK-6843 abre un WS real y completa un turno. Antes del siguiente, revocar, retirar firma o simular caída del IdP por separado. Exigir error de protocolo y cierre sin segundo despacho ni escritura. Otro socket válido funciona sin heredar contexto. |
+| CLI, UI y salida | Interceptar formularios de dispositivo y canje con servidor local. Probar resource idéntico, ausente e inválido antes de enviar. Cubrir PKCE, selección explícita, MFA, scopes rechazados y ausencia de Bearer de entrada en solicitudes del proveedor. Si se pide `default read` y solo se concede `read`, comprobar que la CLI guarda únicamente `read`. |
 
 ### Validation Contract
 
@@ -531,6 +555,15 @@ runners:
 - kind: pytest
   tests:
   - packages/ai-parrot/tests/auth/test_pbac_setup.py
+  - packages/ai-parrot-server/tests/unit/test_navigator_auth_lock.py
+  - packages/ai-parrot/tests/tools/test_ambient_context.py
+  - packages/ai-parrot/tests/tools/test_request_tool_enforcement.py
+  - packages/ai-parrot/tests/tools/test_tooldefinition_enforcement.py
+  - packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py
+  - packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py
+  - packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py
+  - packages/ai-parrot-server/tests/mcp/test_agent_mount_config.py
+  - packages/ai-parrot-server/tests/mcp/test_streamable_http.py
   - tests/handlers/test_chatbothandler_pbac.py
   - tests/handlers/test_toollist_pbac.py
   - packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py
@@ -562,6 +595,22 @@ exigen apertura al fallar, manteniendo controles positivos y el arranque heredad
 Usar un espía para comprobar **cero invocaciones** y otro para el proveedor saliente.
 Guardar evidencias saneadas en `artifacts/logs/FEAT-1089/`.
 
+**Cobertura de cierre.** Tras implementar todas las tareas, cotejar los informes
+de merge y feature con las 26 rutas pytest y la prueba Vitest de §4. No aceptar
+omisiones. Si el selector busca la ruta de Vitest desde la raíz y la omite, incluir
+`--task-file sdd/tasks/active/TASK-6847-nav-device-ui.md` en la selección del nivel
+correspondiente (usar `completed/` tras finalizarla) o adjuntar la ejecución explícita
+de `pnpm exec vitest run src/lib/auth-sdk/config.test.ts` desde `packages/ai-parrot-server/ui`.
+
+**Instalación obligatoria para AC 1.** Usar una copia desechable de los cambios
+con entorno nuevo y sin `PYTHONPATH` heredado, fuera del checkout y de los worktrees.
+Ejecutar `uv lock --check` y `uv sync --frozen --no-editable --package ai-parrot-server --package parrot-formdesigner --extra passkey`
+solo en esa copia. Con su intérprete aislado, importar `parrot`, `parrot.server`,
+`parrot_formdesigner`, `navigator_auth.backends.passkey` y `webauthn`.
+Registrar en `artifacts/logs/FEAT-1089/clean-install.log` la huella del lock,
+comandos, resultados, origen de los módulos y versiones instaladas frente al lock.
+Bloquear el cierre si hay discrepancias, instalación local ajena o falta evidencia.
+
 **Ensayo de preproducción obligatorio para habilitar delegación.** En un entorno
 aislado y con dos clientes públicos registrados, ejecutar descubrimiento, consentimiento,
 redirección, PKCE S256, canje y llamada real. Repetir con cancelación de consentimiento,
@@ -571,16 +620,16 @@ tiene evidencia propia y queda fuera de las pruebas deterministas.
 
 ## 5. Acceptance Criteria
 
-- [ ] **AC 1**. Lock reproducible y limpio con los intervalos M1, passkey y navigator-api 4.0.1 comprobados en entorno separado.
+- [ ] **AC 1**. Prueba de manifiestos y lock aprobada. Evidencia de §4 con instalación congelada independiente, `navigator-auth[passkey]>=1.1.1,<2`, `navigator-session>=1.2.0` y `navigator-api==4.0.1`.
 - [ ] **AC 2**. El PDP conserva el evaluador público después del arranque. Se auditan nombres, URIs y decisiones efectivas. Ningún permiso administrativo adicional se activa por defecto.
 - [ ] **AC 3**. La matriz de transporte de §2 se cumple con y sin APIKeyAuth. La prueba positiva técnica no deja sesión y su clave nunca abre una ruta humana.
 - [ ] **AC 4**. Sesión válida y delegación autorizada funcionan. Contexto ausente, rol inventado, tenant ambiguo o cruzado, scope insuficiente y token de máquina se rechazan.
 - [ ] **AC 5**. PDP caído o denegación impiden efectos, incluso en streaming, listas, reanudaciones y llamadas directas. Sin filtración entre peticiones concurrentes.
 - [ ] **AC 6**. Cada 401 MCP enlaza a su PRM público. El recurso coincide con autorización, canje y audiencia. No aparece un segundo emisor.
-- [ ] **AC 7**. Misma decisión por herramienta directa y agregada. Sesiones aisladas, token revocado o de audiencia incorrecta rechazado sin caché positiva. Guardar evidencia 3LO antes de activar el perfil.
-- [ ] **AC 8**. WS de stream, usuario y voz rechazan firma inválida, revocación y validación indisponible. Ninguna identidad técnica hereda privilegios humanos.
+- [ ] **AC 7**. Misma decisión por herramienta directa y agregada. Sesiones aisladas. BEARER y OAUTH2_EXTERNAL rechazan audiencia incorrecta y revocación en la siguiente petición sin caché positiva. Verificar los contadores de §4. Guardar evidencia 3LO antes de activar el perfil.
+- [ ] **AC 8**. WS de stream, usuario y voz rechazan firma inválida, revocación y validación indisponible. Verificar en stream el cierre antes del segundo turno de §4. Ninguna identidad técnica hereda privilegios humanos.
 - [ ] **AC 9**. CLI y UI respetan registro y scopes. El canje externo conserva el recurso configurado y usa exclusivamente las credenciales de su proveedor.
-- [ ] **AC 10**. Pasan el contrato de validación y `parrot sdd techwiki check`. La guía incluye matriz de acceso, configuración, dependencias, corte y restauración. Sin símbolos, archivos o dependencias fuera de §3, §6 y §7.
+- [ ] **AC 10**. Pasan el contrato de validación y `parrot sdd techwiki check`. La guía incluye matriz de acceso, configuración, dependencias y restauración. Solo comprobación previa de migraciones. Toda ejecución requiere ventana autorizada, escrituras detenidas y respaldo verificado. Sin símbolos, archivos o dependencias fuera de §3, §6 y §7.
 
 
 ## 6. Codebase Contract
@@ -648,6 +697,7 @@ su módulo inicial. Los sitios compartidos siguen el orden de Worktree Strategy.
 | `packages/ai-parrot-server/pyproject.toml` | MODIFY | `"navigator-auth[passkey]>=0.28.9",` | `packages/ai-parrot-server/pyproject.toml:99` | 1 | M1 |
 | `packages/parrot-formdesigner/pyproject.toml` | MODIFY | `"navigator-auth>=0.28.0",  # FEAT-241 API; 0.28.0 builds on Python 3.13+` | `packages/parrot-formdesigner/pyproject.toml:43` | 1 | M1 |
 | `uv.lock` | MODIFY | `name = "navigator-auth"` | `uv.lock:8986` | 1 | M1 |
+| `packages/ai-parrot-server/tests/unit/test_navigator_auth_lock.py` | CREATE | — | — | — | M1 |
 | `packages/ai-parrot/src/parrot/auth/pbac.py` | MODIFY | `pdp = PDP(storage=yaml_storage)` | `packages/ai-parrot/src/parrot/auth/pbac.py:268` | 1 | M2 |
 | `packages/ai-parrot/tests/auth/test_pbac_setup.py` | MODIFY | `def test_setup_pbac_is_idempotent_per_app(sample_policies_dir: Path):` | `packages/ai-parrot/tests/auth/test_pbac_setup.py:163` | 1 | M2 |
 | `app.py` | MODIFY | `auth = AuthHandler()` | `app.py:298` | 1 | M3 |
@@ -659,6 +709,9 @@ su módulo inicial. Los sitios compartidos siguen el orden de Worktree Strategy.
 | `tests/handlers/test_chatbothandler_pbac.py` | MODIFY | `class TestChatbotHandlerPBAC:` | `tests/handlers/test_chatbothandler_pbac.py:14` | 1 | M4 |
 | `tests/handlers/test_toollist_pbac.py` | MODIFY | `class TestToolListPBAC:` | `tests/handlers/test_toollist_pbac.py:18` | 1 | M4 |
 | `packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py` | MODIFY | `class TestStreamRoutesRejectAnonymous:` | `packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py:184` | 1 | M4 |
+| `packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py` | MODIFY | `def _talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:` | `packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py:70` | 1 | M4 |
+| `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py` | MODIFY | `def _post_handler(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], accept: str = "") -> tuple[Any, Any]:` | `packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py:185` | 1 | M4 |
+| `packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py` | MODIFY | `def view():` | `packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py:126` | 1 | M4 |
 | `packages/ai-parrot-server/src/parrot/mcp/agent_mount.py` | MODIFY | `def setup(self, app: web.Application) -> web.Application:` | `packages/ai-parrot-server/src/parrot/mcp/agent_mount.py:344` | 1 | M5 |
 | `packages/ai-parrot-server/src/parrot/mcp/oauth_server.py` | MODIFY | `async def _handle_protected_resource_metadata(self, request: web.Request) -> web.Response:` | `packages/ai-parrot-server/src/parrot/mcp/oauth_server.py:648` | 1 | M5 |
 | `packages/ai-parrot-server/src/parrot/mcp/transports/base.py` | MODIFY | `def _resource_metadata_url(self, request: web.Request) -> str:` | `packages/ai-parrot-server/src/parrot/mcp/transports/base.py:282` | 1 | M5 |
@@ -669,7 +722,7 @@ su módulo inicial. Los sitios compartidos siguen el orden de Worktree Strategy.
 | `packages/ai-parrot-server/tests/mcp/test_principal_resolution.py` | MODIFY | `class TestPrincipalResolution:` | `packages/ai-parrot-server/tests/mcp/test_principal_resolution.py:65` | 1 | M6 |
 | `packages/ai-parrot-server/tests/mcp/test_pbac_guard.py` | MODIFY | `class TestPBACGuard:` | `packages/ai-parrot-server/tests/mcp/test_pbac_guard.py:130` | 1 | M6 |
 | `packages/ai-parrot/src/parrot/core/ws_auth.py` | MODIFY | `async def validate(self, token: str) -> Optional[AuthenticatedUser]:` | `packages/ai-parrot/src/parrot/core/ws_auth.py:77` | 1 | M7 |
-| `packages/ai-parrot-server/src/parrot/handlers/user.py` | MODIFY | `async def _validate_token(self, token: str, *, request: web.Request) -> Optional[Dict[str, Any]]:` | `packages/ai-parrot-server/src/parrot/handlers/user.py:179` | 1 | M7 |
+| `packages/ai-parrot-server/src/parrot/handlers/user.py` | MODIFY | `async def _validate_token(self, token: str) -> Optional[Dict[str, Any]]:` | `packages/ai-parrot-server/src/parrot/handlers/user.py:179` | 1 | M7 |
 | `packages/ai-parrot-server/src/parrot/handlers/voice_ws.py` | MODIFY | `async def _authenticate(` | `packages/ai-parrot-server/src/parrot/handlers/voice_ws.py:233` | 1 | M7 |
 | `packages/ai-parrot-integrations/src/parrot/voice/handler.py` | MODIFY | `async def _authenticate_from_protocol(` | `packages/ai-parrot-integrations/src/parrot/voice/handler.py:1096` | 1 | M7 |
 | `packages/ai-parrot-server/tests/handlers/test_voice_ws_auth.py` | MODIFY | `async def test_voice_ws_subprotocol_echoes_jwt_only(aiohttp_client: Any) -> None:` | `packages/ai-parrot-server/tests/handlers/test_voice_ws_auth.py:195` | 1 | M7 |
@@ -720,11 +773,10 @@ su módulo inicial. Los sitios compartidos siguen el orden de Worktree Strategy.
    `auth.clients`, incluidos NavigatorToolkit, FormDesigner y PostgreSQL. Comprobar
    dependencias de columnas retiradas, integridad de tenants y vista de usuarios.
    Inventariar clientes, grants, scopes y redirecciones sin exportar secretos al repo.
-   Ejecutar `navauth self upgrade --check`. Un resultado pendiente debe quedar
-   explicado en el plan de migración. Probar restauración de la copia.
-   **Antes de desplegar 1.1.1** ejecutar `navauth self upgrade`, aunque ninguna ruta
-   active las funciones nuevas: el código lee las columnas de `identity/010_api_keys_rotation.sql`
-   e `identity/011_azure_identity_tenant.sql` (sin `011` el token exchange de Azure falla con 400).
+   Ejecutar únicamente `navauth self upgrade --check`. Inventariar pendientes,
+   revisar cambios de checksum y ensayar la restauración en un entorno aislado.
+   No aplicar migraciones en esta fase. Sin selección explícita se incluyen todos
+   los conjuntos, incluido `oauth2/002`.
    Los enlaces Azure sin evidencia de tenant deben volver a vincularse para autenticar tokens
    de recurso Entra, y todo reemplazo propio de `api_keys_admin_access` debe permitir
    `apikey:rotate` a quien rote claves ajenas.
@@ -741,15 +793,20 @@ su módulo inicial. Los sitios compartidos siguen el orden de Worktree Strategy.
    `conditions` (incluidas las de `policies/`): ahora se aplican en la decisión principal.
    Actualizar los clientes que dependan de las respuestas 401 o 412 del login por contraseña,
    que pasan a ser 403.
-3. **Corte coordinado**. Solo con ensayo y autorización operativa, detener escrituras,
-   respaldar y aplicar las migraciones de plataforma. `oauth2/002` retira columnas
+3. **Corte coordinado**. Solo tras ensayo y autorización operativa, dentro de la
+   ventana, detener escrituras, crear el respaldo de corte y verificarlo. Abortar si falta
+   cualquiera de estas garantías. Solo entonces ejecutar `navauth self upgrade`
+   antes de arrancar 1.1.1. Confirmar `identity/010_api_keys_rotation.sql`
+   e `identity/011_azure_identity_tenant.sql` incluso con los nuevos perfiles
+   desactivados. Sin `011` el canje de Azure falla con 400. `oauth2/002` retira columnas
    e invalida credenciales previas. Recrear clientes en `auth.oauth_clients`,
    redistribuir identificadores, rotar claves necesarias y repetir consentimiento.
    Repetir el chequeo sin pendientes, probar login, MFA, aislamiento y revocación
    antes de abrir tráfico. Ver [guía de plataforma 1.0.0](https://github.com/phenobarbital/navigator-auth/blob/a668bae83a67b264613883fe803d11ed3218de47/docs/upgrade-1.0/plataforma.md).
 4. **Abortar** ante cualquier acceso indebido, revocación sin comprobar, consumidor
    incompatible o prueba crítica fallida. Antes de migrar, volver a la imagen anterior.
-   Tras `oauth2/002`, aislar tráfico, restaurar base e imágenes compatibles y reconciliar
+   Tras aplicar cambios destructivos o ante estado parcial incierto, aislar tráfico,
+   restaurar base e imágenes compatibles y reconciliar
    escrituras posteriores al respaldo. Revertir auth antes de session. Repetir pruebas.
 
 ## Decisions
@@ -771,7 +828,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:06010720616e0db69c15786187a6e4907b1fb7af591819480f1591f603cb9850 evaluation_digest=sha256:96ced408db58fb38536e3993aaa05053b5402fc10cc8505d784bf23f3ede5548 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:cc7b46536c119a871974ce2801c33670374b8d22236ec47cef4e4ac23f163740 evaluation_digest=sha256:7308d7e525b5b7b45d45f1ff85a2f0ca67d353e46eb36a8c676bee98756086d0 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -822,10 +879,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:96ced408db58fb38536e3993aaa05053b5402fc10cc8505d784bf23f3ede5548",
+  "evaluation_digest": "sha256:7308d7e525b5b7b45d45f1ff85a2f0ca67d353e46eb36a8c676bee98756086d0",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:06010720616e0db69c15786187a6e4907b1fb7af591819480f1591f603cb9850",
+  "input_digest": "sha256:cc7b46536c119a871974ce2801c33670374b8d22236ec47cef4e4ac23f163740",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -875,3 +932,4 @@ Status: skipped (entrada directa mediante informe técnico, sin brainstorm o pro
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-27 | Codex | Especificación inicial derivada del informe de compatibilidad. |
+| 0.2 | 2026-12-29 | Codex | Revisión de aceptación para 1.1.1, corte coordinado, revocación por petición y turno, fixtures y selección de regresiones. |

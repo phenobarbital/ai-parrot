@@ -71,8 +71,6 @@ TASK-6828 aporta protected_dispatch y el enlace local de manager.py.
 
 No alteres la firma pública execute_tool ni dupliques el callback en el observador. Comprueba la rama de cache antes de entregar un resultado reutilizado. El ensayo con revocación y espías está asignado a TASK-6837.
 
-Regresión específica obligatoria además del contrato común — `pytest packages/ai-parrot/tests/tools/test_request_tool_enforcement.py packages/ai-parrot/tests/tools/test_tooldefinition_enforcement.py -q`. Conservar el resultado con la evidencia de esta tarea.
-
 Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las dependencias. Los símbolos señalados como altas se incorporan en el módulo indicado. No registrar tokens, argumentos ni secretos.
 
 ## Implementation Blueprint
@@ -107,6 +105,7 @@ async def _execute_tool_impl( self, tool_name: str, parameters: Dict[str, Any], 
 ## Validation Commands
 
 - `pytest tests/handlers/test_toollist_pbac.py -q`
+- `pytest packages/ai-parrot/tests/tools/test_request_tool_enforcement.py packages/ai-parrot/tests/tools/test_tooldefinition_enforcement.py -q`
 
 ## Test Specification
 

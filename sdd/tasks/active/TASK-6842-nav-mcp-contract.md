@@ -20,6 +20,7 @@ M6: Delegación MCP · Adaptación de principal y permisos · AC 6, AC 7. La est
 
 - Monta AgentMCPMount y AuthHandler en el arnés de M3. Usa dos clientes públicos sintéticos, dos tenants y un sujeto compartido. Sigue el reto y verifica resource, audiencia, exclusión de claves y scopes por operación en agente y agregado.
 - Ambos caminos rechazan con el mismo criterio y cero invocaciones. No se monta emisor secundario. El ensayo 3LO real se documenta como condición operativa separada.
+- Probar la revocación inmediata de OAUTH2_EXTERNAL en agente y agregado con proveedor aiohttp local y el validador real de TASK-6838.
 
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
@@ -34,6 +35,7 @@ M6: Delegación MCP · Adaptación de principal y permisos · AC 6, AC 7. La est
 ### Verified Imports
 
 ```python
+from typing import Any  # biblioteca estándar
 from parrot.mcp.agent_mount import AgentMCPMount  # packages/ai-parrot-server/tests/mcp/test_agent_mount.py:5
 from parrot.mcp.config import AgentMCPMountConfig, MCPServerConfig  # packages/ai-parrot-server/src/parrot/mcp/agent_mount.py:51
 from parrot.mcp.config import AuthMethod, MCPServerConfig  # packages/ai-parrot-server/tests/mcp/test_prm_metadata.py:8
@@ -85,7 +87,8 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 
 1. Monta AgentMCPMount y AuthHandler en el arnés de M3. Usa dos clientes públicos sintéticos, dos tenants y un sujeto compartido. Sigue el reto y verifica resource, audiencia, exclusión de claves y scopes por operación en agente y agregado. Motivo — Los tests de principal por separado no prueban la cadena completa del montaje con middleware.
 2. Repite listado, lectura, ejecución y reutilización de sesión con audiencia errónea, jti revocado, fallo del almacén, cliente cambiado, cancelación y roles inventados. Prueba rotación y revocación en la siguiente petición sin esperar TTL. Es la comprobación de AC 7.
-3. Ejecuta los comandos de validación y conserva la evidencia saneada en `artifacts/logs/FEAT-1089/`.
+3. Añade test_external_mount_rechecks_revocation con la matriz de §4. Mide desde el final de initialize para excluir el tráfico de creación de sesión.
+4. Ejecuta los comandos de validación y conserva la evidencia saneada en `artifacts/logs/FEAT-1089/`.
 
 ### `packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py` (MODIFY)
 
@@ -95,7 +98,11 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 # El archivo no existe en la base. Si cambia la firma, reconciliar con la tarea creadora.
 async def test_delegated_mount_session_isolation() -> None:
     """Probar reto, catálogo, ejecución y rechazo cruzado en ambas rutas."""
-# FILL IN: Repite listado, lectura, ejecución y reutilización de sesión con audiencia errónea, jti revocado, fallo del almacén, cliente cambiado, cancelación y roles inventados [AC 7]
+# FILL IN: Cubrir audiencia, scopes y vinculación de la sesión Navigator [AC 7]
+
+async def test_external_mount_rechecks_revocation(aiohttp_client: Any) -> None:
+    """Medir dos introspecciones y una sola ejecución en cada montaje externo."""
+# FILL IN: Usar el proveedor local activo y después inactivo con la misma sesión [AC 7]
 ```
 
 **Why** — Ambos caminos rechazan con el mismo criterio y cero invocaciones. No se monta emisor secundario. El ensayo 3LO real se documenta como condición operativa separada.
@@ -107,6 +114,7 @@ async def test_delegated_mount_session_isolation() -> None:
 ## Acceptance Criteria
 
 - [ ] AC 7 — Ambos caminos rechazan con el mismo criterio y cero invocaciones. No se monta emisor secundario. El ensayo 3LO real se documenta como condición operativa separada.
+- [ ] AC 7 — Por montaje externo, dos tools/call con igual token y sesión producen dos introspecciones y una única ejecución. Tras revocación, 401 con PRM. Si el proveedor falla, cero efectos nuevos.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands
@@ -114,6 +122,8 @@ async def test_delegated_mount_session_isolation() -> None:
 - `pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py packages/ai-parrot-server/tests/mcp/test_pbac_guard.py -q`
 
 ## Test Specification
+
+Parametriza ruta directa y agregada. Tras initialize toma los contadores de referencia. Mantén reloj, token y Mcp-Session-Id constantes. Responde activo con usuario, permisos, audiencia válida y expiración futura, después inactivo. Repite con error del proveedor en la segunda consulta. No sustituyas validate_token ni get_token_info. Verifica que el reto apunta al PRM del montaje.
 
 Repite listado, lectura, ejecución y reutilización de sesión con audiencia errónea, jti revocado, fallo del almacén, cliente cambiado, cancelación y roles inventados. Prueba rotación y revocación en la siguiente petición sin esperar TTL.
 

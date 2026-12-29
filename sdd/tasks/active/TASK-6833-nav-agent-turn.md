@@ -74,8 +74,6 @@ TASK-6829 aporta comprobación obligatoria en el despacho protegido. TASK-6832 a
 
 Al resolver permission_context_for no sustituyas un fallo por None. El callback debe exigir simultáneamente scope de operación y decisión PBAC en cada invocación.
 
-Regresión específica obligatoria además del contrato común — `pytest packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py -q`. Conservar el resultado con la evidencia de esta tarea.
-
 Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las dependencias. Los símbolos señalados como altas se incorporan en el módulo indicado. No registrar tokens, argumentos ni secretos.
 
 ## Implementation Blueprint
@@ -110,6 +108,7 @@ async def _post_with_agent( self, agent: AbstractBot, *, data: Dict[str, Any], a
 ## Validation Commands
 
 - `pytest tests/handlers/test_chatbothandler_pbac.py tests/handlers/test_toollist_pbac.py -q`
+- `pytest packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py -q`
 
 ## Test Specification
 

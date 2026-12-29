@@ -16,10 +16,10 @@ El entorno local y uv.lock resuelven versiones distintas. La instalación limpia
 
 **Ladder**: R2 · reuses Restricciones existentes — verified: `pyproject.toml:199` · est. 5 LOC
 
-M1: Dependencias · Ajustar manifiestos y regenerar lock · AC 1. La estimación corresponde al módulo completo.
+M1: Dependencias · Ajustar manifiestos, regenerar lock y verificar resolución · AC 1. La estimación corresponde al módulo completo.
 
 - Ajusta los límites de raíz, core, servidor y FormDesigner. Conserva los marcadores de plataforma de navigator-api y el extra passkey. Regenera el lock desde un checkout desechable y revisa cambios transitivos.
-- Auth 1.x, session >=1.2.0 y API 4.0.1 reproducibles. Ninguna referencia local, secreto o actualización ajena en el lock.
+- `navigator-auth>=1.1.1,<2`, `navigator-session>=1.2.0` y `navigator-api==4.0.1` reproducibles, con passkey en el servidor. Ninguna referencia local, secreto o actualización ajena en el lock.
 - El piso de navigator-auth es 1.1.1 en los cuatro manifiestos: excluye 1.0.x (inyección SQL previa a la autenticación) e incluye FEAT-144.
 
 **NOT in scope**: Migrar esquemas, cambiar el entorno compartido o editar políticas.
@@ -33,12 +33,20 @@ M1: Dependencias · Ajustar manifiestos y regenerar lock · AC 1. La estimación
 | `packages/ai-parrot-server/pyproject.toml` | MODIFY | Mantener el extra passkey y limitar auth a 1.x |
 | `packages/parrot-formdesigner/pyproject.toml` | MODIFY | Actualizar la dependencia de formularios |
 | `uv.lock` | MODIFY | Regenerar y comprobar resolución |
+| `packages/ai-parrot-server/tests/unit/test_navigator_auth_lock.py` | CREATE | Verificar los manifiestos y las versiones del lock sin usar la instalación activa |
 
 ## Codebase Contract (Anti-Hallucination)
 
 ### Verified Imports
 
-Sin imports nuevos. Usar los manifiestos ya declarados en §6.
+Solo para el test del servidor. Python 3.11+ y `packaging` ya declarado en `packages/ai-parrot-server/pyproject.toml:43`.
+
+```python
+from pathlib import Path
+import tomllib
+from packaging.requirements import Requirement
+from packaging.version import Version
+```
 
 ### Existing Signatures to Use
 
@@ -77,6 +85,10 @@ Sin imports nuevos. Usar los manifiestos ya declarados en §6.
     {
       "path": "uv.lock",
       "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/unit/test_navigator_auth_lock.py",
+      "action": "CREATE"
     }
   ],
   "contract_symbols": []
@@ -97,7 +109,8 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 
 1. Ajusta los límites de raíz, core, servidor y FormDesigner. Conserva los marcadores de plataforma de navigator-api y el extra passkey. Regenera el lock desde un checkout desechable y revisa cambios transitivos. Motivo — El entorno local y uv.lock resuelven versiones distintas. La instalación limpia debe funcionar sin rutas editables a otros proyectos.
 2. Compara uv lock --check con una instalación congelada en un entorno temporal separado, incluida ai-parrot-server[passkey]. Importa las tres distribuciones consumidoras y registra versiones sin alterar la .venv compartida. Es la comprobación de AC 1.
-3. Ejecuta los comandos de validación y conserva la evidencia saneada en `artifacts/logs/FEAT-1089/`.
+3. Añade la prueba determinista del lock. Adjunta el informe de instalación independiente de §4 antes de finalizar. Los tests PBAC de la instalación compartida solo cubren regresiones.
+4. Ejecuta los comandos de validación y conserva la evidencia saneada en `artifacts/logs/FEAT-1089/`.
 
 ### `pyproject.toml` (MODIFY)
 
@@ -157,6 +170,26 @@ uv lock --check
 
 **Why** — El entorno local y uv.lock resuelven versiones distintas. La instalación limpia debe funcionar sin rutas editables a otros proyectos.
 
+### `packages/ai-parrot-server/tests/unit/test_navigator_auth_lock.py` (CREATE)
+
+```python
+"""Compatibilidad de los manifiestos y el lock de Navigator."""
+from pathlib import Path
+import tomllib
+from packaging.requirements import Requirement
+from packaging.version import Version
+
+
+def test_navigator_auth_lock() -> None:
+    """Contrastar las cuatro declaraciones con todas las resoluciones del lock."""
+    root = Path(__file__).resolve().parents[4]
+    with (root / "uv.lock").open("rb") as source:
+        packages = tomllib.load(source)["package"]
+    # FILL IN: Validar las restricciones y la procedencia según Test Specification [AC 1]
+```
+
+**Why** — Las pruebas PBAC pueden pasar con versiones instaladas distintas de las bloqueadas.
+
 ### FILL IN checklist
 
 - [ ] `pyproject.toml` — Actualizar restricciones del workspace (AC 1).
@@ -164,25 +197,30 @@ uv lock --check
 - [ ] `pyproject.toml` — Mantener el extra passkey y limitar auth a 1.x (AC 1).
 - [ ] `pyproject.toml` — Actualizar la dependencia de formularios (AC 1).
 - [ ] `uv.lock` — Regenerar y comprobar resolución (AC 1).
+- [ ] `test_navigator_auth_lock.py` — Verificar los manifiestos y las versiones del lock sin usar la instalación activa (AC 1).
 
 ## Acceptance Criteria
 
-- [ ] AC 1 — Auth 1.x, session >=1.2.0 y API 4.0.1 reproducibles. Ninguna referencia local, secreto o actualización ajena en el lock.
+- [ ] AC 1 — `navigator-auth>=1.1.1,<2`, `navigator-session>=1.2.0` y `navigator-api==4.0.1` reproducibles, con passkey en el servidor. Ninguna referencia local, secreto o actualización ajena en el lock.
+- [ ] AC 1 — Consta `artifacts/logs/FEAT-1089/clean-install.log` con huella de uv.lock, `uv lock --check`, instalación congelada en copia desechable y versiones, procedencia e imports de §4. Cualquier fallo o evidencia ausente impide cerrar la tarea.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands
 
 - `pytest packages/ai-parrot/tests/auth/test_pbac_setup.py packages/ai-parrot/tests/unit/auth/test_pbac_fail_closed.py -q`
+- `pytest packages/ai-parrot-server/tests/unit/test_navigator_auth_lock.py -q`
 
 ## Test Specification
 
-Compara uv lock --check con una instalación congelada en un entorno temporal separado, incluida ai-parrot-server[passkey]. Importa las tres distribuciones consumidoras y registra versiones sin alterar la .venv compartida.
+Lee `tool.uv.constraint-dependencies` en raíz, `project.dependencies` en core y FormDesigner y `project.optional-dependencies.passkey` en servidor. Comprueba con `Requirement` los límites de M1, el extra `navigator-auth[passkey]` y los extras y marcadores de navigator-api en core. Exige entradas para las tres distribuciones Navigator y webauthn en el lock. Valida cada versión Navigator con `Version` y rechaza orígenes locales de esas dependencias. Los miembros del workspace sí pueden ser locales.
+
+En copia limpia con entorno propio y sin PYTHONPATH heredado, ejecuta `uv lock --check` y `uv sync --frozen --no-editable --package ai-parrot-server --package parrot-formdesigner --extra passkey`. Verifica desde ese entorno la matriz de imports y versiones de §4. No ejecutes sync en el worktree ni en el checkout compartido.
 
 Evidencia — registrar los casos, el resultado y cualquier dependencia no disponible.
 
 ## Agent Instructions
 
-Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba dependencias y firmas antes de editar. Usa la .venv compartida con PYTHONPATH de los paquetes modificados. Completa los bloques sin conservar marcadores, valida y registra el HEAD de implementación mediante `parrot sdd task finalize`.
+Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba dependencias y firmas antes de editar. Usa la .venv compartida solo para pytest de regresión. La instalación congelada requiere el entorno aislado de §4. Completa los bloques sin conservar marcadores, valida y registra el HEAD de implementación mediante `parrot sdd task finalize`.
 
 ## Completion Note
 

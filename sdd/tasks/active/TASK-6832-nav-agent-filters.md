@@ -78,8 +78,6 @@ TASK-6831 aporta misma clase AgentTalk en agent.py y decisión de entrada.
 
 Evita modificar los métodos de autorización, reanudación y turno que tienen su propia tarea. Si la carga captura una excepción del filtro, propaga la denegación antes de la conexión, sin restaurar la lista inicial.
 
-Regresión específica obligatoria además del contrato común — `pytest packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py -q`. El arnés lo crea TASK-6826. Conservar el resultado con la evidencia de esta tarea.
-
 Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las dependencias. Los símbolos señalados como altas se incorporan en el módulo indicado. No registrar tokens, argumentos ni secretos.
 
 ## Implementation Blueprint
@@ -117,6 +115,7 @@ async def _filter_mcp_servers_for_user(self, mcp_server_configs: list) -> list:
 ## Validation Commands
 
 - `pytest tests/handlers/test_toollist_pbac.py -q`
+- `pytest packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py -q`
 
 ## Test Specification
 

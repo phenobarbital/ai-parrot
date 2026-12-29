@@ -77,8 +77,6 @@ TASK-6829 aporta control de invocación protegido de ToolManager. TASK-6830 apor
 
 La revalidación real de extremo a extremo con chat se añade en TASK-6837. El catálogo constituye una comprobación de regresión complementaria.
 
-Regresión específica obligatoria además del contrato común — `pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py -q`. El arnés lo crea TASK-6826. Conservar el resultado con la evidencia de esta tarea.
-
 Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las dependencias. Los símbolos señalados como altas se incorporan en el módulo indicado. No registrar tokens, argumentos ni secretos.
 
 ## Implementation Blueprint
@@ -113,6 +111,7 @@ async def _check_pbac_chatbot_access(self, chatbot_name: str) -> "web.Response |
 ## Validation Commands
 
 - `pytest tests/handlers/test_chatbothandler_pbac.py -q`
+- `pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py -q`
 
 ## Test Specification
 

@@ -20,6 +20,7 @@ M6: Delegación MCP · Adaptación de principal y permisos · AC 6, AC 7. La est
 
 - Exige Bearer OAuth de usuario ya validado por Navigator y usa navigator_request_identity con el recurso efectivo. Produce mcp_user normalizado sin token. Rechaza ausencia de middleware, cliente de máquina, audiencia incorrecta o sesión incoherente. No recurras a introspección si falla BEARER.
 - Un token válido tiene canal MCP, usuario, tenant y roles de sesión. El contexto no persiste JWT ni usa scopes como roles. El error 401 conserva PRM y el rechazo queda auditado.
+- En OAUTH2_EXTERNAL exigir resultado activo de la petición actual y audiencia del proveedor antes de publicar mcp_user. No usar la sesión MCP ni otro mecanismo al fallar la introspección.
 
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
@@ -94,7 +95,7 @@ from parrot.handlers.navigator_access import navigator_request_identity  # M3, T
 
 ## Implementation Notes
 
-TASK-6838 aporta recurso canónico y cambios en transports/base.py.
+TASK-6838 aporta el recurso canónico, la introspección por petición en los montajes externos y los cambios previos de transports/base.py.
 
 M3 aporta extra con credential_type, scopes y client_id. mcp_user transporta los datos de esa identidad, user_id, tenant_id, roles, scopes, client_id y resource. Evita registrar el Bearer o almacenarlo. No llames a AuthHandler.get_session como si devolviera claims.
 
@@ -155,6 +156,7 @@ async def test_grant_is_not_a_role(self) -> None:
 ## Acceptance Criteria
 
 - [ ] AC 7 — Un token válido tiene canal MCP, usuario, tenant y roles de sesión. El contexto no persiste JWT ni usa scopes como roles. El error 401 conserva PRM y el rechazo queda auditado.
+- [ ] AC 7 — Introspección inactiva, ausente, errónea o con audiencia ajena impide publicar el principal y despachar. Un token inactivo devuelve 401 con PRM. BEARER nunca llama al proveedor externo.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands
@@ -162,6 +164,8 @@ async def test_grant_is_not_a_role(self) -> None:
 - `pytest packages/ai-parrot-server/tests/mcp/test_principal_resolution.py packages/ai-parrot-server/tests/mcp/test_prm_metadata.py -q`
 
 ## Test Specification
+
+Usa el validador por montaje de TASK-6838. Comprueba que ninguna identidad previa sobrevive a una validación negativa. Verifica que el canal externo exige sujeto humano y no copia tokens ni usa client_id como sujeto.
 
 Resuelve el tenant con pertenencia de servidor. Permite el valor fijo solo en montaje mono-tenant compatible. Separa scopes de roles en todos los perfiles. En OAuth externo elimina client_id como sustituto del usuario y conserva la validación del proveedor.
 

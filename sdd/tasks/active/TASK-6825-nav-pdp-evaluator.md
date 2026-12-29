@@ -36,6 +36,7 @@ M2: PDP · Inyección por constructor · AC 2. La estimación corresponde al mó
 
 ```python
 from navigator_auth.abac.pdp import PDP  # packages/ai-parrot/src/parrot/auth/pbac.py:125
+from navigator_auth import AuthHandler  # packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py:48
 from aiohttp import web  # packages/ai-parrot/src/parrot/auth/pbac.py:28
 from parrot.auth.pbac import setup_pbac  # packages/ai-parrot/tests/auth/test_pbac_setup.py:50
 ```
@@ -122,6 +123,7 @@ assert second[0].evaluator is first[1]
 ## Acceptance Criteria
 
 - [ ] AC 2 — La política cargada decide antes y después de startup. La ausencia de políticas o un fallo conserva la conducta de cada modo. El diagnóstico no habilita permisos.
+- [ ] AC 2 — Arranque aiohttp con AuthHandler, Guardian y PDP. Verificar identidad del evaluador tras startup y repetir setup sin duplicar middleware. Probar decisiones por rol y acción en ambas URI de identidades.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands

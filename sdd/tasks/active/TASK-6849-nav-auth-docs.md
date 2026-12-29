@@ -74,7 +74,7 @@ TASK-6842 aporta ejemplos verificados de matriz HTTP y MCP. TASK-6844 aporta con
 
 Incluye navauth self upgrade --check, copia y ensayo de restauración, retirada de CYPHER_TYPE y respaldo AUTH_TOKEN_SECRET en PARTNER_KEY, claves independientes y política de security_admin. Documenta first_party_only, lista técnica vacía, riesgos de defaults y superusers, clientes con redirección exacta, PKCE S256 y state de un uso. La reversión tras oauth2/002 requiere imágenes y base, auth antes de session, nunca TrocToken v1.
 
-La guía fija el piso `navigator-auth>=1.1.1` y recoge del §7 del spec el corte de 1.1.x: `navauth self upgrade` antes de desplegar (migraciones `identity/010` y `011`), revinculación de enlaces Azure, `apikey:rotate`, prefijo `NAVAUTH_`, despliegue en dos fases de Argon2id, políticas con `conditions` y los marcadores Basic/Entra que AI-Parrot no activa.
+La guía fija el piso `navigator-auth>=1.1.1` y recoge del §7 del spec el corte de 1.1.x: solo `navauth self upgrade --check` antes de la ventana. Reservar `navauth self upgrade` para el corte tras autorización, ensayo de restauración, parada de escrituras y respaldo verificado, antes de arrancar 1.1.1. Incluir `identity/010` y `011`, revinculación de enlaces Azure, `apikey:rotate`, prefijo `NAVAUTH_`, despliegue en dos fases de Argon2id, políticas con `conditions` y los marcadores Basic/Entra que AI-Parrot no activa.
 
 Confirmar la entrega de los símbolos documentados de TASK-6824, TASK-6825, TASK-6826, TASK-6827, TASK-6828, TASK-6829, TASK-6830, TASK-6831, TASK-6832, TASK-6833, TASK-6834, TASK-6835, TASK-6836, TASK-6837, TASK-6838, TASK-6839, TASK-6840, TASK-6841, TASK-6842, TASK-6843, TASK-6844, TASK-6845, TASK-6846, TASK-6847, TASK-6848. El índice expresa la clausura transitiva de esos requisitos.
 
@@ -92,13 +92,14 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 
 ```markdown
 ---
-title: Migración a navigator-auth 1.0
+title: Migración a navigator-auth 1.1.1
 summary: Configuración, límites de acceso, comprobaciones y reversión de AI-Parrot.
 ---
-# Migración a navigator-auth 1.0
+# Migración a navigator-auth 1.1.1
 ## Purpose
 ## Public API
 - [setup_pbac](ref:parrot.auth.pbac)
+- [navigator_request_identity](ref:parrot.handlers.navigator_access)
 - [AgentMCPMount](ref:parrot.mcp.agent_mount)
 - [TokenValidator](ref:parrot.core.ws_auth)
 ## Configuration & Parameters
@@ -118,6 +119,7 @@ summary: Configuración, límites de acceso, comprobaciones y reversión de AI-P
 ## Acceptance Criteria
 
 - [ ] AC 10 — La página pasa techwiki check y enlaza las APIs reales. Documenta el corte destructivo oauth2/002, recreación en auth.oauth_clients y restauración conjunta. No ejecuta migraciones ni publica secretos.
+- [ ] AC 10 — La guía limita la fase previa a --check. El comando de escritura aparece solo dentro del corte autorizado, después de detener escrituras y verificar el respaldo y antes del arranque. Describe el aborto por falta de garantías y la restauración ante migración parcial.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands
@@ -125,6 +127,8 @@ summary: Configuración, límites de acceso, comprobaciones y reversión de AI-P
 - `parrot sdd techwiki check --spec sdd/specs/navigator-auth-1.spec.md --root .`
 
 ## Test Specification
+
+Revisa el orden de cada ejemplo contra §7. Documenta que el comando sin restricción abarca oauth2/002 aunque solo se pretendan las migraciones de identidad. Contrasta los cuatro enlaces de API de §10. No ejecutes comandos de migración.
 
 Incluye comprobaciones de §7, inventario de auth.clients y vistas, diagnóstico efectivo por URI y permiso, prueba pública 3LO con dos clientes y revocación inmediata, copia restaurable, ventana, rotación y reversión. Distingue simulación y evidencia operativa pendiente.
 

@@ -116,6 +116,8 @@ async def test_protected_dispatch_denies_before_effect() -> None:
 
 ## Test Specification
 
+Para agente, SSE y reanudación, retirar por separado el contexto vinculado y el permiso del PDP. Verificar cero efectos y en reanudación cero consumos de la interacción. Repetir con una petición nueva autorizada.
+
 Simula pérdida del PDP, respuesta mal formada, revocación, tenant cruzado y contexto inyectado. Comprueba los controles positivos y negativos, la restauración tras cancelación y que no se conecta ningún MCP rechazado.
 
 Evidencia — registrar los casos, el resultado y cualquier dependencia no disponible.

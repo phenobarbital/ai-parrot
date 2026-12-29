@@ -71,8 +71,6 @@ TASK-6830 aporta authorize_protected_action para agent:chat.
 
 Para 401/403/503 conserva el estado y evita devolver texto de excepciones al cliente. Solo se modifica el método de autorización. Los consumidores post y patch se revisan en TASK-6832.
 
-Regresión específica obligatoria además del contrato común — `pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py -q`. El arnés lo crea TASK-6826. Conservar el resultado con la evidencia de esta tarea.
-
 Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las dependencias. Los símbolos señalados como altas se incorporan en el módulo indicado. No registrar tokens, argumentos ni secretos.
 
 ## Implementation Blueprint
@@ -109,6 +107,7 @@ async def _check_pbac_agent_access(
 ## Validation Commands
 
 - `pytest tests/handlers/test_chatbothandler_pbac.py -q`
+- `pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py -q`
 
 ## Test Specification
 

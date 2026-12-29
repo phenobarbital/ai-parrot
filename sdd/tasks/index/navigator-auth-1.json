@@ -15,6 +15,15 @@
         "kind": "pytest",
         "targets": [
           "packages/ai-parrot/tests/auth/test_pbac_setup.py",
+          "packages/ai-parrot-server/tests/unit/test_navigator_auth_lock.py",
+          "packages/ai-parrot/tests/tools/test_ambient_context.py",
+          "packages/ai-parrot/tests/tools/test_request_tool_enforcement.py",
+          "packages/ai-parrot/tests/tools/test_tooldefinition_enforcement.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_tool_manager_scope.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py",
+          "packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py",
+          "packages/ai-parrot-server/tests/mcp/test_agent_mount_config.py",
+          "packages/ai-parrot-server/tests/mcp/test_streamable_http.py",
           "tests/handlers/test_chatbothandler_pbac.py",
           "tests/handlers/test_toollist_pbac.py",
           "packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py",
@@ -56,7 +65,7 @@
         ]
       }
     ],
-    "digest": "sha256:64d8330fe772cb91c43329f174d2d885c9e4dc6ea33f24823608dcdf866f46a3"
+    "digest": "sha256:b766c56f3784cf5322a76e59810c91efec0b39f78060b42011ea110e597d89e2"
   },
   "tasks": [
     {
@@ -375,7 +384,7 @@
         "TASK-6838"
       ],
       "parallel": true,
-      "parallelism_notes": "TASK-6838 aporta recurso canónico y cambios en transports/base.py.",
+      "parallelism_notes": "TASK-6838 aporta el recurso canónico, la introspección por petición en los montajes externos y los cambios previos de transports/base.py.",
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
@@ -457,7 +466,7 @@
         "TASK-6836"
       ],
       "parallel": true,
-      "parallelism_notes": "TASK-6836 aporta ciclo de turno de stream.py con identidad protegida.",
+      "parallelism_notes": "TASK-6836 aporta el ciclo de turno protegido en stream.py y la suite test_saas_auth_hardening.py que amplía la prueba WS.",
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
