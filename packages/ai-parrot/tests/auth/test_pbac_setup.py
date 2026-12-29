@@ -214,9 +214,7 @@ def test_real_handler_policy_diagnostics_and_decisions():
         for uri in ("/api/v1/user_identity/123", "/api/v1/user/identities/123"):
             for action in ("identity:read", "identity:revoke", "identity:delete"):
                 result = evaluator.check_access(ctx, ResourceType.URI, uri, action)
-                expected = (
-                    PolicyEffect.ALLOW if role == "superuser" and "/user_identity/" in uri else PolicyEffect.DENY
-                )
+                expected = PolicyEffect.ALLOW if role == "superuser" and "/user_identity/" in uri else PolicyEffect.DENY
                 assert result.effect == expected
         for uri, action in (
             ("/api/v1/api_keys/123", "apikey:revoke"),
