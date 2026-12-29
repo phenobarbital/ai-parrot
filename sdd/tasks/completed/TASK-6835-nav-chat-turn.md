@@ -136,3 +136,9 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 551s · Tokens: n/a |
+
+### Final review (2026-12-29)
+
+Fixed after closure: `ChatHandler.post` turned any user-bot lookup error into 503, so chatting with a system bot by
+name failed (the user-bot table is keyed by UUID). Attributed to this delivery (gpt-6.2-sol, codex).
+feedback NOT recorded: the execution had already ended.

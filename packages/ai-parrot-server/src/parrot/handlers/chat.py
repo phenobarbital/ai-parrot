@@ -360,8 +360,10 @@ class ChatHandler(SafeUploadMixin, BaseView):
             chatbot = await manager.get_user_bot(self.request, name)
         except web.HTTPException:
             raise
-        except Exception as exc:
-            raise web.HTTPServiceUnavailable(reason="Chatbot lookup is temporarily unavailable") from exc
+        except Exception as exc:  # noqa: BLE001 - a system bot name is not a user-bot id
+            # The user-bot table is keyed by UUID, so a system bot name raises here.
+            # The resolved bot is still authorized by name below.
+            self.logger.debug("User bot lookup failed, trying system bots: %s", type(exc).__name__)
         if chatbot is None:
             try:
                 chatbot = await manager.get_bot(name)

@@ -384,3 +384,28 @@ async def test_agent_configure_requires_its_own_grant(monkeypatch: pytest.Monkey
         await navigator_access.authorize_protected_action(request, action="agent:configure", resource_name="bot")
     granted.add("agent:configure")
     await navigator_access.authorize_protected_action(request, action="agent:configure", resource_name="bot")
+
+
+@pytest.mark.asyncio
+async def test_system_bot_name_survives_a_failing_user_bot_lookup():
+    """The user-bot table is keyed by UUID: a system bot name raises there and must still resolve."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from parrot.handlers.chat import ChatHandler
+
+    manager = MagicMock()
+    manager.get_user_bot = AsyncMock(side_effect=ValueError("invalid input syntax for type uuid"))
+    manager.get_bot = AsyncMock(return_value=None)
+    handler = MagicMock()
+    handler.request.app = {"bot_manager": manager}
+    handler.request.match_info = {"chatbot_name": "system_bot"}
+    handler._check_pbac_chatbot_access = AsyncMock(return_value=None)
+    handler.json_response = lambda body, status=200: (status, body)
+    post = ChatHandler.post
+    while hasattr(post, "__wrapped__"):
+        post = post.__wrapped__
+
+    status, _ = await post(handler)
+
+    assert status == 404
+    manager.get_bot.assert_awaited_once_with("system_bot")
