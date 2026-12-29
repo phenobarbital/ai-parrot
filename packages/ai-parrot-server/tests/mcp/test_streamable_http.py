@@ -1081,8 +1081,15 @@ class TestPrincipalBinding:
         assert server._principal(request) == "alice"
 
     def test_falls_back_through_common_identity_keys(self):
-        """navigator-auth session data may not use `user_id`."""
+        """Session data of non-delegated auth may not use `user_id`."""
+        server = make_server(auth_method=AuthMethod.API_KEY)
+        request = self._request(server, **{"X-API-Key": "k"})
+        request["mcp_user"] = {"email": "alice@example.com"}
+        assert server._principal(request) == "alice@example.com"
+
+    def test_incomplete_delegated_identity_does_not_bind(self):
+        """FEAT-1089: delegated sessions need user, tenant, client and resource."""
         server = make_server(auth_method=AuthMethod.BEARER)
         request = self._request(server, Authorization="Bearer x")
         request["mcp_user"] = {"email": "alice@example.com"}
-        assert server._principal(request) == "alice@example.com"
+        assert server._principal(request) is None
