@@ -7,7 +7,7 @@ source:
   type: text
   ref: session:cheap-routing-doc-tasks
   url: null
-jira_issue_key: null
+jira_issue_key: NAV-11048
 ledger_issue: null
 ledger_issues: []
 claim_actor: null
