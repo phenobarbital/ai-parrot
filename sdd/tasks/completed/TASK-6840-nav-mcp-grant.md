@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6839
@@ -179,4 +179,14 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6840
+- Feature: navigator-auth-1
+- Implementation SHA: 9df14ca2afb4421ef5c4e0a673a454f4b7dd50a4
+- Closed at (UTC): 2026-12-29T19:52:35+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (codex gpt-6.2-sol stopped on a stale import reference) · Duration: 262s · Tokens: 162649 total. Outside the task list: test_oauth_end_to_end_mocked needs read/write scopes; test_wire_agent_mount end-to-end needs Redis |
