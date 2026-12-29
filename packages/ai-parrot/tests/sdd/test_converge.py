@@ -68,46 +68,86 @@ def _setup(root: Path, *, uncovered: bool = False) -> tuple[dict[str, object], d
         task_file = f"sdd/tasks/completed/{task}.md"
         code_file = f"src/{task}.py"
         index["tasks"].append({"id": task, "file": task_file, "acceptance_criteria": covers})
-        _write(root, task_file, (
-            f"## Files to Create / Modify\n\n| `{code_file}` | CREATE |\n"
-            f"\n## Acceptance Criteria\n\nCovers: {', '.join(covers)}\n"
-            "\n## Validation Commands\n\n- `pytest test_demo.py -q`\n"
-        ))
+        _write(
+            root,
+            task_file,
+            (
+                f"## Files to Create / Modify\n\n| `{code_file}` | CREATE |\n"
+                f"\n## Acceptance Criteria\n\nCovers: {', '.join(covers)}\n"
+                "\n## Validation Commands\n\n- `pytest test_demo.py -q`\n"
+            ),
+        )
         _write(root, code_file, "# fixture implementation\n")
-        verdicts.append({
-            "task_id": task, "verification": "verified", "files": [code_file],
-            "commits": [], "required_checks": [], "runs": [],
-        })
+        verdicts.append(
+            {
+                "task_id": task,
+                "verification": "verified",
+                "files": [code_file],
+                "commits": [],
+                "required_checks": [],
+                "runs": [],
+            }
+        )
     _write(root, INDEX, json.dumps(index))
     head = _commit(root, "Fixture implementation")
     for verdict in verdicts:
         verdict["commits"] = [head]
     return index, {
-        "schema_version": 1, "feature_id": FEATURE, "head_sha": head, "index_sha": _digest(index), "tasks": verdicts,
+        "schema_version": 1,
+        "feature_id": FEATURE,
+        "head_sha": head,
+        "index_sha": _digest(index),
+        "tasks": verdicts,
     }
 
 
 def _run(task: str, head: str, **facts: object) -> dict[str, object]:
     """Build a fresh task-attributed passing host run unless overridden."""
     return {
-        "task_id": task, "head_sha": head, "command_sha": _digest(COMMAND), "source": "host",
-        "outcome": "passed", "passed": 1, "failed": 0, "errors": 0, "skipped": 0, "check_ids": [], **facts,
+        "task_id": task,
+        "head_sha": head,
+        "command_sha": _digest(COMMAND),
+        "source": "host",
+        "outcome": "passed",
+        "passed": 1,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "check_ids": [],
+        **facts,
     }
 
 
 def _suite(**facts: object) -> dict[str, object]:
     """Build a kernel suite result under the exact declared argument vector."""
     return {
-        "suite": "pytest", "tests": 1, "passed": 1, "failed": 0, "errors": 0, "skipped": 0,
-        "duration_s": 0.1, "exit_code": 0, "argv": COMMAND, "status": "ok", **facts,
+        "suite": "pytest",
+        "tests": 1,
+        "passed": 1,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "duration_s": 0.1,
+        "exit_code": 0,
+        "argv": COMMAND,
+        "status": "ok",
+        **facts,
     }
 
 
 def _record(reports: Path, task: str, head: str, **facts: object) -> None:
     """Write a test-kernel record using its persisted shape."""
     payload = {
-        "feature_id": FEATURE, "task_id": task, "head_sha": head, "base_ref": "dev", "tier": "task",
-        "source": "fixture", "recorded_at": "2026-01-01T00:00:00Z", "attempts": 1, "suites": [_suite()], **facts,
+        "feature_id": FEATURE,
+        "task_id": task,
+        "head_sha": head,
+        "base_ref": "dev",
+        "tier": "task",
+        "source": "fixture",
+        "recorded_at": "2026-01-01T00:00:00Z",
+        "attempts": 1,
+        "suites": [_suite()],
+        **facts,
     }
     _write(reports, f"{FEATURE}/{task}.json", json.dumps(payload))
 
@@ -135,9 +175,7 @@ def _record(reports: Path, task: str, head: str, **facts: object) -> None:
         ("missing-file", "failed"),
     ],
 )
-def test_evidence_precedence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, expected: str
-) -> None:
+def test_evidence_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, expected: str) -> None:
     """Distinguish positive executions, warning-only absences, and independent blockers."""
     root = tmp_path / "worktree"
     root.mkdir()
@@ -188,7 +226,9 @@ def test_evidence_precedence(
     report = check_convergence(FEATURE, root, HostVerification.model_validate(payload))
     assert report.exit_code == 1
     assert [(row.criterion, row.state) for row in report.rows] == [
-        ("AC1", expected), ("AC2", expected), ("AC3", "uncovered"),
+        ("AC1", expected),
+        ("AC2", expected),
+        ("AC3", "uncovered"),
     ]
     assert report.rows[0].owners == list(TASKS)
     assert "café export" in " ".join(report.rows[0].reasons)
@@ -205,10 +245,19 @@ def test_fresh_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     old_head = payload["head_sha"]
     obligation = _digest([FEATURE, "AC1", TASKS[0], DEFERRED])
     event = {
-        "event": "rechecked", "round": 1, "report_id": "1" * 64, "index_sha": payload["index_sha"],
-        "evidence_sha": "2" * 64, "obligation_key": obligation, "criterion": "AC1", "original_task_id": TASKS[0],
-        "check_id": DEFERRED, "task_ids": [TASKS[1]], "attempt_fingerprint": "3" * 64,
-        "outcome": "failed", "followup_report_id": "4" * 64,
+        "event": "rechecked",
+        "round": 1,
+        "report_id": "1" * 64,
+        "index_sha": payload["index_sha"],
+        "evidence_sha": "2" * 64,
+        "obligation_key": obligation,
+        "criterion": "AC1",
+        "original_task_id": TASKS[0],
+        "check_id": DEFERRED,
+        "task_ids": [TASKS[1]],
+        "attempt_fingerprint": "3" * 64,
+        "outcome": "failed",
+        "followup_report_id": "4" * 64,
     }
     index["acceptance_rounds"] = [event]
     _write(tmp_path, INDEX, json.dumps(index))
@@ -254,9 +303,7 @@ class _Stdin:
         return self.value
 
 
-def test_report_binding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_report_binding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Bind the report to local Git facts, exact evidence, and a side-effect-free replay."""
     root = tmp_path / "worktree"
     root.mkdir()

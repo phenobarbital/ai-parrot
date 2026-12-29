@@ -165,15 +165,21 @@ class _HistoryEvent(_Input):
         digests = (self.report_id, self.index_sha, self.evidence_sha, self.obligation_key)
         _require(all(_hex(value, 64) for value in digests), "Invalid history digest.")
         _require(_identifier(self.criterion, "AC"), "Invalid history criterion.")
-        _require(_unique(self.task_ids) and all(_identifier(task, "TASK-") for task in self.task_ids),
-                 "Invalid history task identities.")
+        _require(
+            _unique(self.task_ids) and all(_identifier(task, "TASK-") for task in self.task_ids),
+            "Invalid history task identities.",
+        )
         _require(self.original_task_id is not None or self.check_id is None, "History check has no original task.")
-        _require(self.original_task_id is None or _identifier(self.original_task_id, "TASK-"),
-                 "Invalid original task identity.")
+        _require(
+            self.original_task_id is None or _identifier(self.original_task_id, "TASK-"),
+            "Invalid original task identity.",
+        )
         _require(self.check_id is None or _token(self.check_id), "Invalid original check identity.")
         if self.event == "assigned":
-            _require(self.outcome is self.attempt_fingerprint is self.followup_report_id is None,
-                     "Assignment contains recheck facts.")
+            _require(
+                self.outcome is self.attempt_fingerprint is self.followup_report_id is None,
+                "Assignment contains recheck facts.",
+            )
         else:
             _require(
                 self.outcome in ("failed", "passed")
@@ -446,8 +452,10 @@ def _evaluate_task(
     if task.verification != "verified":
         failed.add(None)
         reasons.append(f"{task.task_id} verification is {task.verification}.")
-    if set(task.files) != set(files) or not set(files) <= changed or any(
-        create and path not in tracked for path, create in files.items()
+    if (
+        set(task.files) != set(files)
+        or not set(files) <= changed
+        or any(create and path not in tracked for path, create in files.items())
     ):
         failed.add(None)
         reasons.append(f"{task.task_id} is missing declared implementation evidence.")
@@ -507,11 +515,14 @@ def check_convergence(feature: str, worktree: Path, verification: HostVerificati
         head = _git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
         facts["head_sha"] = head
         if verification.head_sha != head or _git(root, "status", "--porcelain", "--untracked-files=no"):
-            return _report(3, [_Diagnostic(code="stale-worktree", message="HEAD changed or tracked files are dirty.")],
-                           **facts)
+            return _report(
+                3, [_Diagnostic(code="stale-worktree", message="HEAD changed or tracked files are dirty.")], **facts
+            )
         index_path, index = _find_index(root, feature)
-        _require(branch in (f"feat-{feature}-{index_path.stem}", f"feat-{feature[5:]}-{index_path.stem}"),
-                 "Checked-out branch does not match the feature index.")
+        _require(
+            branch in (f"feat-{feature}-{index_path.stem}", f"feat-{feature[5:]}-{index_path.stem}"),
+            "Checked-out branch does not match the feature index.",
+        )
         facts["index_sha"] = _digest(index)
         if verification.index_sha != facts["index_sha"]:
             return _report(3, [_Diagnostic(code="stale-index", message="Feature index changed.")], **facts)
@@ -524,9 +535,14 @@ def check_convergence(feature: str, worktree: Path, verification: HostVerificati
         facts.update(
             policy=coverage.policy, acceptance_contract_sha=coverage.digest, mapping_sha=_digest(coverage.owners)
         )
-        diagnostics = [_Diagnostic(code=finding.code, message="Review the spec and task coverage mapping.",
-                                   task_id=finding.tasks[0] if len(finding.tasks) == 1 else None)
-                       for finding in coverage.findings]
+        diagnostics = [
+            _Diagnostic(
+                code=finding.code,
+                message="Review the spec and task coverage mapping.",
+                task_id=finding.tasks[0] if len(finding.tasks) == 1 else None,
+            )
+            for finding in coverage.findings
+        ]
         if coverage.invalid:
             return _report(2, diagnostics, **facts)
         if coverage.stale and coverage.policy == "required":
@@ -538,8 +554,12 @@ def check_convergence(feature: str, worktree: Path, verification: HostVerificati
         for entry in entries:
             _require(isinstance(entry, dict) and _identifier(entry.get("id"), "TASK-"), "Invalid index task identity.")
             task_id = entry["id"]
-            _require(task_id not in task_mds and entry.get("feature_id", feature) == feature
-                     and entry.get("feature", index_path.stem) == index_path.stem, "Inconsistent index task identity.")
+            _require(
+                task_id not in task_mds
+                and entry.get("feature_id", feature) == feature
+                and entry.get("feature", index_path.stem) == index_path.stem,
+                "Inconsistent index task identity.",
+            )
             path = _contained(root, entry.get("file"))
             _require(path.relative_to(root).as_posix() in tracked, "Task contract is absent from HEAD.")
             task_mds[task_id] = path.read_text(encoding="utf-8")
@@ -557,9 +577,11 @@ def check_convergence(feature: str, worktree: Path, verification: HostVerificati
             _require(
                 event.obligation_key == action.obligation_key, "History obligation key does not match its identity."
             )
-            _require(set(event.task_ids) <= task_mds.keys()
-                     and (event.original_task_id is None or event.original_task_id in task_mds),
-                     "History names a task outside the index.")
+            _require(
+                set(event.task_ids) <= task_mds.keys()
+                and (event.original_task_id is None or event.original_task_id in task_mds),
+                "History names a task outside the index.",
+            )
             for task_id in event.task_ids:
                 inherited.setdefault((event.criterion, task_id), {})[action.obligation_key] = action
             if event.outcome == "passed":
@@ -569,8 +591,9 @@ def check_convergence(feature: str, worktree: Path, verification: HostVerificati
 
         records, record_notes = _suite_payloads(feature)
         diagnostics.extend(record_notes)
-        facts["evidence_sha"] = _digest({"verification": verification.model_dump(), "records": records,
-                                        "corrupt_records": len(record_notes)})
+        facts["evidence_sha"] = _digest(
+            {"verification": verification.model_dump(), "records": records, "corrupt_records": len(record_notes)}
+        )
         evaluated: dict[str, _TaskEvidence] = {}
         commit_changes: dict[str, set[str]] = {}
         revisions = {head}
@@ -638,8 +661,9 @@ def check_convergence(feature: str, worktree: Path, verification: HostVerificati
     except _InvalidInput as error:
         return _report(2, [_Diagnostic(code="invalid-input", message=str(error))], **facts)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        return _report(2, [_Diagnostic(code="invalid-input", message="Invalid host evidence or local feature facts.")],
-                       **facts)
+        return _report(
+            2, [_Diagnostic(code="invalid-input", message="Invalid host evidence or local feature facts.")], **facts
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
