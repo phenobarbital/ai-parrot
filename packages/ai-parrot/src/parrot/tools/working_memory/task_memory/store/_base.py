@@ -29,7 +29,7 @@ import hashlib
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-import orjson
+import meteorjson as orjson
 
 from ..models import CursorError, JournalEvent, Limits, ReducerError, ScopeViolation, TaskScope
 

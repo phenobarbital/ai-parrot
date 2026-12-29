@@ -24,7 +24,7 @@ def _make_encrypted(cred_dict: dict) -> str:
     """Create a minimal fake encrypted string for test fixtures."""
     import base64 as b64
 
-    import orjson
+    import meteorjson as orjson
 
     # Use a fake static ciphertext (2B key_id + 12B nonce + payload)
     raw = b"\x00\x01" + b"\x00" * 12 + orjson.dumps(cred_dict)

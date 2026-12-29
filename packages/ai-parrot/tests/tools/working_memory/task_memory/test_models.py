@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-import orjson
+import meteorjson as orjson
 import pytest
 from parrot.tools.working_memory.task_memory import (
     SCHEMA_VERSION,

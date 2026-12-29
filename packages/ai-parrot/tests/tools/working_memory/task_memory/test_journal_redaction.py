@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import orjson
+import meteorjson as orjson
 import pytest
 from parrot.memory.compaction.models import ToolInvocation, ToolStatus
 from parrot.tools.working_memory.task_memory.config import TaskMemoryConfig

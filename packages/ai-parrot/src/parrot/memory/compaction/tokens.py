@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional, Protocol
 
-import orjson
+import meteorjson as orjson
 
 from parrot.memory.abstract import ConversationTurn
 from parrot.memory.compaction.models import TokenCount

@@ -47,7 +47,7 @@ NAME_MAP = {
     "networkx": "networkx",
     "pathspec": "pathspec",
     "aiosqlite": "aiosqlite",
-    "orjson": "orjson",
+    "meteorjson": "meteorjson",
 }
 
 # Third-party module-level imports on the chain that are satisfied

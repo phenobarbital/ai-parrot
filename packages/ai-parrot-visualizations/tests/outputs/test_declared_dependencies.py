@@ -1,6 +1,6 @@
 """Guard tests: the infographic renderer's third-party imports are declared.
 
-``infographic_html.py`` imports ``markdown_it``, ``orjson`` and ``markupsafe``
+``infographic_html.py`` imports ``markdown_it``, ``meteorjson`` and ``markupsafe``
 at module scope, so they must be hard dependencies of this distribution rather
 than accidental transitive installs (FEAT-301, TASK-2258).
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
-REQUIRED = ("markdown-it-py", "markupsafe", "orjson")
+REQUIRED = ("markdown-it-py", "markupsafe", "meteorjson")
 
 
 def _declared() -> list[str]:
@@ -35,7 +35,7 @@ def test_imports_resolve() -> None:
     """The declared distributions provide the modules the renderer imports."""
     import markdown_it  # noqa: F401
     import markupsafe  # noqa: F401
-    import orjson  # noqa: F401
+    import meteorjson as orjson  # noqa: F401
 
 
 def test_renderer_imports_cleanly() -> None:

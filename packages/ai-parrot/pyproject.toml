@@ -207,7 +207,10 @@ dependencies = [
     "networkx>=3.0",
     "pathspec>=0.12",
     "aiosqlite>=0.17",
-    "orjson>=3.9",
+    # Patched drop-in fork of orjson, which has unfixed critical advisories
+    # (GHSA-x24x-6cph-g679). The [orjson] extra redirects `import orjson` made by
+    # third-party packages. Trail of Bits maintains it until 2027-05-31.
+    "meteorjson[orjson]>=3.13.0,<4",
 ]
 
 [project.scripts]
@@ -277,7 +280,7 @@ finance = [
 
 # GraphIndex knowledge graph indexing (FEAT-187)
 # Note: faiss-cpu is already in core dependencies — not included here
-# Note: rustworkx, networkx, pathspec, aiosqlite, orjson moved to core
+# Note: rustworkx, networkx, pathspec, aiosqlite, meteorjson moved to core
 # dependencies (FEAT-471) — wikitoolkit imports them unconditionally.
 graphindex = [
     "tree-sitter>=0.23",

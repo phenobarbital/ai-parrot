@@ -1117,7 +1117,7 @@ class JsonlArchiveWriter:
         Returns:
             The encoded bytes, one event per line.
         """
-        import orjson
+        import meteorjson as orjson
 
         lines = [orjson.dumps(e.model_dump(mode="json"), option=orjson.OPT_SORT_KEYS) for e in events]
         return b"\n".join(lines) + (b"\n" if lines else b"")
@@ -1179,7 +1179,7 @@ class JsonlArchiveWriter:
             self.logger.warning("Archive %s could not be read back: %s", reference, exc)
             return False
 
-        import orjson
+        import meteorjson as orjson
 
         lines = [line for line in payload.split(b"\n") if line.strip()]
         if len(lines) != expected_events:

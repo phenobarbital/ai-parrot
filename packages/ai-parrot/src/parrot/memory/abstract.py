@@ -1,5 +1,5 @@
 import uuid
-import orjson
+import meteorjson as orjson
 from typing import TYPE_CHECKING, List, Dict, Any, Optional, Sequence, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime, timezone

@@ -67,7 +67,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, Mapping, Optional, Sequence, Tuple
 
-import orjson
+import meteorjson as orjson
 from parrot.memory.compaction.models import ToolInvocation
 from parrot.memory.compaction.normalize import normalize_invocation
 

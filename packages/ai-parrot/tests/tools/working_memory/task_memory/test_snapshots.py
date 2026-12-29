@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 import numpy as np
-import orjson
+import meteorjson as orjson
 import pandas as pd
 import pytest
 from parrot.tools.working_memory.task_memory.config import MIB, TaskMemoryConfig

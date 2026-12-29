@@ -3352,7 +3352,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             )
             return rendered, result
 
-        import orjson
+        import meteorjson as orjson
 
         payload = orjson.dumps(recall.snapshot, option=orjson.OPT_SORT_KEYS).decode("utf-8")
         block = f"{self.TASK_RECALL_FRAMING}{payload}"

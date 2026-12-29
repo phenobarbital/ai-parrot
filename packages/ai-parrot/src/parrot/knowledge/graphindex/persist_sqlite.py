@@ -24,7 +24,7 @@ from typing import Any, AsyncIterator, Optional
 import uuid
 
 import aiosqlite
-import orjson
+import meteorjson as orjson
 
 from parrot.knowledge.graphindex.crossing import (
     AttributeValue,
