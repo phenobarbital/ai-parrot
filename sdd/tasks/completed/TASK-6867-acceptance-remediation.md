@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1093 — Acceptance and coverage for sdd-done
 **Spec**: `sdd/specs/sdd-acceptance.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6864, TASK-6866
@@ -228,4 +228,15 @@ Use the test cases and fixtures in the file blocks above. For a stamped required
 
 ## Completion Note
 
-Populated by task finalization from the recorded evidence.
+
+- Task: TASK-6867
+- Feature: sdd-acceptance
+- Implementation SHA: 4200a497e23cef1ff357221d334b340645c22547
+- Closed at (UTC): 2026-12-29T14:39:07+00:00
+- Fix commits: 4200a497e23cef1ff357221d334b340645c22547
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 520s · Tokens: 213509 |
