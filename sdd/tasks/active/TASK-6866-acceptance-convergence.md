@@ -227,5 +227,17 @@ Use the test cases and fixtures in the file blocks above. Test immutable replay,
 
 ## Completion Note
 
-(Pending. An earlier blocker on required check identity, run freshness and a missing import was resolved by the
-owner on 2026-12-29; see Key Constraints and spec §2.)
+**Blocked — needs an owner decision (orchestrator note, 2026-12-29, execution f0f3240c).** Nothing was
+implemented. An earlier blocker on required check identity, run freshness and a missing import was resolved by the
+owner; see Key Constraints and spec §2. Two attempts (codex gpt-6.1-terra, then gpt-6.2-sol) then stopped on:
+
+1. **Deferred check binding.** A run carries `command_sha`, `head_sha` and `source`, so a pass cannot be tied to
+   a deferred test or suite `check_id`.
+   Proposed: each host run also lists `check_ids[]`; a deferred check is cleared only by a host pass at the
+   evaluated HEAD that lists its ID.
+2. **`acceptance_rounds` schema.** Spec §2 and `sdd/WORKFLOW.md` describe the contents but name no JSON fields.
+   TASK-6866 reads it and TASK-6867 writes it.
+   Proposed: an append-only event array with `event` (assigned or rechecked), `round`, `report_id`, `index_sha`,
+   `evidence_sha`, `obligation_key`, `criterion`, `original_task_id`, `check_id` (null for a missing owner),
+   `task_ids[]`, `attempt_fingerprint`, `outcome` (failed, passed or null) and `followup_report_id`. An
+   obligation stays open until its latest event is a `rechecked` with `outcome: passed`.
