@@ -187,7 +187,7 @@ def _slug_candidates(wt: Path) -> list[str]:
 
 
 def resolve_base_branch(wt: Path, override: str | None) -> str:
-    """Resolve override, selected per-spec index, brief frontmatter, then dev."""
+    """Resolve override, selected per-spec index, brief or plan frontmatter, then dev."""
     if override is not None:
         _validate_base(override)
         return override
@@ -198,8 +198,10 @@ def resolve_base_branch(wt: Path, override: str | None) -> str:
             if isinstance(base, str) and base.strip():
                 _validate_base(base.strip())
                 return base.strip()
-        brief = wt / "sdd" / "briefs" / f"{slug}.brief.md"
-        if brief.is_file():
+        for lane in ("brief", "plan"):
+            brief = wt / "sdd" / "briefs" / f"{slug}.{lane}.md"
+            if not brief.is_file():
+                continue
             try:
                 base = parse(brief).base_branch
             except Exception as exc:
