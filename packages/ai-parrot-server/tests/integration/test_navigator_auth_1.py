@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from multidict import CIMultiDict
+from navigator_auth.decorators import apikey_required
+from navigator_auth.exclusions import exclude_methods
+from navigator_session.conf import SESSION_NAME
+from yarl import URL
 
 import parrot.handlers.navigator_access as access
 from parrot.auth.permission import PermissionContext, UserSession
-from parrot.handlers.navigator_access import navigator_request_identity
+from parrot.handlers.navigator_access import guard_navigator_credentials, navigator_request_identity
 from parrot.handlers.scope import RequestScope
 
 
@@ -139,6 +147,152 @@ async def test_request_identity_requires_membership(
     monkeypatch.setattr(access, "get_session", unavailable)
     with pytest.raises(web.HTTPServiceUnavailable):
         await navigator_request_identity(request, resource=None, channel="http")
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+class _KeyBackend:
+    """Count the calls that reach the API key backend."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def authorize(self, request: web.Request) -> dict[str, str] | None:
+        """Accept any key that the filter let through, and nothing without one."""
+        self.calls += 1
+        return {"user_id": "technical"} if "X-API-KEY" in request.headers else None
+
+
+def _transport_app(backend: _KeyBackend | None, reached: list[str | None]) -> web.Application:
+    """Build an application with the filter in front of human, technical and excluded routes."""
+    app = web.Application(middlewares=[guard_navigator_credentials])
+    app["auth"] = SimpleNamespace(backends={} if backend is None else {"APIKeyAuth": backend})
+
+    async def human(request: web.Request) -> web.Response:
+        """Record what reached the authentication side of the chain."""
+        reached.append(request.headers.get("Authorization"))
+        return web.Response()
+
+    @apikey_required()
+    async def technical(request: web.Request) -> web.Response:
+        """Serve the only route that accepts an API key."""
+        return web.Response()
+
+    app.router.add_get("/api/v1/agents/chat/{agent_id}", human, name="agent_chat")
+    app.router.add_post("/api/v1/agents/chat/{agent_id}", human)
+    app.router.add_post("/technical", technical, name="technical")
+    app.router.add_put("/technical", human)
+    app.router.add_post("/other-technical", technical, name="other_technical")
+    app.router.add_post("/a2a/rpc", human)
+    exclude_methods(app, "/a2a/*", ["POST"])
+    return app
+
+
+@pytest.mark.asyncio
+async def test_transport_rejected_before_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Measure backend calls with absent, repeated, mixed and technical-route keys."""
+    assert access.TECHNICAL_APIKEY_ROUTES == frozenset()
+    monkeypatch.setattr(access, "TECHNICAL_APIKEY_ROUTES", frozenset({("technical", "POST")}))
+    backend = _KeyBackend()
+    reached: list[str | None] = []
+    chat = "/api/v1/agents/chat/bot"
+    key = [("X-API-KEY", "synthetic-key")]
+    cookie = ("Cookie", f"{SESSION_NAME}=synthetic")
+    bearer = ("Authorization", "Bearer synthetic")
+    basic = ("Authorization", "Basic c3ludGhldGljOnN5bnRoZXRpYw==")
+
+    async with TestClient(TestServer(_transport_app(backend, reached))) as client:
+
+        async def status(method: str, url: str, headers: list[tuple[str, str]] | None = None) -> int:
+            """Send one request and check that it never sets a cookie."""
+            response = await client.request(method, URL(url, encoded=True), headers=CIMultiDict(headers or []))
+            assert "Set-Cookie" not in response.headers
+            return response.status
+
+        in_url = (
+            "apikey=k",
+            "api_key=k",
+            "APIKEY=k",
+            "Api_Key=k",
+            "apikey=",
+            "apikey",
+            "api_key=",
+            "apikey=a&apikey=b",
+            "%61pikey=k",
+            "api%5Fkey=k",
+            "%41PIKEY=k",
+        )
+        for query in in_url:
+            assert await status("GET", f"{chat}?{query}") == 400, query
+            assert await status("POST", f"/technical?{query}", key) == 400, query
+
+        ambiguous = (
+            key + key,
+            [bearer, bearer],
+            [bearer, basic],
+            key + [bearer],
+            key + [basic],
+            key + [cookie],
+            [("X-API-KEY", "")],
+            [("x-api-key", "  ")],
+        )
+        for headers in ambiguous:
+            assert await status("POST", "/technical", headers) == 400, headers
+            assert await status("GET", chat, headers) == 400, headers
+
+        # A lone key is refused on human routes and outside the exact name and verb.
+        for method, url in (("GET", chat), ("POST", chat), ("PUT", "/technical"), ("POST", "/other-technical")):
+            assert await status(method, url, key) == 403, (method, url)
+        assert await status("GET", "/missing", key) == 403
+        assert reached == []
+        assert backend.calls == 0
+
+        # An absent key, unmarked Basic login and cookie plus Bearer are left to Navigator.
+        for headers in ([], [basic], [bearer], [cookie], [bearer, cookie]):
+            assert await status("GET", chat, headers) == 200, headers
+        assert reached == [None, basic[1], bearer[1], None, bearer[1]]
+        assert await status("POST", "/technical") == 401
+        assert backend.calls == 1  # apikey_required() still asks the backend when no key arrives
+
+        assert await status("POST", "/technical", key) == 200
+        assert backend.calls == 2
+
+        # Independent protocols are excluded from Navigator and keep their own credentials.
+        assert await status("POST", "/a2a/rpc", key + [bearer]) == 200
+        assert await status("GET", f"{chat}?apikey=k") == 400
+
+    async with TestClient(TestServer(_transport_app(None, reached))) as client:
+        refused = await client.get(chat, headers={"X-API-KEY": "synthetic-key"})
+        assert refused.status == 403
+        inactive = await client.post("/technical", headers={"X-API-KEY": "synthetic-key"})
+        assert inactive.status == 400
+        assert "not enabled" in inactive.reason
+        assert "Set-Cookie" not in inactive.headers
+
+
+@pytest.mark.asyncio
+async def test_invalid_bearer_is_not_rescued_by_the_cookie(auth_harness: dict[str, object]) -> None:
+    """A cookie identity is refused when the request also carries an unvalidated Bearer."""
+    request = _session_request(auth_harness)
+    request.headers = {"Authorization": "Bearer invalid"}
+    with pytest.raises(web.HTTPUnauthorized):
+        await navigator_request_identity(request, resource=None, channel="http")
+
+
+def test_filter_is_installed_before_auth_setup() -> None:
+    """The application appends the filter before Navigator registers its middlewares."""
+    source = (_REPO_ROOT / "app.py").read_text(encoding="utf-8")
+    install = source.index("self.app.middlewares.append(guard_navigator_credentials)")
+    assert install < source.index("auth.setup(self.app)")
+
+
+def test_no_own_route_enables_key_or_entra_transports() -> None:
+    """No AI-Parrot route activates navigator-auth's Basic-key or Entra resource markers."""
+    marker = re.compile(r"allow_basic_apikeys|AllowBasicAPIKeysMixin|allow_entra_bearer|AllowEntraBearerMixin")
+    sources = [_REPO_ROOT / "app.py", *_REPO_ROOT.glob("packages/*/src/**/*.py")]
+    assert len(sources) > 100
+    assert [str(path) for path in sources if marker.search(path.read_text(encoding="utf-8"))] == []
 
 
 @pytest.mark.asyncio

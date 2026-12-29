@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-from aiohttp import web
+from collections.abc import Awaitable, Callable
+
+from aiohttp import hdrs, web
 from navigator_auth.backends.oauth2.models import is_oauth_user_token
 from navigator_auth.conf import AUTH_BEARER_CONTEXT_KEY, AUTH_MECHANISM_KEY
+from navigator_auth.exclusions import is_excluded
 from navigator_auth.scopes import request_token_scopes
 from navigator_session import get_session
+from navigator_session.conf import SESSION_NAME
 
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.handlers.caller_context import permission_context_for
 from parrot.handlers.scope import RequestScope, get_scope_resolver
+
+#: Exact ``(route name, method)`` pairs allowed to present an API key. Empty in production.
+TECHNICAL_APIKEY_ROUTES: frozenset[tuple[str, str]] = frozenset()
+
+_APIKEY_HEADER = "X-API-KEY"
+_URL_KEY_NAMES = frozenset({"apikey", "api_key"})
 
 
 def _value(holder: object, name: str) -> object:
@@ -76,6 +86,50 @@ def _raise_unavailable(error: Exception) -> None:
     raise web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable") from error
 
 
+@web.middleware
+async def guard_navigator_credentials(
+    request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+) -> web.StreamResponse:
+    """Reject ambiguous credential transport before Navigator's authentication runs.
+
+    It only refuses forbidden shapes and channels: it never authenticates, creates a
+    session or reads a token. Excluded routes (independent protocols that check their
+    own credentials) and ``OPTIONS`` requests pass untouched.
+
+    Install it in ``app.middlewares`` before ``AuthHandler.setup``.
+
+    Args:
+        request: The incoming request.
+        handler: The next handler in the chain.
+
+    Returns:
+        The downstream response.
+
+    Raises:
+        web.HTTPBadRequest: A key travels in the URL, is empty or is mixed with another
+            credential, or an authentication header is repeated.
+        web.HTTPForbidden: An API key is presented on a route outside the technical list.
+    """
+    if request.method == hdrs.METH_OPTIONS or is_excluded(request):
+        return await handler(request)
+
+    if any(name.lower() in _URL_KEY_NAMES for name in request.query):
+        raise web.HTTPBadRequest(reason="API keys are not accepted in the URL")
+    authorization = request.headers.getall(hdrs.AUTHORIZATION, [])
+    keys = request.headers.getall(_APIKEY_HEADER, [])
+    if len(authorization) > 1 or len(keys) > 1:
+        raise web.HTTPBadRequest(reason="Repeated authentication header")
+    if not keys:
+        return await handler(request)
+    if not keys[0].strip():
+        raise web.HTTPBadRequest(reason="Empty API key")
+    if authorization or SESSION_NAME in request.cookies:
+        raise web.HTTPBadRequest(reason="Conflicting credentials")
+    if (request.match_info.route.name, request.method) not in TECHNICAL_APIKEY_ROUTES:
+        raise web.HTTPForbidden(reason="API keys are not allowed on this resource")
+    return await handler(request)
+
+
 async def navigator_request_identity(
     request: web.Request, *, resource: str | None, channel: str, single_tenant: str | None = None
 ) -> PermissionContext:
@@ -118,6 +172,9 @@ async def navigator_request_identity(
     client_id: str | None = None
 
     if mechanism == "cookie":
+        headers = getattr(request, "headers", None) or {}
+        if headers.get(hdrs.AUTHORIZATION, "").lower().split(None, 1)[:1] == ["bearer"]:
+            raise web.HTTPUnauthorized(reason="Navigator bearer credential was not validated")
         if bearer_context is not None or claims is not None or session is None:
             raise web.HTTPUnauthorized(reason="Invalid Navigator session")
     else:
