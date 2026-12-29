@@ -666,6 +666,28 @@ def check_convergence(feature: str, worktree: Path, verification: HostVerificati
         )
 
 
+def _apply(options: argparse.Namespace) -> int:
+    """Validate the apply envelope, run the handler and emit its disposition, IDs and retry guidance."""
+    # Imported here: the action module imports the verification models from this one.
+    from parrot.sdd.scripts.acceptance_actions import RemediationRequest, apply_remediation
+
+    try:
+        request = RemediationRequest.model_validate(_json(sys.stdin.read()))
+        _require(options.feature == request.verification.feature_id, "Feature identity mismatch.")
+    except (ValueError, OSError, RuntimeError):
+        result: dict[str, object] = {"disposition": "invalid", "exit_code": 2, "message": "Invalid apply input."}
+    else:
+        result = apply_remediation(options.worktree, options.base_checkout, request, options.report_id)
+    if options.json:
+        sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")
+    else:
+        sys.stdout.write(f"{result['disposition']}: {result['message']}\n")
+        for key in ("task_ids", "issue_ids", "missing", "escalated", "journal"):
+            if result.get(key):
+                sys.stdout.write(f"{key}: {result[key]}\n")
+    return int(result["exit_code"])
+
+
 def main(argv: list[str] | None = None) -> int:
     """Validate the subcommand and stdin envelope. Only apply can mutate. Return §2 codes."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -680,14 +702,13 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--report-id", required=True)
     options = parser.parse_args(argv)
     if options.verb == "apply":
-        report = _report(2, [_Diagnostic(code="apply-unavailable", message="Acceptance apply is unavailable.")])
+        return _apply(options)
+    try:
+        verification = HostVerification.model_validate(_json(sys.stdin.read()))
+    except (ValueError, OSError, RuntimeError):
+        report = _report(2, [_Diagnostic(code="invalid-input", message="Invalid host verification JSON.")])
     else:
-        try:
-            verification = HostVerification.model_validate(_json(sys.stdin.read()))
-        except (ValueError, OSError, RuntimeError):
-            report = _report(2, [_Diagnostic(code="invalid-input", message="Invalid host verification JSON.")])
-        else:
-            report = check_convergence(options.feature, options.worktree, verification)
+        report = check_convergence(options.feature, options.worktree, verification)
     if options.json:
         sys.stdout.write(report.model_dump_json() + "\n")
     else:
