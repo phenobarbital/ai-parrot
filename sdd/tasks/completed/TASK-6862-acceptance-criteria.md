@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1093 — Acceptance and coverage for sdd-done
 **Spec**: `sdd/specs/sdd-acceptance.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -197,4 +197,15 @@ Use the test cases and fixtures in the file blocks above. Run both output modes 
 
 ## Completion Note
 
-Populated by task finalization from the recorded evidence.
+
+- Task: TASK-6862
+- Feature: sdd-acceptance
+- Implementation SHA: d4f9c7c3126175267f22c1917fbe5a9383bb6902
+- Closed at (UTC): 2026-12-29T12:48:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 208s · Tokens: n/a |

@@ -367,6 +367,11 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         "prune-intake": ("prune_intake", (), "Prune stale /sdd-spec intake staging."),
         "consequences": ("check_spec_consequences", (), "Decision-audit gate for a spec (FEAT-784)."),
         "ladder": ("check_spec_ladder", (), "Check a spec's Necessity Ladder (FEAT-909)."),
+        "criteria": ("check_spec_criteria", (), "Validate numbered acceptance criteria in a spec."),
+    },
+    "converge": {
+        "check": ("converge", ("check",), "Report evidence for each acceptance criterion."),
+        "apply": ("converge", ("apply",), "Apply a current blocked acceptance plan on the host."),
     },
     "brief": {v: ("brief_meta", (v,), f"brief_meta {v}") for v in ("plan", "write-index")},
     "docs": {

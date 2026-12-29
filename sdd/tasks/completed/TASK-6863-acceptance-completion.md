@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1093 — Acceptance and coverage for sdd-done
 **Spec**: `sdd/specs/sdd-acceptance.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -162,4 +162,15 @@ Exercise the targeted regression commands and the following observable case. Exe
 
 ## Completion Note
 
-Populated by task finalization from the recorded evidence.
+
+- Task: TASK-6863
+- Feature: sdd-acceptance
+- Implementation SHA: 5620514e795489ad60c06d972caf1b63cb31ac09
+- Closed at (UTC): 2026-12-29T12:47:11+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 114s · Tokens: n/a |

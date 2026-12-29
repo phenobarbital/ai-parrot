@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1093 — Acceptance and coverage for sdd-done
 **Spec**: `sdd/specs/sdd-acceptance.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6863, TASK-6868
@@ -90,6 +90,14 @@ Match the ordering in `.claude/commands/sdd-done.md:281-324,372-429,475-478` and
 ## Implementation Notes
 
 ### Pattern to Follow
+
+Building the check input (as `converge` from TASK-6866 enforces it):
+
+- Every `runs[]` entry must use a declared Validation Command; any other `command_sha` makes the whole input
+  invalid. To prove a deferred test or suite, run the declared command with per-test output and list the
+  `check_id` in that run's `check_ids[]` only when the output shows it ran and passed.
+- Digests, keys and shapes follow spec §2 (Encoding and report shape).
+- Do not call `converge` for briefs or hotfixes.
 
 Needs the new feature timestamp ownership rule from TASK-6863. Needs mounted converge check and apply verbs from TASK-6868.
 
@@ -260,4 +268,15 @@ Exercise the targeted regression commands and the following observable case. Kee
 
 ## Completion Note
 
-Populated by task finalization from the recorded evidence.
+
+- Task: TASK-6871
+- Feature: sdd-acceptance
+- Implementation SHA: 3c621768b229b6e1d77190e32a5357ddfc1a08da
+- Closed at (UTC): 2026-12-29T15:00:15+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 · Duration: 317s · Tokens: 196712 |

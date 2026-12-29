@@ -274,6 +274,13 @@ anchor unique` instead of a bare one-line anchor.
 
 ## Acceptance Criteria
 
+Covers: AC1, AC3
+
+<!-- Exactly one Covers line: replace the example with the spec §5 IDs this task owns, matching
+     `acceptance_criteria` in the per-spec index. Several tasks may own one ID. Briefs and hotfixes omit it.
+     The bullets below are this task's own definition of done, not the spec-level list; runnable commands
+     belong in Validation Commands. -->
+
 - [ ] Implementation complete per scope
 - [ ] All tests pass: `pytest <test_path> -v`
 - [ ] No linting errors from the linters the repository configures (e.g. `ruff check <path>` when it configures ruff)

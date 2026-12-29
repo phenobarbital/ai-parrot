@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-29T02:28:13Z",
-  "completed_at": null,
+  "completed_at": "2026-12-29T16:46:01+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -43,11 +43,11 @@
     {
       "id": "TASK-6862",
       "slug": "acceptance-criteria",
-      "title": "Parse numbered criteria and calculate the §5 digest",
+      "title": "Parse numbered criteria and calculate the \u00a75 digest",
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -58,9 +58,10 @@
         "AC2"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6862-acceptance-criteria.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T12:48:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6862-acceptance-criteria.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6863",
@@ -69,7 +70,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -80,9 +81,10 @@
         "AC5"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6863-acceptance-completion.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T12:47:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6863-acceptance-completion.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6864",
@@ -91,22 +93,23 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
         "TASK-6862"
       ],
       "parallel": true,
-      "parallelism_notes": "Needs canonical_id and parse_criteria for §5 and Covers from TASK-6862.",
+      "parallelism_notes": "Needs canonical_id and parse_criteria for \u00a75 and Covers from TASK-6862.",
       "acceptance_criteria": [
         "AC3",
         "AC4"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6864-acceptance-graph.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T12:58:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6864-acceptance-graph.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6865",
@@ -115,7 +118,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -130,9 +133,10 @@
         "AC5"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6865-acceptance-coverage-tests.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T13:06:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6865-acceptance-coverage-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6866",
@@ -141,7 +145,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -157,9 +161,10 @@
         "AC13"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6866-acceptance-convergence.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T14:25:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6866-acceptance-convergence.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6867",
@@ -168,7 +173,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -187,9 +192,10 @@
         "AC14"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6867-acceptance-remediation.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T14:39:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6867-acceptance-remediation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6868",
@@ -198,7 +204,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -215,9 +221,10 @@
         "AC16"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6868-acceptance-cli.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T14:45:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6868-acceptance-cli.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6869",
@@ -226,7 +233,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -244,9 +251,10 @@
         "AC16"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6869-acceptance-templates.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T13:05:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6869-acceptance-templates.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6870",
@@ -255,7 +263,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -264,7 +272,7 @@
         "TASK-6869"
       ],
       "parallel": true,
-      "parallelism_notes": "Needs test_mapping_matrix to check the authoring examples from TASK-6865. Needs registered spec criteria invocation and wheel scenarios from TASK-6868. Needs new numbered §5, Covers line and index schema from TASK-6869.",
+      "parallelism_notes": "Needs test_mapping_matrix to check the authoring examples from TASK-6865. Needs registered spec criteria invocation and wheel scenarios from TASK-6868. Needs new numbered \u00a75, Covers line and index schema from TASK-6869.",
       "acceptance_criteria": [
         "AC1",
         "AC2",
@@ -273,9 +281,10 @@
         "AC16"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6870-acceptance-authoring.md"
+      "started_at": "2026-12-29T15:05:55+00:00",
+      "completed_at": "2026-12-29T15:09:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6870-acceptance-authoring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6871",
@@ -284,7 +293,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -307,9 +316,10 @@
         "AC16"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6871-acceptance-closeout.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T15:00:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6871-acceptance-closeout.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6872",
@@ -318,7 +328,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -345,18 +355,19 @@
         "AC16"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6872-acceptance-workflow-tests.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T16:38:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6872-acceptance-workflow-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6873",
       "slug": "acceptance-documentation",
-      "title": "Documentation — wiki/sdd-tooling/sdd/acceptance.md",
+      "title": "Documentation \u2014 wiki/sdd-tooling/sdd/acceptance.md",
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -373,9 +384,10 @@
         "AC17"
       ],
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6873-acceptance-documentation.md"
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T16:46:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6873-acceptance-documentation.md",
+      "verification": "verified"
     }
   ]
 }

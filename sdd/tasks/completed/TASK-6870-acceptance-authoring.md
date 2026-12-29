@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1093 — Acceptance and coverage for sdd-done
 **Spec**: `sdd/specs/sdd-acceptance.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6865, TASK-6868, TASK-6869
@@ -321,4 +321,17 @@ Exercise the targeted regression commands and the following observable case. Exe
 
 ## Completion Note
 
-Populated by task finalization from the recorded evidence.
+
+- Task: TASK-6870
+- Feature: sdd-acceptance
+- Implementation SHA: dd08ce2b1c12839d3d9e261f1dbe26d474fc6577
+- Closed at (UTC): 2026-12-29T15:09:57+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | host copy of packaged sdd-spec.md and sdd-task.md into .claude/commands, then tests/sdd_scripts/test_check_asset_sync.py and test_necessity_ladder_contract.py::TestNecessityLadderContract::test_sdd_spec_twins_carry_the_gate |
+| known_red | test_spec_template_has_ladder_sections fails: TASK-6869 removed a line from sdd/templates/spec.md (still on origin/dev) |
+| seat | host session (sdd-start), self-reviewed |

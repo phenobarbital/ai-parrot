@@ -135,16 +135,62 @@ Use the following JSON keys at the host boundary. Arrays are ordered and empty a
 |---|---|
 | Check stdin | `schema_version=1`, `feature_id`, `head_sha`, `index_sha`, `tasks[]`. Compute `index_sha` from the complete parsed index before any host edits. |
 | Task | `task_id`, `verification` (verified, partial, forced or missing), `commits[]` (full local commit IDs), `files[]` (declared relative paths), `required_checks[]`, `runs[]` |
-| Required check | `check_id`, `outcome` (passed, failed or pending). Reconcile against required checks recorded for the task. |
-| Run | `task_id`, `head_sha`, `command_sha` (digest of the validated argument vector), `outcome` (passed, failed, timed_out or unavailable), integer `passed`, `failed`, `errors`, `skipped`, plus `source` (host or task). Require nonnegative counts. |
+| Required check | `check_id`, `outcome` (passed, failed or pending). The host builds the list from the task's `host_deferred` lines and Validation Commands. |
+| Run | `task_id`, `head_sha`, `command_sha` (digest of the validated argument vector), `outcome` (passed, failed, timed_out or unavailable), integer `passed`, `failed`, `errors`, `skipped`, plus `source` (host or task) and `check_ids[]` (the required checks this run covers, empty when none). Require nonnegative counts. |
 | Report | `schema_version`, `report_id`, `feature_id`, `policy`, `head_sha`, `acceptance_contract_sha`, `index_sha`, `mapping_sha`, `evidence_sha`, `diagnostics[]`, `rows[]`, `actions[]`, `exit_code`. Invalid inputs may omit unavailable facts and never carry actions. |
 | Apply stdin | `verification` (check stdin), `packets[]` (one per new task with `obligation_key`, `title`, `task_markdown`, `depends_on[]`). The host supplies task content using approved contracts. The writer derives ownership, provenance, IDs and paths. Reused work and issue filing need no packets. |
 
 Check that referenced commits are ancestors of the evaluated HEAD, file evidence matches declared
 operations and outcomes agree with the available records. A successful host recheck for the same
-obligation supersedes a prior failure only with fresh evidence. Reject conflicting or duplicate
+obligation supersedes a prior failure only with fresh evidence. Runs carry no ordering, so a failure in
+the current input wins over any pass there. A failure recorded in `acceptance_rounds` is superseded only
+by a `source: host` pass at the evaluated HEAD.
+
+The host owns required check identity. A `check_id` is the test ID or suite named by a `host_deferred`
+line, or the `command_sha` of a Validation Command. `converge` trusts that list and treats a `partial`
+task with no required check entry as invalid input. A deferred check is cleared only by a `source: host`
+pass at the evaluated HEAD that lists its `check_id` in `check_ids[]`. Reject conflicting or duplicate
 packets. On malformed evidence distinguish a broken host envelope (invalid) from an absent optional
 suite (warning). No task can supply its own host verdict.
+
+### Remediation history
+
+`acceptance_rounds` is an append-only array of events. Array order is event order. Every event has exactly
+these keys.
+
+| Key | Value |
+|---|---|
+| `event` | assigned or rechecked |
+| `round` | positive integer |
+| `report_id` | report that triggered the assignment |
+| `index_sha`, `evidence_sha` | input digests of the report that produced the event |
+| `obligation_key`, `criterion` | stable obligation key and canonical criterion ID |
+| `original_task_id`, `check_id` | original failed task and check, both null for a missing owner |
+| `task_ids[]` | tasks assigned to the obligation |
+| `attempt_fingerprint` | implementation attempt identity, null on assigned |
+| `outcome` | failed or passed on rechecked, null on assigned |
+| `followup_report_id` | report of the recheck, null on assigned |
+
+An obligation stays open until its latest event is `rechecked` with `outcome: passed`.
+
+### Encoding and report shape
+
+- **Digests.** `index_sha`, `command_sha`, `mapping_sha`, `evidence_sha` and `report_id` are the lowercase
+  SHA-256 of the UTF-8 bytes of `json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+  allow_nan=False)`. `index_sha` hashes the parsed index, `command_sha` the argument vector as a list of
+  strings (no normalization), `mapping_sha` the criterion-to-owners map, `evidence_sha` the host input plus
+  the task records read, and `report_id` every other report field plus the policy version.
+- **Rows.** `criterion`, `state` (uncovered, failed, unevidenced or evidenced), `owners[]` and `reasons[]`.
+- **Actions.** `kind` (plan_owner or repair), `obligation_key`, `criterion`, `original_task_id` and `check_id`
+  (the last two null for a missing owner). Only uncovered and failed rows of a required feature carry actions.
+- **Diagnostics.** `code`, `message`, `task_id` and `criterion`, the last two nullable. No raw commands or output.
+- **Obligation key.** The digest of `[feature_id, criterion, original_task_id, check_id]`; a missing owner uses
+  `[feature_id, criterion, null, null]`, as does a task-level failure with no check, with its task ID in third
+  place. A task listed in an `acceptance_rounds` event's `task_ids[]` inherits that event's key, original task
+  and check.
+- **File evidence.** Each declared path must be changed by at least one listed commit, compared with its first
+  parent, and a CREATE path must exist at HEAD. Otherwise the implementation is missing.
+- **Stale.** A different `head_sha` or `index_sha`, or uncommitted changes to tracked files, is exit 3.
 
 ### New Public Interfaces
 
@@ -193,6 +239,12 @@ attestations. No automatic application in a check invocation.
    validated identity, or an explicitly task-attributed fresh host run. Treat older or ambiguous successes
    as unevidenced unless revalidated. Never distribute a feature-wide rerun or configured command result
    to individual tasks by inference. An outstanding required check still blocks independently.
+   A recorded planner suite never carries the declared argument vector. It proves a declared command only
+   when that command is `pytest` naming test files or node IDs, the suite ran each of them with nothing
+   selected away, reports a pass and no failure for each, and the file holds no `integration`, `e2e` or
+   `real_llm` marker (the planner deselects those). A recorded failure outside the declared argument
+   vectors is superseded only when every failed test is inside those files and every declared command
+   passed freshly on the host at HEAD; otherwise rerunning the recorded selection clears it.
 5. **Classify in order.** Use the first matching row below. For legacy features all acceptance findings
    are advisory with no action. Retain the independent host gates even when the report is advisory.
 

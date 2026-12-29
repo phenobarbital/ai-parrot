@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1093 — Acceptance and coverage for sdd-done
 **Spec**: `sdd/specs/sdd-acceptance.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6862, TASK-6864
@@ -267,4 +267,15 @@ Exercise the targeted regression commands and the following observable case. Run
 
 ## Completion Note
 
-Populated by task finalization from the recorded evidence.
+
+- Task: TASK-6869
+- Feature: sdd-acceptance
+- Implementation SHA: b18edf101ba1989afc5c45afcb33f41d00168f4d
+- Closed at (UTC): 2026-12-29T13:05:00+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 154s · Tokens: n/a |

@@ -270,16 +270,18 @@ parrot e2e verify --plan <path-to-generated>/e2e-plan.md
 
 ## 5. Acceptance Criteria
 
-> This feature is complete when ALL of the following are true:
+> This feature is complete when ALL of the following are true.
+> Number every criterion (`AC1`, `AC2`, ...) and write one observable statement each. The ID sits in bold
+> before the statement, outside the checkbox brackets. IDs are stable: keep them when you revise or reorder,
+> never reuse a removed one. Task `Covers:` lines refer to these IDs. Replace the three examples `AC1`-`AC3` and keep `AC4`.
+> Where they apply, add numbered criteria for passing tests, the §10 documentation pages
+> (`parrot sdd techwiki check`), no breaking change to existing public API and performance thresholds.
 
-- [ ] All unit tests pass (`pytest tests/unit/ -v`)
-- [ ] All integration tests pass (`pytest tests/integration/ -v`)
-- [ ] Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`)
-- [ ] No breaking changes to existing public API
-- [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
-      and §7 External Dependencies (the §3 Necessity Ladder holds)
-- [ ] Performance benchmark: <metric> within <threshold>
-- [ ] Criterion N
+- [ ] **AC1** Exporting an empty selection emits one CSV header row.
+- [ ] **AC2** Exporting one selected record emits the header and exactly one data row.
+- [ ] **AC3** An unreadable source reports an error and leaves the destination unchanged.
+- [ ] **AC4** No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
+      and §7 External Dependencies (the §3 Necessity Ladder holds).
 
 ---
 

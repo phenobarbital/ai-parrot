@@ -730,6 +730,26 @@ generated sections. **Refuse `**Status**: approved` on any non-zero exit** and r
 `skipped` (repository not configured) proceeds normally. Never hand-edit `## Governing Decisions` or
 `## Consequences` — re-run `--render` instead.
 
+### 5c. Acceptance Criteria Gate (FEAT-1093)
+
+Run on every new feature spec before approval (read-only):
+
+```bash
+parrot sdd spec criteria sdd/specs/<feature-name>.spec.md --json
+```
+
+Exit codes: `0` valid · `1` §5 findings · `2` the spec cannot be read. Show every finding (line,
+code, message) before asking for approval. On exit 1 fix §5; on exit 2 correct the input (path or
+encoding). **Refuse `**Status**: approved` on any non-zero exit.** This gate is in addition to the
+ladder (§5a), the consequence gate (§5b) and publication (§6), which stay as they are.
+
+Number the §5 criteria `AC1`, `AC2`, ... Keep each ID when its statement is revised or reordered.
+Retire a removed ID; never reuse it for another criterion. Changed statement text changes the §5
+digest, so an index that already stores one needs the reviewed remap in `/sdd-task`.
+
+A legacy spec (its per-spec index exists without `acceptance_contract`) stays advisory: report the
+findings, but do not renumber it or block on them unless the user asks to migrate it.
+
 ### 6. Commit the Spec
 
 > **CRITICAL — Worktrees branch from `origin/<BASE>`, not from the local branch.**

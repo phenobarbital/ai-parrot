@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1093 — Acceptance and coverage for sdd-done
 **Spec**: `sdd/specs/sdd-acceptance.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6864
@@ -44,6 +44,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 from parrot.flows.dev_loop.test_scope.contract import parse_validation_commands
 from parrot.flows.dev_loop.test_scope.report import RERUN_RECORD, load_records
+from parrot.sdd.scripts.check_task_graph import parse_declared_files
 import pytest
 ```
 
@@ -99,7 +100,25 @@ Needs CoverageReport and check_acceptance for normalized owners from TASK-6864.
 
 ### Key Constraints
 
-Use the input and result keys in §2 lines 111–146. Enforce strict schema 1 and never log raw environments, output or credentials.
+Use the input and result keys in §2 lines 111–154. Enforce strict schema 1 and never log raw environments, output or credentials.
+
+Decisions approved by the owner (spec §2):
+
+- **Required checks.** The host builds `required_checks[]`; do not re-derive or look for a stored list. A
+  `check_id` is a `host_deferred` test ID or suite, or a Validation Command's `command_sha`. Trust the list.
+  A task with `verification: partial` and no `required_checks[]` entry is invalid input (exit 2).
+- **Freshness.** `runs[]` has no ordering: a failure in the current input wins over any pass there. A failure
+  recorded in the index's `acceptance_rounds` is superseded only by a `source: host` pass whose `head_sha`
+  equals the evaluated HEAD.
+- **Deferred checks.** Each run carries `check_ids[]`. A deferred check is cleared only by a `source: host` pass
+  at the evaluated HEAD that lists its `check_id`.
+- **History.** Read `acceptance_rounds` with the event schema in spec §2 (Remediation history). Reject an event
+  with other keys as invalid. Never write it.
+- **Encoding and shapes.** Follow spec §2 (Encoding and report shape) exactly: digests, row, action and
+  diagnostic keys, obligation key, file-evidence and stale rules.
+- **Task records.** Real records usually have several attempts and a selector-built argv, so they will often be
+  unevidenced. That is intended: warn, and do not loosen the matching rule.
+- **File evidence.** Use `parse_declared_files` for each task's declared CREATE and MODIFY paths.
 
 ### References in Codebase
 
@@ -216,4 +235,15 @@ Use the test cases and fixtures in the file blocks above. Test immutable replay,
 
 ## Completion Note
 
-Populated by task finalization from the recorded evidence.
+
+- Task: TASK-6866
+- Feature: sdd-acceptance
+- Implementation SHA: 41196a0033e2aedd4dbb321ca04c035bfcdd4835
+- Closed at (UTC): 2026-12-29T14:25:44+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 · Duration: 660s · Tokens: n/a |
