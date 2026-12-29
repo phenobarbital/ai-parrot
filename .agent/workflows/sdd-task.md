@@ -125,11 +125,22 @@ Dependencies do not declare: stop and report it in the §6 output as a spec gap 
 decomposing around it. A module at R2–R6 gets no CREATE row in "Files to Create / Modify".
 A spec without the table decomposes as before.
 
+**Narrow creation tasks (cheap routing).** Work that only creates documentation, wiki pages, templates,
+fixtures or new directories is its own task, and it stays narrow so the engine can route it to a cheap seat.
+Keep its Complexity Contract score at one point or less under the default policy: `CREATE + 2×MODIFY` of at
+most 3 across at most two parent directories, or of at most 7 inside one directory, and at most four
+acceptance criteria. A third parent directory scores two points and forces a plain seat: split by directory
+instead. Never add code or test edits to such a task, and never attach a new page to a code task because it
+is small. An edit to an existing doc line that a code task makes true (a command table row, a README flag)
+stays with that code task.
+
 **Documentation task (FEAT-801).** When the spec's `docs.policy` is `required`, emit exactly one
 task *Documentation — <pages>* that creates/updates the listed `wiki/` pages from
 `sdd/templates/techwiki-page.md`, `depends_on` every task that creates a symbol the pages document
 (last in the graph), validation command `parrot sdd techwiki check --spec <spec> --root .`,
-`parallel: true`. `none`/absent: no task.
+`parallel: true`. Its targets are only the listed `wiki/` pages and the wiki index: it is a narrow creation
+task (above), so every other file goes to the task that owns it; when the pages span more than two
+directories, emit one documentation task per group of at most two. `none`/absent: no task.
 
 **Task graph rules (`depends_on`, `parallel`, `parallelism_notes`):**
 
