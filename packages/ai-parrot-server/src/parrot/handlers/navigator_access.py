@@ -45,7 +45,9 @@ def _same_identity(left: object, right: object) -> bool:
 def _resource_audience(claims: object, resource: str | None) -> bool:
     """Check the exact ``user`` plus resource audience published by Navigator."""
     audience = _value(claims, "aud")
-    return isinstance(audience, (list, tuple)) and len(audience) == 2 and audience[0] == "user" and audience[1] == resource
+    return (
+        isinstance(audience, (list, tuple)) and len(audience) == 2 and audience[0] == "user" and audience[1] == resource
+    )
 
 
 def _session_user_id(session: object) -> str | None:
