@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, AsyncIterator, Dict, Optional, Set, TYPE_CHECKING
 
 from aiohttp import web
@@ -9,7 +9,6 @@ from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable
 from navigator_session import get_session
 from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_REQUEST_KEY
 from navigator.views import BaseHandler
-from parrot.auth.eval_context import build_eval_context
 from parrot.auth.session_identity import resolve_user_id
 from parrot.bots import AbstractBot
 from parrot.models.responses import AIMessage
@@ -28,19 +27,16 @@ from .agent_rate_limit import (
     resolve_agent_talk_principal,
 )
 from .client_input import sanitize_search_params
+from .navigator_access import authorize_protected_action
 from .scope import get_scope_resolver, has_installed_resolver
 from parrot.handlers.caller_context import with_request_caller
-
-try:
-    from navigator_auth.abac.policies.resources import ResourceType
-
-    _PBAC_AVAILABLE = True
-except ImportError:
-    ResourceType = None
-    _PBAC_AVAILABLE = False
+from parrot.tools.manager import protected_dispatch
 
 if TYPE_CHECKING:
     from parrot.auth.permission import PermissionContext
+
+# Identity the last agent:chat check authorized on this request.
+_AUTHORIZED_IDENTITY_KEY = "_stream_authorized_identity"
 
 # Session resolved from the WebSocket subprotocol token, kept for the URI policy check.
 _WS_TOKEN_SESSION_KEY = "_stream_ws_token_session"
@@ -100,6 +96,8 @@ class _StreamConnection:
     user_id: str
     is_superuser: bool
     tenant: str | None
+    #: Navigator identity authorized for ``agent:chat``; without it no turn starts.
+    identity: Optional["PermissionContext"] = None
 
 
 @dataclass(frozen=True)
@@ -224,44 +222,82 @@ class StreamHandler(BaseHandler):
         if user_id is None:
             raise web.HTTPUnauthorized(reason="Authentication is required.")
 
-        bot_id = request.match_info.get("bot_id")
-        await self._check_pbac_agent_access(request, bot_id)
-        scope = await get_scope_resolver(request.app).resolve(request)
-        tenant = (scope.tenant or None) if has_installed_resolver(request.app) else None
+        identity, is_superuser, tenant = await self._authorize_caller(request)
         return _StreamConnection(
             bot=await self._get_bot(request),
             user_id=user_id,
-            is_superuser=scope.is_superuser,
+            is_superuser=is_superuser,
             tenant=tenant,
+            identity=identity,
         )
 
-    async def _check_pbac_agent_access(self, request: web.Request, bot_id: str | None) -> None:
-        """Raise 403 when PBAC denies ``agent:chat``; remain fail-open when absent."""
-        if request.app.get("security") is None or not _PBAC_AVAILABLE:
-            return
-        try:
-            pdp = request.app.get("abac")
-            evaluator = getattr(pdp, "_evaluator", None)
-            if evaluator is None:
-                return
-            eval_ctx = await build_eval_context(request)
-            if eval_ctx is None:
-                return
-            from navigator_auth.abac.policies.environment import Environment
+    async def _authorize_caller(self, request: web.Request) -> tuple["PermissionContext", bool, str | None]:
+        """Authorize ``agent:chat`` now and return the identity, superuser flag and tenant.
 
-            result = evaluator.check_access(
-                ctx=eval_ctx,
-                resource_type=ResourceType.AGENT,
-                resource_name=bot_id,
-                action="agent:chat",
-                env=Environment(),
-            )
-            if not result.allowed:
-                raise web.HTTPForbidden(reason="Access denied.")
-        except web.HTTPException:
-            raise
-        except Exception as exc:  # noqa: BLE001 - AgentTalk-compatible PBAC fail-open
-            self.logger.warning("PBAC agent access check failed (fail-open): %s", exc)
+        Args:
+            request: The stream request, or the WebSocket handshake request.
+
+        Returns:
+            The authorized identity, whether the caller is a superuser, and the
+            tenant handed to the bot (``None`` without an installed resolver).
+
+        Raises:
+            web.HTTPUnauthorized: Navigator identity evidence is invalid.
+            web.HTTPForbidden: Membership, scope or policy denies the agent.
+            web.HTTPServiceUnavailable: The PDP or an authorization dependency is unavailable.
+        """
+        request.pop(_AUTHORIZED_IDENTITY_KEY, None)
+        await self._check_pbac_agent_access(request, request.match_info.get("bot_id"))
+        identity = request.get(_AUTHORIZED_IDENTITY_KEY)
+        if identity is None:
+            raise web.HTTPForbidden(reason="Access denied.")
+        scope = await get_scope_resolver(request.app).resolve(request)
+        tenant = (scope.tenant or None) if has_installed_resolver(request.app) else None
+        return identity, scope.is_superuser, tenant
+
+    async def _revalidate_turn(self, request: web.Request, connection: _StreamConnection) -> _StreamConnection:
+        """Authorize one WebSocket turn again, never reading identity from the message.
+
+        Args:
+            request: The handshake request.
+            connection: The values fixed at the handshake.
+
+        Returns:
+            The connection carrying this turn's identity and superuser flag.
+
+        Raises:
+            web.HTTPForbidden: The subject or tenant no longer matches the handshake,
+                or access is denied.
+        """
+        identity, is_superuser, tenant = await self._authorize_caller(request)
+        previous = connection.identity
+        if (
+            previous is None
+            or identity.user_id != previous.user_id
+            or identity.tenant_id != previous.tenant_id
+            or tenant != connection.tenant
+        ):
+            raise web.HTTPForbidden(reason="Access denied.")
+        return replace(connection, identity=identity, is_superuser=is_superuser)
+
+    async def _check_pbac_agent_access(self, request: web.Request, bot_id: str | None) -> None:
+        """Reject before the response is prepared unless ``agent:chat`` is explicitly allowed.
+
+        A missing or failing PDP denies the request. The authorized identity is
+        kept on the request for the turn that follows.
+
+        Args:
+            request: The stream request, or the WebSocket handshake request.
+            bot_id: The agent named by the route.
+
+        Raises:
+            web.HTTPUnauthorized: Navigator identity evidence is invalid.
+            web.HTTPForbidden: Membership, scope or policy denies the agent.
+            web.HTTPServiceUnavailable: The PDP or an authorization dependency is unavailable.
+        """
+        request[_AUTHORIZED_IDENTITY_KEY] = await authorize_protected_action(
+            request, action="agent:chat", resource_name=bot_id
+        )
 
     @staticmethod
     def _client_id(value: Any, name: str) -> str:
@@ -362,18 +398,30 @@ class StreamHandler(BaseHandler):
         """Hold ``bot.session()`` for one turn; a PBAC deny on entry becomes HTTP 403.
 
         Entered before the response is prepared, so a deny never follows stream bytes.
+        Every tool dispatched until the turn ends needs ``tool:execute`` for the
+        authorized identity.
         """
+        identity = context.connection.identity
+        if identity is None:
+            raise web.HTTPForbidden(reason="Access denied.")
+
+        async def _check_tool(tool_name: str) -> None:
+            granted = await authorize_protected_action(request, action="tool:execute", resource_name=tool_name)
+            if granted.user_id != identity.user_id or granted.tenant_id != identity.tenant_id:
+                raise web.HTTPForbidden(reason="Access denied.")
+
         entered = False
         try:
-            async with context.connection.bot.session(
-                request=request,
-                app=request.app,
-                user_id=context.ask_kwargs["user_id"],
-                session_id=context.session_id,
-                authorized_identity=await self._session_identity(request),
-            ):
-                entered = True
-                yield
+            with protected_dispatch(identity, _check_tool):
+                async with context.connection.bot.session(
+                    request=request,
+                    app=request.app,
+                    user_id=context.ask_kwargs["user_id"],
+                    session_id=context.session_id,
+                    authorized_identity=await self._session_identity(request),
+                ):
+                    entered = True
+                    yield
         except web.HTTPUnauthorized as exc:
             if entered:
                 raise
@@ -949,7 +997,8 @@ class StreamHandler(BaseHandler):
                 * ``"ping"``        — Keepalive; replied with ``{"type": "pong"}``.
 
             request: The originating aiohttp request (carries app context).
-            connection: Trusted identity, tenant and bot fixed at the handshake.
+            connection: Trusted identity, tenant and bot fixed at the handshake; each
+                ``stream_request`` is authorized again against them.
             default_session_id: Connection-local session id used unless overridden.
         """
         msg_type = data.get("type")
@@ -971,6 +1020,7 @@ class StreamHandler(BaseHandler):
                 turn_id = self._client_id(data.get("message_id") or data.get("turn_id") or turn_id, "turn_id")
                 if not await self._admit_stream_request(ws, request, session_id, turn_id):
                     return
+                connection = await self._revalidate_turn(request, connection)
                 context = await self._prepare_stream_request(
                     request,
                     {**{key: value for key, value in data.items() if key != "type"}, "turn_id": turn_id},
@@ -1007,9 +1057,18 @@ class StreamHandler(BaseHandler):
                 await ws.send_json(
                     {"type": "error", "message": exc.reason, "session_id": session_id, "turn_id": turn_id}
                 )
-            except web.HTTPForbidden:
+            except (web.HTTPUnauthorized, web.HTTPForbidden):
                 await ws.send_json(
                     {"type": "error", "message": "Access denied", "session_id": session_id, "turn_id": turn_id}
+                )
+            except web.HTTPServiceUnavailable:
+                await ws.send_json(
+                    {
+                        "type": "error",
+                        "message": "Authorization unavailable",
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                    }
                 )
             except Exception as exc:
                 # Private provider/tool failure details belong only in the log;
