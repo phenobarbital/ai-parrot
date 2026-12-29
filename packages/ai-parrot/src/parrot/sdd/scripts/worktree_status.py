@@ -507,7 +507,7 @@ class ReconciledFeature(BaseModel):
     worktree_ahead: bool = False
     #: the worktree index is behind dev everywhere it differs (leftover worktree)
     worktree_stale: bool = False
-    #: dev already considers the feature finished (completed_at, or all tasks terminal)
+    #: dev considers the feature finished (required features need a completion stamp)
     dev_closed: bool = False
     #: the feature has no index on dev at all — spec/tasks live only in the worktree
     worktree_only: bool = False
@@ -539,8 +539,9 @@ def reconcile_feature(
     dev_tasks = [t for t in dev_index.get("tasks", []) if isinstance(t, dict) and "id" in t]
     dev_by_id = {t["id"]: t for t in dev_tasks}
 
+    required = dev_index.get("type") == "feature" and dev_index.get("acceptance_contract") == "required"
     dev_closed = bool(dev_index.get("completed_at")) or (
-        bool(dev_tasks) and all(t.get("status") in _TERMINAL_STATUSES for t in dev_tasks)
+        not required and bool(dev_tasks) and all(t.get("status") in _TERMINAL_STATUSES for t in dev_tasks)
     )
 
     wt_by_id: dict[str, WorktreeTaskStatus] = {}
