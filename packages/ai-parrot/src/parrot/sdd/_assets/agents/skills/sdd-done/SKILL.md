@@ -51,6 +51,8 @@ when safe.
   evidence aborts closeout. `--force` bypasses per-task partial/missing
   evidence and ledger merge blockers only — it never bypasses a required
   E2E gate (spec AC9).
+- On an index with `acceptance_contract: "required"`, only this host closeout first stamps feature
+  completion; `--force` never clears an acceptance blocker.
 - The E2E check is read-only (`parrot e2e verify`); it never reruns the
   ordinary task test suite and never reads an exploration report —
   exploratory-tier scenarios can never satisfy the gate.
@@ -172,10 +174,43 @@ do not run task closure again on base_branch and do not clean worktrees with unk
      section rather than failing — issue:326c8c0da36c) (a path under the report root). Report `Tests: <passed>/<tests> (<failed> failed) - re-run: done`. The feature tier always re-runs fresh at the final HEAD, driven by the index's `test_contract`; the table has New red / Baseline red / Unknown columns and a `cached` line, and the PR is blocked only by new reds or unknowns; baseline reds are reported, not blocking; rows are labeled `<runner>:<distribution>` with `n/a` for cache/baseline for non-pytest runners
    - lint residuals and any missing review evidence
    **Outstanding or failed required checks.** A task closed `partial` for a deferred check stays so until the host run of that check passes; then stamp it `verified`. While one is outstanding or failed, stop before closing anything. `--force` overrides the stop but stamps those tasks `forced`, never `verified`, lists the checks in the PR body and is refused together with `--merge`.
+6.5. Acceptance check (FEAT-1093), after the host checks and existing gates, before any acceptance
+   mutation or confirmation. Feature flows only: never call `converge` for briefs or hotfixes. Full input
+   shape and packet rules: Step 5.1 of the full procedure.
+   - `acceptance_contract: "required"` in the index header enforces the result; without the key the
+     feature is legacy: print the findings as warnings, never apply, never block; any other value blocks
+   - write the schema-1 input (`schema_version`, `feature_id`, `head_sha`, `index_sha`, `tasks[]`) outside
+     tracked files, computing `index_sha` from the parsed index before any host edit; one verdict per
+     indexed task (`task_id`, `verification` as verified/partial/forced/missing, `commits[]` full IDs,
+     `files[]` exactly the declared paths, `required_checks[]`, `runs[]`); `partial` needs a required check
+   - `index_sha` and `command_sha` are SHA-256 of `json.dumps(value, sort_keys=True, separators=(",", ":"),
+     ensure_ascii=False)`; `command_sha` hashes the `shlex.split` argument vector
+   - every `runs[]` entry uses a declared Validation Command of its task, or the whole input is invalid;
+     list a `check_id` in `check_ids[]` only when per-test output of a run of that command shows it ran and
+     passed; never attribute the feature re-run or `test_command` to a task
+   - run `parrot sdd converge check --feature <FEAT> --worktree <worktree> --json` with the input on stdin
+   - present every criterion row (state, all covering tasks, reasons, proposed action), diagnostics,
+     HEAD and `report_id` before any write, and save them as a `## Acceptance` section for the PR body
+   - `--dry-run` ends here: no apply, IDs, issues or round counting
+   - on a required feature exit 0 continues (with any `unevidenced` warnings); exits 1, 2 and 3 block
+     even with `--force`: no feature push, PR, completion stamp or worktree removal; run the `on_failure`
+     hooks as in step 4.6 before stopping
+   - exit 2 (invalid) or 3 (stale): no writes and no allocation; correct the input and verify again
+   - exit 1: send `{"verification": <same input>, "packets": [...]}` on stdin to
+     `parrot sdd converge apply --feature <FEAT> --worktree <worktree> --base-checkout <base-checkout> --report-id <digest> --json`
+     (`<base-checkout>`: a clean checkout of `base_branch`, not the feature worktree; a `missing` result
+     names the obligation keys still needing a packet, with nothing reserved). Build only scoped, complete
+     packets from the spec and original task; if they cannot support one, name the missing scope and pause
+   - stop after apply and show the result: `paused` (task IDs; implement with `$sdd-start`, then rerun
+     `$sdd-done`), `escalated` (two unsuccessful rounds; no third batch), `routed` (completed feature left
+     unchanged; hand the issue IDs to `$sdd-fix`), otherwise the message and any journal
 7. Respect flags:
    - `--dry-run`: stop after the report
    - `--force`: allow forced closeout with partial/no evidence noted
    - otherwise ask before closing if any task is not verified
+7.5. Acceptance recheck (required features): after confirmation and immediately before step 8 changes
+   anything, run `converge check` again on the identical input; a nonzero exit or a different
+   `report_id` voids the confirmation and nothing is stamped
 8. Stamp verification in the worktree branch (closing any task the lane left open):
    - require staging to contain only this feature's owned changes before the
      close step stages its moves; never reset unrelated staging
@@ -189,7 +224,9 @@ do not run task closure again on base_branch and do not clean worktrees with unk
      the index
    - set each task `verification` to `verified`, `partial`, or `forced` in
      `sdd/tasks/index/<feature>.json` inside the worktree
-   - set feature `completed_at` only when all tasks are done
+   - set feature `completed_at` only when all tasks are done, and keep an earlier timestamp; with
+     required acceptance, stamp only after a clear 7.5, first setting tasks the accepted report took as
+     `verified` to `done`
    - run `parrot sdd task heal <feature-slug>` inside the worktree
      (PR flow and `--merge` alike)
    - stage only the index and this feature's task files, verify cached names
@@ -250,6 +287,9 @@ do not run task closure again on base_branch and do not clean worktrees with unk
     - Without `--merge` (every flow, the `hotfix_base` included), run `gh pr create --base <base_branch> --head <branch>`; the PR body includes the
       rendered `## Tests` section (`$(cat "$TEST_REPORT_MD" 2>/dev/null)`) after `<N>/<total> tasks verified.`, followed by the
       pre_pr `evidence_md` as `## Evidence` when it is non-empty.
+      Include the step 6.5 `## Acceptance` section (criterion table, warnings, evaluated HEAD, evidence
+      references). Commits after that HEAD may only be closeout metadata under `sdd/`; anything else needs
+      a new check.
       Guard any `--body-file "$TEST_REPORT_MD"` fallback with `[ -s "$TEST_REPORT_MD" ]`.
     - If `gh` is missing, not authenticated or fails, keep the worktree/branch, print the manual command and exit non-zero.
     - If feature and `--merge`, merge into `base_branch`, run
@@ -297,6 +337,7 @@ Branch pushed: <branch>
 PR opened: <url> or manual command printed
 Ledger: closed issue:<id> (task:TASK-NNN) / skipped issue:<id> - <reason>
 E2E: <policy> - <status> (gate_satisfied: <bool>)
+Acceptance: <evidenced>/<total> evidenced, <n> warnings at <HEAD> (or: legacy, advisory)
 Hooks: pre_pr <n pass / m fail>, post_pr <n pass / m fail, or skipped (--dry-run)>
 Hook evidence: <absolute artifact paths from evidence_md, or none>
 Tests: <passed>/<tests> (<failed> failed) - re-run: done
