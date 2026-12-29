@@ -221,11 +221,15 @@ class SubWorktreeManager:
             path: The sub-worktree that receives the artifacts.
             main_root: The main checkout, already synced into ``path``.
         """
-        feature_root = Path(self.base_worktree).resolve()
-        if feature_root == Path(main_root).resolve():
-            return
+        feature_root = Path(self.base_worktree)
+
+        def overlay() -> list[str]:
+            if feature_root.resolve() == main_root.resolve():
+                return []
+            return overlay_native_artifacts(source_root=feature_root, target=Path(path))
+
         try:
-            copied = await asyncio.to_thread(overlay_native_artifacts, source_root=feature_root, target=Path(path))
+            copied = await asyncio.to_thread(overlay)
         except Exception:  # noqa: BLE001 — a sync problem must never fail the attempt
             self.logger.warning("native artifact overlay from %s failed for %s", feature_root, path, exc_info=True)
             return
