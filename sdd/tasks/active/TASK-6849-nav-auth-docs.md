@@ -74,6 +74,8 @@ TASK-6842 aporta ejemplos verificados de matriz HTTP y MCP. TASK-6844 aporta con
 
 Incluye navauth self upgrade --check, copia y ensayo de restauración, retirada de CYPHER_TYPE y respaldo AUTH_TOKEN_SECRET en PARTNER_KEY, claves independientes y política de security_admin. Documenta first_party_only, lista técnica vacía, riesgos de defaults y superusers, clientes con redirección exacta, PKCE S256 y state de un uso. La reversión tras oauth2/002 requiere imágenes y base, auth antes de session, nunca TrocToken v1.
 
+La guía fija el piso `navigator-auth>=1.1.1` y recoge del §7 del spec el corte de 1.1.x: `navauth self upgrade` antes de desplegar (migraciones `identity/010` y `011`), revinculación de enlaces Azure, `apikey:rotate`, prefijo `NAVAUTH_`, despliegue en dos fases de Argon2id, políticas con `conditions` y los marcadores Basic/Entra que AI-Parrot no activa.
+
 Confirmar la entrega de los símbolos documentados de TASK-6824, TASK-6825, TASK-6826, TASK-6827, TASK-6828, TASK-6829, TASK-6830, TASK-6831, TASK-6832, TASK-6833, TASK-6834, TASK-6835, TASK-6836, TASK-6837, TASK-6838, TASK-6839, TASK-6840, TASK-6841, TASK-6842, TASK-6843, TASK-6844, TASK-6845, TASK-6846, TASK-6847, TASK-6848. El índice expresa la clausura transitiva de esos requisitos.
 
 Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las dependencias. Los símbolos señalados como altas se incorporan en el módulo indicado. No registrar tokens, argumentos ni secretos.

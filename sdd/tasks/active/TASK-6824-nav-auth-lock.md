@@ -20,6 +20,7 @@ M1: Dependencias · Ajustar manifiestos y regenerar lock · AC 1. La estimación
 
 - Ajusta los límites de raíz, core, servidor y FormDesigner. Conserva los marcadores de plataforma de navigator-api y el extra passkey. Regenera el lock desde un checkout desechable y revisa cambios transitivos.
 - Auth 1.x, session >=1.2.0 y API 4.0.1 reproducibles. Ninguna referencia local, secreto o actualización ajena en el lock.
+- El piso de navigator-auth es 1.1.1 en los cuatro manifiestos: excluye 1.0.x (inyección SQL previa a la autenticación) e incluye FEAT-144.
 
 **NOT in scope**: Migrar esquemas, cambiar el entorno compartido o editar políticas.
 
@@ -103,7 +104,7 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 ```toml
 # occurrences: 1 (grep -Fxc, línea completa)
 # UPDATE — `"navigator-auth>=0.28.8",` (verified: pyproject.toml:199)
-"navigator-auth>=1.0.0,<2",
+"navigator-auth>=1.1.1,<2",
 "navigator-session>=1.2.0",
 # FILL IN: Actualizar restricciones del workspace [AC 1]
 ```
@@ -115,7 +116,7 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 ```toml
 # occurrences: 1 (grep -Fxc, línea completa)
 # UPDATE — `"navigator-auth>=0.29.6",` (verified: packages/ai-parrot/pyproject.toml:116)
-"navigator-auth>=1.0.0,<2",
+"navigator-auth>=1.1.1,<2",
 "navigator-session>=1.2.0",
 # FILL IN: Alinear los límites del núcleo [AC 1]
 ```
@@ -127,7 +128,7 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 ```toml
 # occurrences: 1 (grep -Fxc, línea completa)
 # UPDATE — `"navigator-auth[passkey]>=0.28.9",` (verified: packages/ai-parrot-server/pyproject.toml:99)
-"navigator-auth[passkey]>=1.0.0,<2",
+"navigator-auth[passkey]>=1.1.1,<2",
 # FILL IN: Mantener el extra passkey y limitar auth a 1.x [AC 1]
 ```
 
@@ -138,7 +139,7 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 ```toml
 # occurrences: 1 (grep -Fxc, línea completa)
 # UPDATE — `"navigator-auth>=0.28.0",  # FEAT-241 API; 0.28.0 builds on Python 3.13+` (verified: packages/parrot-formdesigner/pyproject.toml:43)
-"navigator-auth>=1.0.0,<2",
+"navigator-auth>=1.1.1,<2",
 # FILL IN: Actualizar la dependencia de formularios [AC 1]
 ```
 

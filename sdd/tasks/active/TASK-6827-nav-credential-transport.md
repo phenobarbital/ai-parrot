@@ -21,6 +21,8 @@ M3: Identidad · Filtro de transporte, identidad por petición y guía · AC 3, 
 - Registra guard_navigator_credentials antes de AuthHandler.setup en la aplicación. Rechaza variantes decodificadas, repetidas o vacías de apikey y api_key, cabeceras repetidas y clave mezclada con Bearer o cookie de sesión. Delimita rutas Navigator sin interceptar protocolos independientes.
 - 400 antes de llamar al backend por ambigüedad, 403 por clave humana incluso sin backend. La única prueba positiva técnica no abre sesión ni autoriza otro verbo.
 
+- navigator-auth 1.1.1 añade transporte opt-in: `allow_basic_apikeys` / `AllowBasicAPIKeysMixin` (clave como contraseña Basic) y `allow_entra_bearer`. No activar esos marcadores. Probar que ninguna ruta propia los lleva, que Basic con `X-API-KEY` da 400 y que el filtro no altera el login Basic de una ruta sin marcar.
+
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
 ## Files to Create / Modify
@@ -148,6 +150,7 @@ async def test_transport_rejected_before_backend() -> None:
 ## Acceptance Criteria
 
 - [ ] AC 3 — 400 antes de llamar al backend por ambigüedad, 403 por clave humana incluso sin backend. La única prueba positiva técnica no abre sesión ni autoriza otro verbo.
+- [ ] AC 3 — Ninguna ruta de AI-Parrot activa `__allow_basic_apikeys__` ni el marcador de Entra resource bearer. Basic con `X-API-KEY` se rechaza antes del backend y el login Basic sin marcar sigue funcionando.
 - [ ] Pasan los comandos acotados de esta tarea sin alterar archivos fuera del contrato.
 
 ## Validation Commands

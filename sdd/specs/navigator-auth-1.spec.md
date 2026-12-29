@@ -53,7 +53,7 @@ organizaciones y credenciales aun cuando falle una dependencia.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:7f65229765b73f1d94d10d8598c8e748f400f6f6f6ce608d29e7a9747eeb8ec2 evaluation_digest=sha256:10338d1f5839a755dd9a9a7c3d8f6b0f73a874a4dd4b7a6c59b42b94890390d2 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:06010720616e0db69c15786187a6e4907b1fb7af591819480f1591f603cb9850 evaluation_digest=sha256:96ced408db58fb38536e3993aaa05053b5402fc10cc8505d784bf23f3ede5548 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -94,7 +94,11 @@ duplicadas o codificadas), cabeceras de autenticación repetidas y clave combina
 Authorization o cookie de sesión. El filtro solo descarta formatos o canales prohibidos.
 No autentica. Una clave en ruta humana da 403 con o sin APIKeyAuth. Si Navigator identifica
 una clave por otro canal, rechazarla también tras autenticación. No interceptar los protocolos
-independientes. Con cookie y Bearer propio exigir la identidad del Bearer validado, sin
+independientes. Desde navigator-auth 1.1.1 una ruta marcada con `allow_basic_apikeys` o
+`AllowBasicAPIKeysMixin` acepta una clave como contraseña de `Authorization: Basic`, y
+`allow_entra_bearer` admite tokens Entra de recurso. AI-Parrot no activa esos marcadores en
+ninguna ruta propia. En una ruta sin marcar, Basic conserva su comportamiento de login y el
+filtro no debe romperlo. Basic combinado con `X-API-KEY` se rechaza con 400. Con cookie y Bearer propio exigir la identidad del Bearer validado, sin
 recuperarse de un Bearer inválido usando la cookie.
 
 | Condición | Resultado observable |
@@ -199,7 +203,8 @@ de la comprobación de AgentTalk y los parámetros de petición de WS indicados.
 
 **Interface Skeleton** (contrato declarativo, sin API Python)
 
-- `navigator-auth>=1.0.0,<2` en raíz, core y FormDesigner. Conservar `[passkey]` en servidor.
+- `navigator-auth>=1.1.1,<2` en raíz, core y FormDesigner. Conservar `[passkey]` en servidor.
+  El piso excluye 1.0.x por la inyección SQL previa a la autenticación que corrige 1.1.0.
 - `navigator-session>=1.2.0` en raíz y core. Mantener extras y marcadores de navigator-api y verificar 4.0.1.
 - Regenerar `uv.lock` con uv. Revisar cambios transitivos y comentarios obsoletos. No apuntar a checkouts locales.
 
@@ -596,7 +601,8 @@ from parrot.mcp.config import AuthMethod, MCPServerConfig  # verified: packages/
 
 Las firmas de §3 y las siguientes se verificaron en la base indicada abajo.
 Las referencias `navigator_auth/` corresponden a la distribución instalada 1.0.0,
-sin cambios en archivos de dependencias.
+sin cambios en archivos de dependencias. El objetivo pasó a 1.1.1 (incluye FEAT-144):
+revalidar esas anclas y sus números de línea tras TASK-6824.
 
 | Símbolo y contrato existente | Localización |
 |---|---|
@@ -704,7 +710,7 @@ su módulo inicial. Los sitios compartidos siguen el orden de Worktree Strategy.
 
 | Package | Version | Reason |
 |---|---|---|
-| navigator-auth | >=1.0.0,<2 | PDP público, OAuth, scopes y opt-in de claves. Conservar el extra passkey. |
+| navigator-auth | >=1.1.1,<2 | PDP público, OAuth, scopes y opt-in de claves. Conservar el extra passkey. |
 | navigator-session | >=1.2.0 | Contrato de sesión de la plataforma. |
 | navigator-api | 4.0.1 en el lock verificado | Comprobar integración conservando marcadores y extras. |
 
@@ -716,11 +722,25 @@ su módulo inicial. Los sitios compartidos siguen el orden de Worktree Strategy.
    Inventariar clientes, grants, scopes y redirecciones sin exportar secretos al repo.
    Ejecutar `navauth self upgrade --check`. Un resultado pendiente debe quedar
    explicado en el plan de migración. Probar restauración de la copia.
+   **Antes de desplegar 1.1.1** ejecutar `navauth self upgrade`, aunque ninguna ruta
+   active las funciones nuevas: el código lee las columnas de `identity/010_api_keys_rotation.sql`
+   e `identity/011_azure_identity_tenant.sql` (sin `011` el token exchange de Azure falla con 400).
+   Los enlaces Azure sin evidencia de tenant deben volver a vincularse para autenticar tokens
+   de recurso Entra, y todo reemplazo propio de `api_keys_admin_access` debe permitir
+   `apikey:rotate` a quien rote claves ajenas.
 2. **Configuración**. Revisar fuera de Git `settings/settings.py` en cada entorno.
    Retirar `CYPHER_TYPE` heredado y el respaldo de `AUTH_TOKEN_SECRET` en
    `PARTNER_KEY`. Aprovisionar material independiente por backend habilitado.
    Verificar TokenAuth, TrocToken y APIKeyAuth aunque no estén activos localmente.
    No reactivar TrocToken v1. Confirmar política pública, revocación y emisores.
+   Renombrar `ENABLE_AUDIT_LOG`, `AUDIT_*` y `OTEL_*` al prefijo `NAVAUTH_` (los nombres
+   antiguos se ignoran) y fijar `AUTH_LOGIN_MAX_ATTEMPTS` si se quiere conservar 20
+   (el valor por defecto baja a 10). Desplegar primero Argon2id en modo lectura en todos los
+   nodos con `AUTH_PWD_ALGORITHM=pbkdf2_sha256` y cambiar a `argon2id` después; volver a una
+   versión anterior a 1.1.0 bloquea a los usuarios ya migrados. Revisar las políticas con
+   `conditions` (incluidas las de `policies/`): ahora se aplican en la decisión principal.
+   Actualizar los clientes que dependan de las respuestas 401 o 412 del login por contraseña,
+   que pasan a ser 403.
 3. **Corte coordinado**. Solo con ensayo y autorización operativa, detener escrituras,
    respaldar y aplicar las migraciones de plataforma. `oauth2/002` retira columnas
    e invalida credenciales previas. Recrear clientes en `auth.oauth_clients`,
@@ -751,7 +771,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:7f65229765b73f1d94d10d8598c8e748f400f6f6f6ce608d29e7a9747eeb8ec2 evaluation_digest=sha256:10338d1f5839a755dd9a9a7c3d8f6b0f73a874a4dd4b7a6c59b42b94890390d2 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:06010720616e0db69c15786187a6e4907b1fb7af591819480f1591f603cb9850 evaluation_digest=sha256:96ced408db58fb38536e3993aaa05053b5402fc10cc8505d784bf23f3ede5548 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -802,10 +822,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:10338d1f5839a755dd9a9a7c3d8f6b0f73a874a4dd4b7a6c59b42b94890390d2",
+  "evaluation_digest": "sha256:96ced408db58fb38536e3993aaa05053b5402fc10cc8505d784bf23f3ede5548",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:7f65229765b73f1d94d10d8598c8e748f400f6f6f6ce608d29e7a9747eeb8ec2",
+  "input_digest": "sha256:06010720616e0db69c15786187a6e4907b1fb7af591819480f1591f603cb9850",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
