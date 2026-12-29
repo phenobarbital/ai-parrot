@@ -100,3 +100,10 @@ def test_section_strip_components(gate_open):
 
 def test_section_has_no_events():
     assert "Section" not in ix.EVENT_REACTIONS
+
+
+def test_section_accepts_shared_props() -> None:
+    """A grid-placed Section carries ``metadata`` (grid placement) and ``weight`` (band row) like any component."""
+    from parrot.outputs.a2ui.catalog.parrot.section import SECTION_SCHEMA
+
+    assert SECTION_SCHEMA.get("additionalProperties", True) is not False

@@ -11,7 +11,8 @@ from parrot.outputs.a2ui.models import Component
 
 SECTION_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "additionalProperties": False,
+    # No additionalProperties=False: like every other component, the shared props (metadata, weight) pass and the
+    # conformance strip (STRIP_COMPONENTS) drops unknown ones.
     "required": ["title", "children"],
     "properties": {
         "title": {"type": "string", "maxLength": 80},
