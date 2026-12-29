@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiohttp import web
+from parrot.handlers.navigator_access import navigator_request_identity
 from parrot.mcp.config import AuthMethod, MCPServerConfig
 from parrot.mcp.oauth_server import (
     WELL_KNOWN_PRM_PATH,
@@ -10,6 +11,7 @@ from parrot.mcp.oauth_server import (
     ExternalOAuthValidator,
     OAuthAuthorizationServer,
 )
+from parrot.mcp.principal_guard import MCP_CHANNEL, _run_audit_hook
 from parrot.mcp.resources import MCPResource
 from parrot.mcp.server_base import LocalServerConfig
 from parrot.mcp.server_base import MCPServerBase as _CoreMCPServerBase
@@ -231,46 +233,125 @@ class RemoteMCPServerBase(_CoreMCPServerBase):
         return None
 
     async def _authenticate_oauth_external(self, request: web.Request) -> web.Response | None:
-        """Validate OAuth access token via external introspection."""
+        """Validate an OAuth access token via external introspection.
+
+        Publishes `request["mcp_user"]` only for an active result of this
+        request, with this server's audience and a human subject. There is no
+        fallback to another mechanism, to the MCP session or to `client_id`.
+
+        Args:
+            request: The inbound request.
+
+        Returns:
+            None when authenticated, otherwise the audited rejection.
+        """
+        request.pop("mcp_user", None)
         if not self.external_oauth:
-            return None
+            return await self._reject_identity(request, 401, "External token validation is unavailable")
 
         token = self._extract_bearer_token(request.headers.get("Authorization"))
         if not token:
-            return self._unauthorized_response("Bearer token required", request=request)
+            return await self._reject_identity(request, 401, "Bearer token required")
 
-        token_info = await self.external_oauth.validate_token(token)
-        if not token_info:
-            return self._unauthorized_response("Invalid or expired token", request=request)
+        try:
+            token_info = await self.external_oauth.validate_token(token)
+        except Exception as error:  # noqa: BLE001 - a failed validation never grants access
+            self.logger.error("External token validation failed: %s", type(error).__name__)
+            token_info = None
+        if not isinstance(token_info, dict) or token_info.get("active") is not True:
+            return await self._reject_identity(request, 401, "Invalid or expired token")
 
-        # Store token info in request
+        resource = self.config.oauth2_resource_server_url
+        audience = token_info.get("aud")
+        if isinstance(audience, str):
+            audience = [audience]
+        if not resource or not isinstance(audience, (list, tuple)) or resource not in audience:
+            return await self._reject_identity(request, 401, "Invalid token audience")
+
+        subject = token_info.get("sub")
+        client_id = token_info.get("client_id")
+        if not isinstance(subject, str) or not subject or subject == client_id:
+            return await self._reject_identity(request, 401, "A user subject is required")
+
+        scope = token_info.get("scope")
         request["mcp_user"] = {
-            "user_id": token_info.get("sub") or token_info.get("client_id"),
-            "scopes": token_info.get("scope", "").split() if token_info.get("scope") else [],
-            "token_info": token_info,
+            "user_id": subject,
+            "scopes": scope.split() if isinstance(scope, str) else [],
+            "client_id": client_id,
+            "resource": resource,
+            "token_info": {
+                key: value
+                for key, value in token_info.items()
+                if key not in {"token", "access_token", "refresh_token", "id_token"}
+            },
         }
         return None
 
     async def _authenticate_bearer(self, request: web.Request) -> web.Response | None:
-        """Validate bearer token via navigator-auth."""
-        auth = request.app.get("auth")
-        if not auth:
-            self.logger.warning("navigator-auth not configured in app['auth']")
-            # Fall through if auth not configured (development mode)
-            return None
+        """Adapt the Bearer identity validated by Navigator's middleware.
 
+        Only a delegated OAuth user token for this server's resource is
+        accepted. The token itself is never read, stored or introspected.
+
+        Args:
+            request: The inbound request.
+
+        Returns:
+            None when authenticated, otherwise the audited rejection.
+        """
+        request.pop("mcp_user", None)
+        resource = self.config.oauth2_resource_server_url
         try:
-            userdata = await auth.get_session(request)
-            if not userdata:
-                return self._unauthorized_response("Session required", request=request)
+            context = await navigator_request_identity(
+                request, resource=resource, channel=MCP_CHANNEL, single_tenant=self._single_tenant()
+            )
+        except web.HTTPException as error:
+            return await self._reject_identity(request, error.status, error.reason)
+        except Exception as error:  # noqa: BLE001 - dependency failures never grant access
+            self.logger.error("Navigator identity check failed: %s", type(error).__name__)
+            return await self._reject_identity(request, 503, "Navigator authorization is temporarily unavailable")
 
-            # Store user info in request
-            request["mcp_user"] = userdata
-            return None
+        if context.extra.get("credential_type") != "oauth":
+            return await self._reject_identity(request, 401, "A Navigator OAuth user token is required")
 
-        except Exception as e:  # noqa: BLE001
-            self.logger.error("navigator-auth error: %s", e)
-            return self._unauthorized_response("Authentication failed", request=request)
+        request["mcp_user"] = {
+            "user_id": context.user_id,
+            "tenant_id": context.tenant_id,
+            "roles": sorted(context.roles),
+            "scopes": sorted(context.extra["scopes"]),
+            "client_id": context.extra["client_id"],
+            "credential_type": "oauth",
+            "resource": resource,
+            "metadata": dict(context.session.metadata),
+        }
+        return None
+
+    def _single_tenant(self) -> str | None:
+        """Return the fixed tenant of the owning agent mount, if it configures one."""
+        mount_config = getattr(getattr(self, "_mount", None), "_config", None)
+        return getattr(mount_config, "default_tenant_id", None) or None
+
+    async def _reject_identity(self, request: web.Request, status: int, reason: str) -> web.Response:
+        """Audit a rejected identity and build its response.
+
+        Args:
+            request: The inbound request.
+            status: HTTP status of the rejection.
+            reason: Non-sensitive explanation; never token material.
+
+        Returns:
+            A 401 carrying the protected-resource metadata challenge, or a 403/503.
+        """
+        self.logger.warning("MCP identity rejected (%s): %s", status, reason)
+        audit_hook = getattr(getattr(self, "_mount", None), "_audit_sink", None)
+        try:
+            await _run_audit_hook(audit_hook, {"decision": "principal_unresolved", "reason": reason})
+        except Exception as error:  # noqa: BLE001 - an audit failure must not change the rejection
+            self.logger.error("MCP identity rejection could not be audited: %s", type(error).__name__)
+        if status == 401:
+            return self._unauthorized_response(reason, request=request)
+        code = "forbidden" if status == 403 else "unavailable"
+        return web.json_response({"error": code, "error_description": reason}, status=status)
 
     def _extract_bearer_token(self, auth_header: str | None) -> str | None:
         """Extract bearer token from Authorization header."""

@@ -2,14 +2,19 @@
 
 FEAT-477, Module 3 (identity half — spec §2 Overview #4, §3 Module 3, §8).
 
-Converts whichever auth path fired (`AuthMethod.OAUTH2_EXTERNAL` via
-introspection, or `AuthMethod.API_KEY`) into a single `PermissionContext`
+Converts whichever auth path fired (`AuthMethod.BEARER` via Navigator's
+validated identity, `AuthMethod.OAUTH2_EXTERNAL` via introspection, or
+`AuthMethod.API_KEY`) into a single `PermissionContext`
 and publishes it on the **existing** `_pctx_var` contextvar
 (`parrot/auth/context.py:33`) — the same one `DatasetManager` and
 `DatabaseQueryTool` already read, so every downstream guard inherits the
 MCP caller's identity with no signature changes anywhere.
 
-**Tenant precedence (spec §8, with its correction applied):**
+Roles come only from the server session; credential scopes travel in
+``extra["scopes"]`` and are never treated as roles. A Navigator principal keeps
+the tenant whose membership the transport verified.
+
+**Tenant precedence for the other paths (spec §8, with its correction applied):**
 ``token_info["tenant_id"]`` -> ``token_info["org_id"]`` ->
 ``AgentMCPMountConfig.default_tenant_id`` -> **fail closed** (401). Neither
 claim is populated by navigator-auth today — the mount default is the only
@@ -53,7 +58,7 @@ from typing import Any
 
 from aiohttp import web
 from parrot.auth.context import _pctx_var
-from parrot.auth.permission import PermissionContext, build_principal_context
+from parrot.auth.permission import PermissionContext, UserSession
 from parrot.mcp.result_policy import (
     MCPToolError,
     apply_size_policy,
@@ -133,9 +138,8 @@ async def resolve_principal(
 ) -> "PermissionContext | web.Response":
     """Resolve `request["mcp_user"]` into a `PermissionContext`.
 
-    Both auth paths (`AuthMethod.OAUTH2_EXTERNAL`'s introspection and
-    `AuthMethod.API_KEY`) yield an equivalent `PermissionContext` — same
-    shape, same `channel`.
+    Every auth path yields an equivalent `PermissionContext` — same shape,
+    same `channel`, session roles only and no token material.
 
     Args:
         request: The inbound request. Only `request.get("mcp_user")` is
@@ -158,8 +162,11 @@ async def resolve_principal(
         return _unauthorized("No authenticated principal for this request")
 
     principal = mcp_user["user_id"]
-    token_info = mcp_user.get("token_info") or {}
-    tenant_id = resolve_tenant(token_info, mount_config)
+    if mcp_user.get("credential_type") == "oauth":
+        # Membership was verified by the transport; never substitute the mount default.
+        tenant_id = mcp_user.get("tenant_id")
+    else:
+        tenant_id = resolve_tenant(mcp_user.get("token_info") or {}, mount_config)
     if not tenant_id:
         await _run_audit_hook(
             audit_hook,
@@ -171,8 +178,15 @@ async def resolve_principal(
         )
         return _unauthorized("Tenant could not be resolved for this request")
 
-    roles = frozenset(mcp_user.get("scopes") or [])
-    return build_principal_context(principal, channel=MCP_CHANNEL, tenant_id=tenant_id, roles=roles)
+    session = UserSession(
+        user_id=principal,
+        tenant_id=tenant_id,
+        roles=frozenset(mcp_user.get("roles") or ()),
+        metadata=dict(mcp_user.get("metadata") or {}),
+    )
+    extra = {key: mcp_user[key] for key in ("credential_type", "client_id", "resource") if mcp_user.get(key)}
+    extra["scopes"] = frozenset(mcp_user.get("scopes") or ())
+    return PermissionContext(session=session, channel=MCP_CHANNEL, extra=extra)
 
 
 def runtime_key(pctx: PermissionContext) -> tuple[str, str]:
