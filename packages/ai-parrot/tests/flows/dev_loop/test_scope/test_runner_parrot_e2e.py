@@ -78,8 +78,14 @@ def test_missing_plan_is_value_error(settings: dict[str, str]) -> None:
 @pytest.mark.parametrize(
     ("argv", "expected"),
     [
-        (["parrot", "e2e", "run", "--plan", "sdd/state/FEAT-581/e2e-plan.md"], ["sdd/state/FEAT-581/e2e-plan.md"]),
-        (["parrot", "e2e", "verify", "--plan=sdd/state/FEAT-581/e2e-plan.md"], ["sdd/state/FEAT-581/e2e-plan.md"]),
+        (
+            ["parrot", "e2e", "run", "--plan", "sdd/tasks/e2e/agentic-e2e-testing.md"],
+            ["sdd/tasks/e2e/agentic-e2e-testing.md"],
+        ),
+        (
+            ["parrot", "e2e", "verify", "--plan=sdd/tasks/e2e/agentic-e2e-testing.md"],
+            ["sdd/tasks/e2e/agentic-e2e-testing.md"],
+        ),
         (["parrot", "e2e", "run", "--owner-id", "o", "--plan", "p.md"], ["p.md"]),
         (["parrot", "e2e", "run"], []),
         (["parrot", "e2e", "run", "--plan"], []),
@@ -92,9 +98,12 @@ def test_operands_surface_the_plan(argv: list[str], expected: list[str] | None) 
 
 
 def test_distribution_prefers_target() -> None:
-    settings = {"plan": "sdd/state/FEAT-581/e2e-plan.md"}
-    assert ADAPTER.distribution_of("sdd/state/FEAT-815/e2e-plan.md", settings=settings) == "FEAT-815"
-    assert ADAPTER.distribution_of("", settings=settings) == "FEAT-581"
+    settings = {"plan": "sdd/tasks/e2e/agentic-e2e-testing.md"}
+    assert (
+        ADAPTER.distribution_of("sdd/tasks/e2e/contracts-pilot-signoff-e2e.md", settings=settings)
+        == "contracts-pilot-signoff-e2e"
+    )
+    assert ADAPTER.distribution_of("", settings=settings) == "agentic-e2e-testing"
     with pytest.raises(ValueError):
         ADAPTER.distribution_of("", settings={})
 
@@ -108,10 +117,12 @@ def _plan_argument(targets: list[TestTarget], settings: dict[str, str]) -> str:
 
 
 def test_invocation_prefers_target_plan() -> None:
-    settings = {"plan": "sdd/state/FEAT-581/e2e-plan.md"}
-    declared = TestTarget("sdd/state/FEAT-815/e2e-plan.md", "FEAT-815", "declared", runner="parrot-e2e")
-    contract_only = TestTarget("", "FEAT-581", "contract", runner="parrot-e2e")
-    assert _plan_argument([declared], settings) == "sdd/state/FEAT-815/e2e-plan.md"
+    settings = {"plan": "sdd/tasks/e2e/agentic-e2e-testing.md"}
+    declared = TestTarget(
+        "sdd/tasks/e2e/contracts-pilot-signoff-e2e.md", "contracts-pilot-signoff-e2e", "declared", runner="parrot-e2e"
+    )
+    contract_only = TestTarget("", "agentic-e2e-testing", "contract", runner="parrot-e2e")
+    assert _plan_argument([declared], settings) == "sdd/tasks/e2e/contracts-pilot-signoff-e2e.md"
     assert _plan_argument([contract_only], settings) == settings["plan"]
     assert _plan_argument([], settings) == settings["plan"]
     with pytest.raises(ValueError):

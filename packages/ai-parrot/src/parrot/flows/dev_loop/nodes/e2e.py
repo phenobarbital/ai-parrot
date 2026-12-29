@@ -10,23 +10,24 @@ from typing import Any
 
 import yaml
 
+from parrot.sdd.e2e_plan import e2e_plan_path
+
 _E2E_TIMEOUT_SECONDS = 660
 _OUTPUT_TAIL_BYTES = 16_000
 
 
-async def run_e2e_stage(*, worktree: Path, spec_path: Path, feature_id: str) -> dict[str, Any]:
+async def run_e2e_stage(*, worktree: Path, spec_path: Path) -> dict[str, Any]:
     """Run the feature E2E plan without importing the optional server package.
 
     Args:
         worktree: Root of the worktree whose feature evidence is being checked.
-        spec_path: Feature specification declaring the E2E policy.
-        feature_id: Feature identifier used to locate its generated plan.
+        spec_path: Feature specification declaring the E2E policy; its slug locates the plan.
 
     Returns:
         A JSON-safe summary suitable for shared QA state and report notes.
     """
     policy = _read_policy(worktree, spec_path)
-    plan_path = worktree / "sdd" / "state" / feature_id / "e2e-plan.md"
+    plan_path = e2e_plan_path(worktree, spec_path)
     if policy == "invalid":
         return {
             "policy": "invalid",

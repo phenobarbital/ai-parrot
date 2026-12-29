@@ -465,7 +465,7 @@ def test_run_with_timeout_skips_non_pytest_runners(fixture_monorepo, monkeypatch
     from test_scope.datatypes import Invocation, ScopePlan, TestTarget
 
     pytest_target = "packages/a/tests/test_x.py"
-    e2e_plan = "sdd/state/FEAT-904/e2e-plan.md"
+    e2e_plan = "sdd/tasks/e2e/user-memory-recall-e2e.md"
     plan = ScopePlan(
         tier="merge",
         invocations=(

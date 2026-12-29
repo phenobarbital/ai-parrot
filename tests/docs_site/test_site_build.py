@@ -47,7 +47,7 @@ def test_wiki_links_resolve_to_published_pages() -> None:
     from urllib.parse import unquote
 
     names = {"Home"}
-    for line in (ROOT / "sdd" / "state" / "FEAT-801" / "migration-map.md").read_text(encoding="utf-8").splitlines():
+    for line in Path(__file__).with_name("migration-map.md").read_text(encoding="utf-8").splitlines():
         cells = [c.strip() for c in line.split("|")]
         if len(cells) > 4 and cells[1].startswith("`docs/"):
             names.add(unquote(cells[3]))

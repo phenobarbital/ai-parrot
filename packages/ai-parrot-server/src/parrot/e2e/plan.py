@@ -36,6 +36,7 @@ from pydantic import ValidationError
 
 from parrot.e2e.errors import E2EConfigError
 from parrot.e2e.models import E2EPlan
+from parrot.sdd.e2e_plan import e2e_plan_path
 
 __all__ = ["load_plan"]
 
@@ -63,7 +64,7 @@ def load_plan(path: Path, *, worktree: Path) -> E2EPlan:
             or undeclared node/target/prerequisite IDs, wildcard or
             bare-directory node selection, an invalid/malformed policy
             value, ...), or — only when ``path`` is the canonical
-            ``sdd/state/<feature_id>/e2e-plan.md`` — its ``policy``/scenario
+            ``sdd/tasks/e2e/<feature-slug>.md`` — its ``policy``/scenario
             IDs disagree with the ones declared by the authoritative spec's
             own frontmatter.
     """
@@ -90,7 +91,7 @@ def load_plan(path: Path, *, worktree: Path) -> E2EPlan:
             reason_code="spec_path_missing",
         )
 
-    canonical_plan_path = resolved_worktree / "sdd" / "state" / plan.feature_id / "e2e-plan.md"
+    canonical_plan_path = e2e_plan_path(resolved_worktree, plan.spec_path)
     if resolved_plan_path == canonical_plan_path:
         _check_spec_consistency(plan, spec_path=resolved_spec_path)
     return plan
@@ -244,7 +245,7 @@ def _check_spec_consistency(plan: E2EPlan, *, spec_path: Path) -> None:
     """Cross-validate the canonical plan's policy/scenario IDs against the spec.
 
     Only ``load_plan`` invokes this, and only when the loaded path is the
-    canonical ``sdd/state/<feature_id>/e2e-plan.md`` (spec §2: "``e2e-plan.md``
+    canonical ``sdd/tasks/e2e/<feature-slug>.md`` (spec §2: "``e2e-plan.md``
     has YAML frontmatter containing the complete ``E2EPlan``; ... The spec
     remains authoritative for policy and scenario IDs"). Other, independently
     authored plan documents that merely reference the same ``spec_path`` (for

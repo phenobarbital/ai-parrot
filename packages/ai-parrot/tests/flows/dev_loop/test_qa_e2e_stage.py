@@ -41,7 +41,7 @@ async def test_optional_no_plan_skips_without_server_invocation(tmp_path, monkey
     spawn = AsyncMock()
     monkeypatch.setattr(e2e_module.asyncio, "create_subprocess_exec", spawn)
 
-    result = await e2e_module.run_e2e_stage(worktree=tmp_path, spec_path=spec_path, feature_id="FEAT-1")
+    result = await e2e_module.run_e2e_stage(worktree=tmp_path, spec_path=spec_path)
 
     assert result["status"] == "SKIPPED"
     assert result["gate_satisfied"] is True
@@ -53,7 +53,7 @@ async def test_required_missing_plan_blocks(tmp_path) -> None:
     """Required policy fails closed before attempting an unavailable plan."""
     spec_path = _write_spec(tmp_path, "required")
 
-    result = await e2e_module.run_e2e_stage(worktree=tmp_path, spec_path=spec_path, feature_id="FEAT-1")
+    result = await e2e_module.run_e2e_stage(worktree=tmp_path, spec_path=spec_path)
 
     assert result["status"] == "BLOCKED"
     assert result["gate_satisfied"] is False
@@ -63,17 +63,17 @@ async def test_required_missing_plan_blocks(tmp_path) -> None:
 async def test_cli_verdict_is_recorded_with_bounded_argv(tmp_path, monkeypatch) -> None:
     """The stage invokes only the fixed CLI argv and retains its JSON verdict."""
     spec_path = _write_spec(tmp_path, "required")
-    plan = tmp_path / "sdd" / "state" / "FEAT-1" / "e2e-plan.md"
+    plan = tmp_path / "sdd" / "tasks" / "e2e" / "feature.md"
     plan.parent.mkdir(parents=True)
     plan.write_text("---\n---\n", encoding="utf-8")
     spawn = AsyncMock(return_value=_Process(b'{"status":"PASS","gate_satisfied":true}', b"", 0))
     monkeypatch.setattr(e2e_module.asyncio, "create_subprocess_exec", spawn)
 
-    result = await e2e_module.run_e2e_stage(worktree=tmp_path, spec_path=spec_path, feature_id="FEAT-1")
+    result = await e2e_module.run_e2e_stage(worktree=tmp_path, spec_path=spec_path)
 
     assert result["gate_satisfied"] is True
     assert result["verdict"]["status"] == "PASS"
-    assert spawn.await_args.args == ("parrot", "e2e", "run", "--plan", "sdd/state/FEAT-1/e2e-plan.md")
+    assert spawn.await_args.args == ("parrot", "e2e", "run", "--plan", "sdd/tasks/e2e/feature.md")
     assert spawn.await_args.kwargs["cwd"] == str(tmp_path)
 
 

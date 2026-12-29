@@ -189,9 +189,9 @@ def test_cli_optional_with_no_plan_is_advisory_and_proceeds(tmp_path: Path, caps
 
 
 def test_cli_resolves_the_plan_under_the_worktree(tmp_path: Path) -> None:
-    """The plan is always worktree-scoped: <worktree>/sdd/state/<FEAT-ID>/e2e-plan.md."""
+    """The plan is always worktree-scoped: <worktree>/sdd/tasks/e2e/<feature-slug>.md."""
     spec = _write_spec(tmp_path, "type: feature\ne2e:\n  policy: required")
-    plan = tmp_path / "sdd" / "state" / "FEAT-703" / "e2e-plan.md"
+    plan = tmp_path / "sdd" / "tasks" / "e2e" / "example.md"
     plan.parent.mkdir(parents=True)
     plan.write_text("# plan\n", encoding="utf-8")
 

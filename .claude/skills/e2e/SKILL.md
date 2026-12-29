@@ -50,11 +50,11 @@ terminal (spec §2, §3 M8: "portable manual skill").
 
 ```bash
 # Read-only: validate an existing run's evidence without executing anything.
-parrot e2e verify --plan sdd/state/FEAT-<NNN>/e2e-plan.md
+parrot e2e verify --plan sdd/tasks/e2e/<feature-slug>.md
 
 # Foreground, bounded run: executes the plan's declared scenarios and
 # atomically records evidence; JSON verdict on stdout, diagnostics on stderr.
-PARROT_TEST_E2E=1 parrot e2e run --plan sdd/state/FEAT-<NNN>/e2e-plan.md --owner-id <your-id>
+PARROT_TEST_E2E=1 parrot e2e run --plan sdd/tasks/e2e/<feature-slug>.md --owner-id <your-id>
 ```
 
 Exit codes follow spec §2's table (`0` PASS / explicit `none` policy, `1`

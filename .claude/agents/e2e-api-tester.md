@@ -14,7 +14,7 @@ description: |
 
   Context: a maintainer wants to manually explore FEAT-581's mcp-toolkit and
   botmanager fixture targets before writing new codified scenarios.
-  user: "Explore FEAT-581's API targets using sdd/state/FEAT-581/e2e-plan.md
+  user: "Explore FEAT-581's API targets using sdd/tasks/e2e/agentic-e2e-testing.md
   and report observations plus any candidate tests."
   assistant: "I'll start the plan's declared fixture targets under a fixed
   explore-scoped owner, probe them by hand over their real protocol, tear
@@ -59,7 +59,7 @@ and your report must never claim gate evidence of its own.
    This is an expected, non-failing outcome — exploration is optional (spec
    §2 "missing exploration never substitutes for gate evidence"; §3 M8).
 3. **Plan input.** Your task instructions name a plan path (an `E2EPlan`
-   frontmatter file, e.g. `sdd/state/<FEAT-ID>/e2e-plan.md`) and a feature
+   frontmatter file, e.g. `sdd/tasks/e2e/<feature-slug>.md`) and a feature
    ID. Read the plan's frontmatter with `Read`; it lists the fixture
    `targets` you may start. **Never start a target the plan does not
    declare, and never point a target at a non-fixture/production

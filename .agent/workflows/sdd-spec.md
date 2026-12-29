@@ -667,7 +667,7 @@ absent `e2e` key defaults the later-generated plan's policy to `optional`
   ones and never describe them as "deterministic" — live scenarios need
   explicit `PARROT_TEST_REAL_LLM=1` opt-in and a request budget;
   exploratory scenarios carry no node IDs and can never be `required`.
-- The complete `e2e-plan.md` frontmatter (`schema_version`, `feature_id`,
+- The complete plan, `sdd/tasks/e2e/<feature-slug>.md` (`schema_version`, `feature_id`,
   `spec_path`, `policy`, `targets`, `scenarios`, `budget`, `run_timeout_s`)
   is generated later, during task decomposition, once pytest node IDs are
   frozen — the spec declares policy/scenario intent only, never fabricated

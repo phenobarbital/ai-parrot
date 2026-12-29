@@ -11,7 +11,7 @@ plan's own YAML. Every claim below is proven against the real
 a static substring check standing in for genuine collection.
 
 Two closeout dispositions are exercised: the real committed
-``sdd/state/FEAT-581/e2e-plan.md`` has no persisted evidence in this
+``sdd/tasks/e2e/agentic-e2e-testing.md`` has no persisted evidence in this
 checkout yet (no live/browser prerequisite -- e.g. ``redis-server`` -- has
 ever run here), so ``verify_evidence`` must honestly report ``MISSING``,
 never a fabricated ``PASS`` ("no-server/no-E2E compatibility"); a second,
@@ -49,7 +49,7 @@ from parrot.e2e.plan import load_plan  # noqa: E402
 from parrot.e2e.runner import run_plan  # noqa: E402
 
 _FEATURE_ID = "FEAT-581"
-_PLAN_PATH = _REPO_ROOT / "sdd" / "state" / _FEATURE_ID / "e2e-plan.md"
+_PLAN_PATH = _REPO_ROOT / "sdd" / "tasks" / "e2e" / "agentic-e2e-testing.md"
 _SPEC_PATH = _REPO_ROOT / "sdd" / "specs" / "agentic-e2e-testing.spec.md"
 
 # The exact frozen scenario/node IDs from this task's own embedded "Canonical
@@ -112,7 +112,7 @@ def _subprocess_env() -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def test_plan_file_exists_at_the_task_owned_state_path() -> None:
+def test_plan_file_exists_next_to_the_task_index() -> None:
     assert _PLAN_PATH.is_file()
 
 

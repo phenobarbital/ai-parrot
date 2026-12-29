@@ -20,7 +20,7 @@ Implements spec §3 M3 (W2). Freezes the three scenario node IDs (spec §4 says 
 
 - `tests/e2e/__init__.py`, `tests/e2e/contracts/__init__.py` (empty).
 - `conftest.py`: fixtures `synthetic_card` (via `make_card`, synthetic ids like `synthetic-msa-001`), `memory_catalog` (`InMemoryContractCatalog(now=FROZEN_NOW)`), `fake_graph_store`; plus a smoke test file proving the fixtures build.
-- `sdd/state/FEAT-815/e2e-plan.md`: frontmatter-only plan (schema below), `targets: {}` — scenarios are in-process, no spawned target.
+- `sdd/tasks/e2e/contracts-pilot-signoff-e2e.md`: frontmatter-only plan (schema below), `targets: {}` — scenarios are in-process, no spawned target.
 - Validate the plan with `load_plan`.
 
 **NOT in scope**: The three scenario test files (TASK-5225..5227); Postgres-backed suites.
@@ -33,7 +33,7 @@ Implements spec §3 M3 (W2). Freezes the three scenario node IDs (spec §4 says 
 | `packages/ai-parrot/tests/e2e/contracts/__init__.py` | CREATE | package marker |
 | `packages/ai-parrot/tests/e2e/contracts/conftest.py` | CREATE | synthetic fixtures |
 | `packages/ai-parrot/tests/e2e/contracts/test_fixtures_smoke.py` | CREATE | fixture smoke test |
-| `sdd/state/FEAT-815/e2e-plan.md` | CREATE | E2E plan, 3 required scenarios |
+| `sdd/tasks/e2e/contracts-pilot-signoff-e2e.md` | CREATE | E2E plan, 3 required scenarios |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -58,7 +58,7 @@ from parrot.e2e.plan import load_plan  # packages/ai-parrot-server/src/parrot/e2
 | `ScenarioSpec.target_ids` | `list[str] = []` — empty allowed | `parrot/e2e/models.py:181` |
 | `make_card` | `(contract_id: str = "acme-msa", **overrides) -> ContractCard` | `test_catalog_contract.py:617` |
 | `FakeGraphStore` | test double | `tests/knowledge/contracts/test_graph_loader.py:41` |
-| Reference plan | `sdd/state/FEAT-581/e2e-plan.md` | format exemplar |
+| Reference plan | `sdd/tasks/e2e/agentic-e2e-testing.md` | format exemplar |
 
 ### Does NOT Exist
 
@@ -92,7 +92,7 @@ from parrot.e2e.plan import load_plan  # packages/ai-parrot-server/src/parrot/e2
       "action": "CREATE"
     },
     {
-      "path": "sdd/state/FEAT-815/e2e-plan.md",
+      "path": "sdd/tasks/e2e/contracts-pilot-signoff-e2e.md",
       "action": "CREATE"
     }
   ],
@@ -112,9 +112,9 @@ from parrot.e2e.plan import load_plan  # packages/ai-parrot-server/src/parrot/e2
 
 1. Verify the `tests.knowledge.contracts...` import works from `tests/e2e/contracts/` (`python -c`, with `PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot`).
 2. Create package markers, conftest, smoke test.
-3. Write the plan; validate with `python -c "from pathlib import Path; from parrot.e2e.plan import load_plan; print(load_plan(Path('sdd/state/FEAT-815/e2e-plan.md'), worktree=Path('.')))"`.
+3. Write the plan; validate with `python -c "from pathlib import Path; from parrot.e2e.plan import load_plan; print(load_plan(Path('sdd/tasks/e2e/contracts-pilot-signoff-e2e.md'), worktree=Path('.')))"`.
 
-#### `sdd/state/FEAT-815/e2e-plan.md` (CREATE)
+#### `sdd/tasks/e2e/contracts-pilot-signoff-e2e.md` (CREATE)
 
 ```yaml
 ---
@@ -202,7 +202,7 @@ def memory_catalog():
 
 ## Acceptance Criteria
 
-- [ ] `load_plan` accepts `sdd/state/FEAT-815/e2e-plan.md` with policy `required` and 3 required deterministic scenarios.
+- [ ] `load_plan` accepts `sdd/tasks/e2e/contracts-pilot-signoff-e2e.md` with policy `required` and 3 required deterministic scenarios.
 - [ ] Node IDs exactly as listed in this task.
 - [ ] Fixtures build without Postgres or network; only synthetic ids (AC10).
 

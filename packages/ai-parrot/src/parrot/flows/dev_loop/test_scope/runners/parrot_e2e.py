@@ -162,8 +162,11 @@ class ParrotE2EAdapter:
         return []
 
     def distribution_of(self, target: str, *, settings: Mapping[str, str]) -> str:
-        """Name the distribution after the plan's parent directory (the target when given, else the setting)."""
-        return Path(target or _plan_setting(settings)).parent.name or "e2e"
+        """Name the distribution after the plan's file stem (the target when given, else the setting).
+
+        Every plan lives in ``sdd/tasks/e2e/``, so the directory would merge two plans into one invocation.
+        """
+        return Path(target or _plan_setting(settings)).stem or "e2e"
 
     def invocation(
         self,
@@ -178,7 +181,7 @@ class ParrotE2EAdapter:
         """Build the ``parrot e2e run`` invocation."""
         owner = settings.get("owner_id", "sdd-coder")
         # A declared target IS the plan (every target of one group names the same plan, since the
-        # distribution is its parent directory); the ``plan`` setting serves target-less contract groups.
+        # distribution is its file stem); the ``plan`` setting serves target-less contract groups.
         plan = next((target.path for target in targets if target.path), None) or _plan_setting(settings)
         argv = ("parrot", "e2e", "run", "--plan", plan, "--owner-id", owner)
         return Invocation(

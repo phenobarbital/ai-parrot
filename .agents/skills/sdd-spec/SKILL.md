@@ -173,7 +173,7 @@ stay with the thinking model — eligibility never delegates a design choice.
      "deterministic" — exploratory scenarios can never be `required`.
      Omit both entirely for a feature with no E2E surface (absence defaults
      the later-generated plan's policy to `optional`); the complete
-     `e2e-plan.md` frontmatter is generated later, at task decomposition,
+     `sdd/tasks/e2e/<feature-slug>.md` plan is generated later, at task decomposition,
      once pytest node IDs are frozen
    - Open Questions with resolved/unresolved state preserved
    - Run the Lean Review (full procedure §5a, checks L1–L10) before the consequence gate; never

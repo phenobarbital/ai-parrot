@@ -468,7 +468,7 @@ class EpisodicMemoryStore:
 ### Module 6: Live E2E, example and wiki (host only)
 - **Path**: `packages/ai-parrot/tests/e2e/test_agent_memory_live.py` (new directory, auto-marked
   `e2e`), `examples/memory/agent_memory_e2e.py`, `wiki/memory/user-memory.md`,
-  `wiki/memory/agent-memory.md`, `sdd/state/FEAT-904/e2e-plan.md`,
+  `wiki/memory/agent-memory.md`, `sdd/tasks/e2e/user-memory-recall-e2e.md`,
   `packages/ai-parrot-server/tests/unit/e2e/test_live_gate.py`,
   `packages/ai-parrot-server/tests/unit/e2e/test_runner.py`,
   `packages/ai-parrot-server/tests/unit/e2e/test_evidence.py`
@@ -589,7 +589,7 @@ async def memory_manager(tmp_path):
 - **Live / exploratory scenarios**: one live scenario, listed below. It calls a real provider under
   `PARROT_TEST_REAL_LLM=1`, needs Redis and writes a SQLite file, so it runs **on the host**, never in
   a sandboxed worker or coder seat.
-- **Generated plan**: `sdd/state/FEAT-904/e2e-plan.md`, produced at task decomposition with the frozen
+- **Generated plan**: `sdd/tasks/e2e/user-memory-recall-e2e.md`, produced at task decomposition with the frozen
   node ID and `required: true` on the live scenario. No `targets` (the agent runs in-process).
   Budget: a Google model, `max_calls` sized for about 6 agent turns plus one extraction call per
   turn, with retries. All clients share the same generation budget as specified in M6.
@@ -600,8 +600,8 @@ async def memory_manager(tmp_path):
 
 Validation commands (exact node ID supplied by the generated plan):
 ```bash
-PARROT_TEST_REAL_LLM=1 PARROT_TEST_E2E=1 parrot e2e run --plan sdd/state/FEAT-904/e2e-plan.md
-parrot e2e verify --plan sdd/state/FEAT-904/e2e-plan.md
+PARROT_TEST_REAL_LLM=1 PARROT_TEST_E2E=1 parrot e2e run --plan sdd/tasks/e2e/user-memory-recall-e2e.md
+parrot e2e verify --plan sdd/tasks/e2e/user-memory-recall-e2e.md
 python examples/memory/agent_memory_e2e.py
 ```
 
