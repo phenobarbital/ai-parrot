@@ -154,7 +154,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -162,8 +162,9 @@
       "parallelism_notes": "El ámbito del gestor usa contexto local a cada tarea asíncrona y la API existente de permisos.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6828-nav-dispatch-context.md"
+      "completed_at": "2026-12-29T18:00:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6828-nav-dispatch-context.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6829",
