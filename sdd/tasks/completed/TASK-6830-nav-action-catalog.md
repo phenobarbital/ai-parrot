@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6825, TASK-6827
@@ -274,4 +274,14 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6830
+- Feature: navigator-auth-1
+- Implementation SHA: 25c64ed69b3875eb36a872667720a49867696fa9
+- Closed at (UTC): 2026-12-29T18:46:35+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 3 (1 empty on a stale reference; 2 native sonnet, adopted after a contract refresh) · Duration: 175s · Tokens: n/a. Known follow-up: 24 tests outside the task list rely on open access; artifacts/logs/FEAT-1089/TASK-6830-fallout.log |

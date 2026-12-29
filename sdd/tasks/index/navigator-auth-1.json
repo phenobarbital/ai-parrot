@@ -197,7 +197,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -208,8 +208,9 @@
       "parallelism_notes": "TASK-6825 aporta pdp.evaluator compartido. TASK-6827 aporta navigator_request_identity y el mismo navigator_access.py.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6830-nav-action-catalog.md"
+      "completed_at": "2026-12-29T18:46:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6830-nav-action-catalog.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6831",
