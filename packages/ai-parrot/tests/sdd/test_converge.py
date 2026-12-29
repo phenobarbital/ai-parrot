@@ -389,3 +389,62 @@ def test_report_binding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys:
     (root / "escape.py").symlink_to(escaped)
     payload["tasks"][0]["files"] = ["escape.py"]
     assert invoke(json.dumps(payload))[0] == 2
+
+
+def _planner_suite(*nodes: tuple[str, str], scope: str = "test_demo.py", **facts: object) -> dict[str, object]:
+    """Build a suite shaped like the test selection records it: agent flags, markers and report arguments."""
+    failed = sum(status == "failed" for _, status in nodes)
+    return _suite(
+        argv=["pytest", "-q", "--tb=short", "-m", "not integration", scope, "-o", "junit_family=xunit1"],
+        nodes=[list(node) for node in nodes],
+        tests=len(nodes),
+        passed=len(nodes) - failed,
+        failed=failed,
+        exit_code=int(bool(failed)),
+        status="failed" if failed else "ok",
+        **facts,
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("ran", "evidenced"),
+        ("other-file", "unevidenced"),
+        ("deselected-marker", "unevidenced"),
+        ("ignored", "unevidenced"),
+        ("rerun", "unevidenced"),
+        ("inside-failure", "failed"),
+        ("inside-failure-rechecked", "evidenced"),
+        ("outside-failure-rechecked", "failed"),
+    ],
+)
+def test_planner_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, expected: str) -> None:
+    """A recorded selection proves or blocks a declared command only when it can be attributed."""
+    root = tmp_path / "worktree"
+    root.mkdir()
+    _, payload = _setup(root, uncovered=True)
+    marker = "@pytest.mark.integration\n" if case == "deselected-marker" else ""
+    _write(root, "test_demo.py", f"import pytest\n\n{marker}def test_export():\n    pass\n")
+    head = _commit(root, "Add the declared test")
+    payload["head_sha"] = head
+    reports = tmp_path / "reports"
+    monkeypatch.setenv("SDD_TEST_REPORT_DIR", str(reports))
+    passing = ("test_demo.py::test_export", "passed")
+    suite = _planner_suite(passing)
+    if case == "other-file":
+        suite = _planner_suite(("other.py::test_export", "passed"), scope="other.py")
+    elif case == "ignored":
+        suite["argv"] = [*suite["argv"], "--ignore=test_demo.py"]
+    elif case.startswith("inside-failure"):
+        suite = _planner_suite(("test_demo.py::test_export", "failed"))
+    elif case == "outside-failure-rechecked":
+        suite = _planner_suite(("other.py::test_export", "failed"), scope="other.py")
+    for verdict in payload["tasks"]:
+        _record(reports, verdict["task_id"], head, attempts=2 if case == "rerun" else 1, suites=[suite])
+        if case.endswith("rechecked"):
+            verdict["runs"] = [_run(verdict["task_id"], head)]
+
+    report = check_convergence(FEATURE, root, HostVerification.model_validate(payload))
+
+    assert [row.state for row in report.rows[:2]] == [expected, expected]

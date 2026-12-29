@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +29,12 @@ def _token(value: str) -> bool:
 def _hex(value: str, *lengths: int) -> bool:
     """Recognize a full lowercase hexadecimal digest."""
     return len(value) in lengths and all(char in "0123456789abcdef" for char in value)
+
+
+_DISPLAY_FLAGS = frozenset({"-q", "-v", "-vv", "-x", "-s"})
+_SELECTIVE_FLAGS = ("-k", "--deselect", "--ignore", "--lf", "--last-failed")
+# Tests the planner's default marker expression leaves out.
+_DESELECTED_MARK = re.compile(r"\bmark\.(?:integration|e2e|real_llm)\b")
 
 
 class _InvalidInput(ValueError):
@@ -372,10 +379,65 @@ def _suite_payloads(feature: str) -> tuple[dict[str, dict[str, object]], list[_D
     return payloads, diagnostics
 
 
+def _plain_operands(argv: list[str]) -> list[str]:
+    """Return the test files or node IDs of a ``pytest`` command that only names them, else nothing."""
+    if argv[:1] != ["pytest"]:
+        return []
+    operands: list[str] = []
+    for argument in argv[1:]:
+        if argument in _DISPLAY_FLAGS or argument.startswith("--tb="):
+            continue
+        if argument.startswith("-") or not argument.split("::")[0].endswith(".py"):
+            return []
+        operands.append(argument)
+    return operands
+
+
+def _under(nodeid: str, operand: str) -> bool:
+    """Whether a recorded test ID belongs to a declared file or node."""
+    return nodeid == operand or nodeid.startswith((f"{operand}::", f"{operand}["))
+
+
+def _ran_completely(root: Path, suite: dict[str, object], operands: list[str]) -> bool:
+    """Whether a passing planner suite ran every declared operand with nothing selected away.
+
+    The planner's argument vector never equals a declared command, so the suite must name the operand (or a
+    parent of it), report passing tests for it, and the file must hold no test that the planner deselects.
+    """
+    argv = list(suite["argv"])
+    if not operands or argv[:1] != ["pytest"] or any(argument.startswith(_SELECTIVE_FLAGS) for argument in argv):
+        return False
+    scopes = [argument for argument in argv[1:] if not argument.startswith("-")]
+    for operand in operands:
+        path = root / operand.split("::")[0]
+        statuses = {status for nodeid, status in suite.get("nodes", ()) if _under(nodeid, operand)}
+        if (
+            not any(operand == scope or operand.startswith((f"{scope.rstrip('/')}/", f"{scope}::")) for scope in scopes)
+            or "passed" not in statuses
+            or statuses & {"failed", "error"}
+            or not path.resolve().is_relative_to(root)
+            or not path.is_file()
+            or _DESELECTED_MARK.search(path.read_text(encoding="utf-8", errors="replace"))
+        ):
+            return False
+    return True
+
+
 def _record_result(
-    record: dict[str, object] | None, feature: str, task_id: str, head: str, commands: set[str]
+    record: dict[str, object] | None,
+    feature: str,
+    task_id: str,
+    head: str,
+    root: Path,
+    declared: dict[str, list[str]],
+    rechecked: bool,
 ) -> tuple[set[str], set[str | None]]:
-    """Return exact-command passes and known failures from an eligible task record."""
+    """Return attributable passes and known failures from an eligible task record.
+
+    Args:
+        declared: Each declared command digest with its plain ``pytest`` operands (empty when not plain).
+        rechecked: Whether the host freshly passed every declared command at HEAD.
+    """
     passed: set[str] = set()
     failed: set[str | None] = set()
     if (
@@ -410,19 +472,33 @@ def _record_result(
             and isinstance(suite["suite"], str)
             and ":" not in suite["suite"]
         )
+        single = type(record["attempts"]) is int and record["attempts"] == 1
+        unmapped = suite.get("unmapped", 0)
         if status in ("failed", "timed_out", "selection_error") or failures or errors:
-            if not baseline_only:
-                failed.add(command if command in commands else None)
-        elif (
-            command is not None
-            and command in commands
-            and type(record["attempts"]) is int
-            and record["attempts"] == 1
-            and status == "ok"
-            and suite["exit_code"] == 0
-            and successes
-        ):
-            passed.add(command)
+            if baseline_only:
+                continue
+            broken = [
+                nodeid
+                for nodeid, result in suite.get("nodes", ())
+                if result in ("failed", "error") and nodeid not in baseline_nodes
+            ]
+            # Every failure is a named test inside a declared file, and all of those commands passed again.
+            covered = (
+                status == "failed"
+                and not unmapped
+                and bool(broken)
+                and len(broken) + len(baseline_nodes) == failures + errors
+                and all(any(_under(nodeid, op) for ops in declared.values() for op in ops) for nodeid in broken)
+            )
+            if command in declared:
+                failed.add(command)
+            elif not (covered and rechecked):
+                failed.add(None)
+        elif single and status == "ok" and suite["exit_code"] == 0 and successes:
+            if command in declared:
+                passed.add(command)
+            elif not unmapped and not baseline:
+                passed.update(sha for sha, operands in declared.items() if _ran_completely(root, suite, operands))
     return passed, failed
 
 
@@ -460,8 +536,8 @@ def _evaluate_task(
         failed.add(None)
         reasons.append(f"{task.task_id} is missing declared implementation evidence.")
 
-    commands = {_digest(argv) for argv in parse_validation_commands(task_md)}
-    recorded_passes, recorded_failures = _record_result(record, feature, task.task_id, head, commands)
+    declared = {_digest(argv): _plain_operands(argv) for argv in parse_validation_commands(task_md)}
+    commands = set(declared)
     fresh: set[str] = set()
     fresh_checks: set[str] = set()
     current_failures: set[str] = set()
@@ -478,10 +554,14 @@ def _evaluate_task(
             fresh.add(run.command_sha)
             fresh_checks.update(run.check_ids)
 
+    rechecked = bool(commands) and commands <= fresh
+    recorded_passes, recorded_failures = _record_result(record, feature, task.task_id, head, root, declared, rechecked)
     record_failures = recorded_failures - fresh
     failed.update(current_failures | record_failures)
     if current_failures or record_failures:
         reasons.append(f"{task.task_id} has a known unsuccessful validation.")
+    if None in record_failures:
+        reasons.append(f"Rerun the {task.task_id} test selection to clear failures outside its declared commands.")
     for check in task.required_checks:
         needs_fresh = check.outcome == "pending" or check.check_id not in commands
         if check.outcome == "failed" or (needs_fresh and check.check_id not in fresh_checks):

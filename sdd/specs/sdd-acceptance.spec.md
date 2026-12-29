@@ -238,6 +238,12 @@ attestations. No automatic application in a check invocation.
    validated identity, or an explicitly task-attributed fresh host run. Treat older or ambiguous successes
    as unevidenced unless revalidated. Never distribute a feature-wide rerun or configured command result
    to individual tasks by inference. An outstanding required check still blocks independently.
+   A recorded planner suite never carries the declared argument vector. It proves a declared command only
+   when that command is `pytest` naming test files or node IDs, the suite ran each of them with nothing
+   selected away, reports a pass and no failure for each, and the file holds no `integration`, `e2e` or
+   `real_llm` marker (the planner deselects those). A recorded failure outside the declared argument
+   vectors is superseded only when every failed test is inside those files and every declared command
+   passed freshly on the host at HEAD; otherwise rerunning the recorded selection clears it.
 5. **Classify in order.** Use the first matching row below. For legacy features all acceptance findings
    are advisory with no action. Retain the independent host gates even when the report is advisory.
 

@@ -239,6 +239,11 @@ Step 6.1 repeats the check and compares report IDs before anything is stamped.
 - **`uncovered` / `criterion-uncovered`** (exit 1). No task owns the criterion. Add a `Covers:` line, or let apply
   plan a new task.
 - **`failed`** (exit 1). An owner is unverified, partial, forced or missing, or it has a recorded unresolved failure.
+- **Recorded test results.** A record from the test selection counts for a declared `pytest <file>` command when it
+  ran that file once at HEAD with every test passing or skipped, and the file has no `integration`, `e2e` or
+  `real_llm` marker. Records that hold several suites or were rerun do not count; add a fresh host run instead. A
+  recorded failure inside the declared files clears once every declared command passes on the host. One outside
+  them clears only when the recorded selection is rerun green.
 - **Stale** (exit 3). HEAD changed, the index changed, or tracked files are dirty. Commit or revert, rebuild
   `verification.json` from a fresh verification, and rerun the check. A changed §5 digest also gives exit 3, with
   diagnostic `criteria-stale`. Review each affected criterion's owners first. Then set `acceptance_contract_sha` to
