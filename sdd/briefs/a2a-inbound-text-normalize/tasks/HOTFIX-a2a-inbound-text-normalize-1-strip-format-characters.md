@@ -206,4 +206,13 @@ from parrot.security.text_normalize import strip_format_characters
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 184s · Tokens: n/a
+
+Implemented in `3a9f94544e` (the four listed files). No review corrections.
+
+Validation: merge-tier run `39e5aa0a:HOTFIX-1:merge` exited 0 (93, 13, 110, 92, 14 and 43 passed across its six
+pytest invocations; 5 and 54 deselected by markers). `models.py` is unchanged against `origin/main` (AC-6).
+
+Reuse Assessment: `msteams/wrapper.py` (inline replacement map) and `a2ui/graph/mermaid_source.py`
+(`_INVISIBLE_RE`) are private and use different code point sets; the latter also removes U+200C and U+200D.
+Decision: keep the new core helper.

@@ -19,7 +19,7 @@
       "feature_id": "BRIEF-a2a-inbound-text-normalize",
       "feature": "a2a-inbound-text-normalize",
       "spec": "sdd/briefs/a2a-inbound-text-normalize.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -27,7 +27,7 @@
       "parallelism_notes": "single task; edits packages/ai-parrot-server/src/parrot/a2a/server.py",
       "assigned_to": null,
       "started_at": "2026-12-29T19:16:42+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-29T19:26:00+00:00",
       "file": "sdd/briefs/a2a-inbound-text-normalize/tasks/HOTFIX-a2a-inbound-text-normalize-1-strip-format-characters.md"
     }
   ]
