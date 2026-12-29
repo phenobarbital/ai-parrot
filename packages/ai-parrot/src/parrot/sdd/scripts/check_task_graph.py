@@ -717,12 +717,14 @@ def _criterion_list(
     ids: set[str] = set()
     findings: list[Finding] = []
     if not isinstance(raw, list) or not raw:
-        findings.append(Finding(
-            level=level,
-            code="task-without-criterion",
-            tasks=[tid],
-            message=f"{location}: list at least one §5 criterion",
-        ))
+        findings.append(
+            Finding(
+                level=level,
+                code="task-without-criterion",
+                tasks=[tid],
+                message=f"{location}: list at least one §5 criterion",
+            )
+        )
         return ids, findings
     for position, value in enumerate(raw, start=1):
         try:
@@ -774,17 +776,29 @@ def check_acceptance(index_path: Path, root: Path) -> CoverageReport:
     try:
         data = _read_graph_index(index_path, root)
     except (ValueError, OSError, RuntimeError):
-        return CoverageReport(policy="invalid", findings=[Finding(
-            level="error", code="criteria-mismatch", message="Use a readable, valid JSON index inside the worktree."
-        )])
+        return CoverageReport(
+            policy="invalid",
+            findings=[
+                Finding(
+                    level="error",
+                    code="criteria-mismatch",
+                    message="Use a readable, valid JSON index inside the worktree.",
+                )
+            ],
+        )
     if index_path.parent.name == "briefs" or data.get("type") in ("brief", "hotfix"):
         return CoverageReport(policy="skipped")
 
     required = "acceptance_contract" in data
     if required and data["acceptance_contract"] != "required":
-        return CoverageReport(policy="invalid", findings=[Finding(
-            level="error", code="criteria-mismatch", message='Unsupported acceptance_contract. Use "required".'
-        )])
+        return CoverageReport(
+            policy="invalid",
+            findings=[
+                Finding(
+                    level="error", code="criteria-mismatch", message='Unsupported acceptance_contract. Use "required".'
+                )
+            ],
+        )
     report = CoverageReport(policy="required" if required else "legacy")
     level = "error" if required else "warning"
 
@@ -855,7 +869,9 @@ def check_acceptance(index_path: Path, root: Path) -> CoverageReport:
                 if not task_path.is_file():
                     raise ValueError("task must be a file")
                 if task_path in seen_paths:
-                    add("criteria-mismatch", f"{tid} references a task file already used by another index entry.", [tid])
+                    add(
+                        "criteria-mismatch", f"{tid} references a task file already used by another index entry.", [tid]
+                    )
                     continue
                 task_md = task_path.read_text(encoding="utf-8")
             except (ValueError, OSError, RuntimeError):
@@ -865,7 +881,9 @@ def check_acceptance(index_path: Path, root: Path) -> CoverageReport:
             covers = _covers_line(task_md)
             if covers is None:
                 add(
-                    "criteria-mismatch", f"{tid} needs exactly one Covers line in its Acceptance Criteria section.", [tid]
+                    "criteria-mismatch",
+                    f"{tid} needs exactly one Covers line in its Acceptance Criteria section.",
+                    [tid],
                 )
                 continue
             line, tokens = covers
@@ -910,9 +928,15 @@ def check_graph(index_path: Path, root: Path) -> GraphReport:
     try:
         data = _read_graph_index(index_path, root)
     except (ValueError, OSError, RuntimeError):
-        return GraphReport(index=str(index_path), task_count=0, findings=[Finding(
-            level="error", code="invalid-index", message="Use a readable, valid JSON index inside the worktree."
-        )])
+        return GraphReport(
+            index=str(index_path),
+            task_count=0,
+            findings=[
+                Finding(
+                    level="error", code="invalid-index", message="Use a readable, valid JSON index inside the worktree."
+                )
+            ],
+        )
     tasks: dict[str, _Task] = {}
     entries, _, _ = _task_entries(data.get("tasks", []))
     projection_findings: list[Finding] = []
@@ -921,14 +945,24 @@ def check_graph(index_path: Path, root: Path) -> GraphReport:
         depends_on = entry.get("depends_on") or []
         notes = entry.get("parallelism_notes") or ""
         if not isinstance(depends_on, list) or not all(isinstance(dep, str) for dep in depends_on):
-            projection_findings.append(Finding(
-                level="error", code="invalid-task-entry", tasks=[tid], message=f"{tid} depends_on must list task IDs."
-            ))
+            projection_findings.append(
+                Finding(
+                    level="error",
+                    code="invalid-task-entry",
+                    tasks=[tid],
+                    message=f"{tid} depends_on must list task IDs.",
+                )
+            )
             depends_on = []
         if not isinstance(notes, str):
-            projection_findings.append(Finding(
-                level="error", code="invalid-task-entry", tasks=[tid], message=f"{tid} parallelism_notes must be text."
-            ))
+            projection_findings.append(
+                Finding(
+                    level="error",
+                    code="invalid-task-entry",
+                    tasks=[tid],
+                    message=f"{tid} parallelism_notes must be text.",
+                )
+            )
             notes = ""
         tasks[tid] = _Task(
             id=tid,
