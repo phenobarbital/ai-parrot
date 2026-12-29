@@ -69,13 +69,14 @@ def sync_status_header(task_file: Path) -> bool:
 
 
 def update_index(index: Path, task_id: str, verification: str, completed_file: str, now: str) -> None:
-    """C10: mark ``task_id`` done in the per-spec index; stamp top-level completed_at when every task is done.
+    """C10: mark ``task_id`` done in the per-spec index.
 
     ``completed_at`` and ``verification`` are write-once (dev f9e08bee3, issue:732f350600d1): a re-run on an
     already-closed task — the idempotent path — re-asserts status/file but never moves recorded history to now.
+    Required ordinary features leave the first top-level timestamp to host verification; existing stamps survive.
 
     Raises:
-        ValueError: when the index is not valid JSON or ``tasks`` is not a list (caller returns 5, jq parity).
+        ValueError: when the index is invalid or an ordinary feature has an unsupported acceptance policy.
     """
     try:
         data = json.loads(index.read_text(encoding="utf-8"))
@@ -84,13 +85,17 @@ def update_index(index: Path, task_id: str, verification: str, completed_file: s
     tasks = data.get("tasks") if isinstance(data, dict) else None
     if not isinstance(tasks, list) or not all(isinstance(t, dict) for t in tasks):
         raise ValueError("index has no iterable task list")
+    ordinary = data.get("type") == "feature" and index.parent.name != "briefs"
+    if ordinary and "acceptance_contract" in data and data["acceptance_contract"] != "required":
+        raise ValueError("unsupported acceptance_contract")
+    defer_stamp = ordinary and data.get("acceptance_contract") == "required"
     for task in tasks:
         if task.get("id") == task_id:
             task["status"] = "done"
             task["completed_at"] = task.get("completed_at") or now
             task["verification"] = task.get("verification") or verification
             task["file"] = completed_file
-    if all(t.get("status") == "done" for t in tasks):
+    if not defer_stamp and all(t.get("status") == "done" for t in tasks):
         data["completed_at"] = data.get("completed_at") or now
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", dir=index.parent, prefix=index.name + ".", suffix=".tmp", delete=False
