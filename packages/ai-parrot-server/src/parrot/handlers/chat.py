@@ -412,7 +412,13 @@ class ChatHandler(SafeUploadMixin, BaseView):
                 "Ignoring client-supplied 'persist_turn' for chatbot %s (FEAT-975)", getattr(chatbot, "name", chatbot)
             )
         for key in (
-            "authorized_identity", "permission_context", "ctx", "request", "studio_scope", "user_id", "tenant_id"
+            "authorized_identity",
+            "permission_context",
+            "ctx",
+            "request",
+            "studio_scope",
+            "user_id",
+            "tenant_id",
         ):
             data.pop(key, None)
             attachments.pop(key, None)
