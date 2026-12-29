@@ -188,7 +188,143 @@ no worktree.
    4. When the index header says `review_profile: full`, run one `code-reviewer` subagent with a neutral brief: the
       diff, the plan's requirements and the question whether the diff satisfies them, never your own assessment.
       Mark each finding CONFIRM (fix it), REJECT (with the reason) or ESCALATE (ask the owner). `light` skips this.
-   5. Fill in `## Completion Note
+   5. Fill in `## Completion Note`, run `parrot sdd task close HOTFIX-<KEY>-1 <slug> verified` from `<wt>`, and
+      check that `git -C <wt> status --short` lists the plan and the index as staged. Commit
+      `sdd: complete HOTFIX-<KEY>-1 — <title>` and push the branch.
+   6. Skip step 12 and finish with `/sdd-done <KEY>`, which opens the PR; never open it here.
+
+   When a **Demo** check, a validation command or lint is still red after one fix attempt, stop: leave the task
+   `in-progress`, do not push, and report the failing command and its output.
+```
+**Why**: AC7, AC8, AC9 and AC16. Same edit in the twin (line 122).
+
+### `.agents/skills/sdd-brief/SKILL.md` (MODIFY)
+
+Occurrences of the anchor: 1 (verified with `grep -cF` on 78b7cd9769). In the line that starts with `Codex invocation: ` (verified: `SKILL.md:16`).
+
+```text
+replace  [--research full|light] [--inline]`.
+with     [--research full|light] [--inline] [--plan]`.
+```
+**Why**: AC5.
+
+### `.agents/skills/sdd-brief/SKILL.md` (MODIFY)
+
+Occurrences of the anchor: 1 (verified with `grep -cF` on 78b7cd9769). Insert above the line that starts with `- Never push to or merge into the `hotfix_base` branch` (verified: `SKILL.md:28`).
+
+```markdown
+- With `--plan`, write nothing outside the staging directory and provision no worktree before a human approves the plan. Refuse `--plan` with `--split`, with `--no-interview`, or when questions cannot be asked, before any ledger claim.
+```
+**Why**: the gate must survive hosts that read only the skill.
+
+### `.agents/skills/sdd-brief/SKILL.md` (MODIFY)
+
+Occurrences of the anchor: 1 (verified with `grep -cF` on 78b7cd9769). Insert above the line that starts with `8. **Stage the draft** under` (verified: `SKILL.md:39`).
+
+```text
+   - **Plan lane (`--plan`, step 7b of the full procedure)** replaces steps 8-12: stage `plan.md` from `sdd/templates/plan.md`, ask *Implement here* / *Launch worker* / *Revise* / *Cancel*, then write `sdd/briefs/<slug>.plan.md` with a one-task index and either implement it in this session, one commit per step with the plan kept true, or hand it to the worker of step 12 with one task file.
+```
+**Why**: keep the three leading spaces: it is a sub-item of step 7.
+
+### `tests/sdd_scripts/test_sdd_brief_command_contract.py` (MODIFY)
+
+Append at the end of the file (no anchor).
+
+```python
+def _plan_lane() -> str:
+    """Return the plan-lane section (FEAT-1092)."""
+    text = _text()
+    return text[text.index("### 7b. Plan Lane") : text.index("### 8. Stage the Draft")]
+
+
+def test_plan_lane_flag_and_refusals_precede_the_claim() -> None:
+    """AC5/AC6: the flag is in the usage line; both refusals sit in step 1, before the ledger claim."""
+    text = _text()
+    assert "[--inline] [--plan]" in text
+    parse = text[text.index("### 1. Parse Input") : text.index("### 2. Detect and Fetch the Source")]
+    assert "`--plan --split`" in parse
+    assert "`--plan --no-interview`, or questions cannot be asked" in parse
+    assert text.index("### 1. Parse Input") < text.index("### 4. Claim a Ledger Source")
+
+
+def test_plan_lane_gate() -> None:
+    """AC7/AC8/AC16: nothing outside staging before the approval; four answers; the worker gets a task file."""
+    lane = _plan_lane()
+    assert "write nothing outside the git-ignored staging directory" in lane
+    for token in (
+        "*Implement here*", "*Launch worker*", "*Revise*", "*Cancel*", "release any ledger claim",
+        "Do not offer it with `--inline`", "approved_at", "approved_by", "execution",
+        "write one task file from\n     `sdd/templates/task.md`",
+    ):
+        assert token in lane, token
+
+
+def test_plan_lane_inline_execution() -> None:
+    """AC9: a commit per step with the plan kept true, validation, review profile, in-place close, no PR."""
+    lane = _plan_lane()
+    for token in (
+        "fix(<slug>): HOTFIX-<KEY>-1 step <N>", "rewrite it in that same commit", "## Validation Commands",
+        "review_profile: full", "parrot sdd task close HOTFIX-<KEY>-1 <slug> verified", "do not push",
+        "never open it here",
+    ):
+        assert token in lane, token
+    assert "parrot sdd launch worker" not in lane
+
+
+def test_plan_lane_in_the_skill() -> None:
+    """AC5: the Codex/agy skill names the flag and keeps the gate."""
+    skill = (_DOC.parents[2] / ".agents/skills/sdd-brief/SKILL.md").read_text(encoding="utf-8")
+    assert "[--inline] [--plan]" in skill
+    assert "before a human approves the plan" in skill
+```
+**Why**: AC5 to AC9 and AC16.
+
+### FILL IN checklist
+
+- none: every block is complete
+
+---
+
+## Acceptance Criteria
+
+- [ ] AC5: `--plan` is in the usage line of all three files.
+- [ ] AC6: both refusals are in step 1.
+- [ ] AC7, AC8: the gate, its four answers and the approval keys are stated.
+- [ ] AC9: inline execution is stated as in spec §2.
+- [ ] AC16: *Launch worker* writes one task file and points the index `file` at it.
+- [ ] AC11: `check_asset_sync.py --check` passes.
+- [ ] `ruff check` is clean on the changed Python files.
+- [ ] No public symbol, file or dependency beyond the ones this task lists and the host-applied `.claude/commands/sdd-brief.md`.
+
+---
+
+## Validation Commands
+
+- `pytest tests/sdd_scripts/test_sdd_brief_command_contract.py -q`
+- `pytest tests/sdd_scripts/test_sdd_brief_twin_contract.py -q`
+- `pytest tests/sdd_scripts/test_check_asset_sync.py -q`
+- `pytest packages/ai-parrot/tests/sdd/test_no_repo_script_refs.py -q`
+
+---
+
+## Test Specification
+
+The tests are the ones in the blueprint. Inside the worktree run them with
+`PYTHONPATH=$PWD/packages/ai-parrot/src:$PWD`; without it the shared environment imports the main checkout.
+
+---
+
+## Agent Instructions
+
+1. Work in the feature worktree: `parrot sdd worktree ensure --slug sdd-brief-plan-lane --feature-id FEAT-1092`.
+2. Check that every `Depends-on` task is `done` in `sdd/tasks/index/sdd-brief-plan-lane.json`.
+3. Re-run `grep -cF` for every anchor before editing; a count other than 1 means it moved: locate it again.
+4. Stage only the files this task lists (a host session also stages `.claude/commands/sdd-brief.md`), commit, then close with `scripts/sdd/close_task.sh TASK-6860 sdd-brief-plan-lane verified` from the worktree.
+5. Fill in the Completion Note and commit the staged SDD state.
+
+---
+
+## Completion Note
 
 **Completed by**: Claude (host session, /sdd-start TASK-6860)
 **Date**: 2026-12-29
