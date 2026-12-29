@@ -125,7 +125,7 @@
       "feature_id": "FEAT-1095",
       "feature": "a2ui-catalog-section-cards",
       "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -139,8 +139,9 @@
       ],
       "assigned_to": null,
       "started_at": "2026-12-29T21:13:23+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6883-ledger-share-total.md"
+      "completed_at": "2026-12-29T21:38:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6883-ledger-share-total.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6884",
