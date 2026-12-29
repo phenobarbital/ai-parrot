@@ -263,7 +263,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -282,8 +282,9 @@
       ],
       "assigned_to": null,
       "started_at": "2026-12-29T15:05:55+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6870-acceptance-authoring.md"
+      "completed_at": "2026-12-29T15:09:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6870-acceptance-authoring.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6871",
