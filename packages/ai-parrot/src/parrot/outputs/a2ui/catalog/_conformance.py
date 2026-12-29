@@ -1527,6 +1527,36 @@ def _check_aggregate(
     return []
 
 
+def _check_head_meta_source(
+    comp: dict[str, Any], by_id: Mapping[str, dict[str, Any]], *, complete: bool, severity: str
+) -> list[dict[str, Any]]:
+    """FEAT-1095: a head ``meta.aggregate.source`` that is a component id must name a Chart or DataTable here.
+
+    A ``/path`` source is a data-model pointer and is not checked here; on a partial update without the surface's
+    existing components (``complete`` false) an unknown id is not reported. Cosmetic: ``soft`` unless props raise.
+    """
+    meta = comp.get("meta")
+    aggregate = meta.get("aggregate") if isinstance(meta, dict) else None
+    source = aggregate.get("source") if isinstance(aggregate, dict) else None
+    if not isinstance(source, str) or not source or source.startswith("/"):
+        return []
+    owner = str(comp.get("id"))
+    target = by_id.get(source)
+    if target is None and not complete:
+        return []
+    if target is None or target.get("component") not in _AGGREGATE_SOURCES:
+        return [
+            {
+                "code": INVALID_PROP_VALUE,
+                "message": f"{comp.get('component')} {owner!r}: meta.aggregate.source {source!r} must be a Chart or "
+                "DataTable of this surface (or a '/path').",
+                "path": f"{owner}.meta",
+                "severity": severity,
+            }
+        ]
+    return []
+
+
 def overlay_chain_issues(components: Sequence[Component]) -> list[dict[str, Any]]:
     """Longest ``openOverlay.contentId`` chain through component subtrees (D7).
 
@@ -1703,6 +1733,8 @@ def validate_components(
             found = found + _check_drill(data)
         if data.get("component") == "KPICard" and "cross-filter" in _ix.ENABLED_FEATURES:
             found = found + _check_aggregate(data, dicts, data_model, complete=complete)
+        if "meta" in data and _ix._gate_open(_ix.HEAD_META):
+            found = found + _check_head_meta_source(data, dicts, complete=complete, severity=soft_severity)
         if (
             data.get("component") == "FilterBar"
             and _ix.FILTERBAR_V2 in _ix.ENABLED_FEATURES

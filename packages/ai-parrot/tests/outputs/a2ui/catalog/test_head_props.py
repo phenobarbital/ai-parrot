@@ -166,3 +166,22 @@ def test_closed_gates_drop_props(gate_closed) -> None:
     for component in _MINIMAL:
         comp, _ = _strip(component, icon="tabler:map-pin", meta={"template": "{rows} rows"})
         assert "icon" not in comp and "meta" not in comp
+
+
+def test_head_meta_source(gate_open) -> None:
+    """The spec's test_head_meta_source: a dangling component-id source is reported; a Chart/DataTable or /path is not."""
+    from parrot.outputs.a2ui.catalog._conformance import validate_components
+
+    def issues(source: str) -> list[dict]:
+        meta = {"template": "{value} stores", "aggregate": {"source": source, "column": "v", "fn": "sum"}}
+        comps = [
+            Component.model_validate({"id": "c1", "component": "Chart", **_MINIMAL["Chart"]}),
+            Component.model_validate({"id": "i1", "component": "InfoCard", "title": "T", "meta": meta}),
+        ]
+        found = validate_components(comps, origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID, props_mode="report")
+        return [i for i in found if "meta.aggregate.source" in i["message"]]
+
+    assert issues("c1") == [] and issues("/rows") == []
+    dangling = issues("ghost")
+    assert len(dangling) == 1 and dangling[0]["severity"] == "soft"
+    assert len(issues("i1")) == 1  # an InfoCard has no rows to aggregate
