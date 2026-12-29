@@ -37,7 +37,7 @@ CONTINUATION_RE = re.compile(r"\\\n[ \t]*")
 #: `parrot sdd worktree guard --hook || exit 2'` runs as `worktree guard --hook`.
 SHELL_CUT_RE = re.compile(r"\s+(?:\|\||&&|\|)\s+|;")
 #: Shell-only tails that are not helper arguments.
-REDIRECT_RE = re.compile(r"\s+2>(?:/dev/null|&1)")
+REDIRECT_RE = re.compile(r'\s+(?:2>(?:/dev/null|&1)|[<>]\s+"[^"]*")')
 COMMENT_RE = re.compile(r"\s+#.*$")
 #: An optional `[--flag value]` group (also an unterminated one cut by the line end).
 OPTIONAL_RE = re.compile(r"\[[^\]]*(?:\]|$)")
@@ -480,7 +480,14 @@ SCENARIOS: dict[str, Scenario] = {
         prepare=_seed_feature,
         stdin=lambda clone: "{}",
         expect_exit=(2,),
-        placeholders={"<FEAT>": FEAT, "<digest>": "0" * 64, "<worktree>": "<repo>", "<base-checkout>": "<repo>"},
+        placeholders={
+            "<FEAT>": FEAT,
+            "<digest>": "0" * 64,
+            "<worktree>": "<repo>",
+            "<base-checkout>": "<repo>",
+            "$MAIN_ROOT": "<repo>",
+            "$REPORT_ID": "0" * 64,
+        },
     ),
     "check_task_graph": Scenario(
         prepare=lambda c: (_seed_feature(c), _seed_brief_index(c)),
