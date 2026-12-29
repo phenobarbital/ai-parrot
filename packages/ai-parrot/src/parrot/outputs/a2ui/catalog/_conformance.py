@@ -58,6 +58,7 @@ from parrot.outputs.a2ui.catalog._conformance_map import (  # FEAT-982 D5 (re-ex
     _list_problem,
 )
 from parrot.outputs.a2ui.catalog.parrot import _interactions as _ix
+from parrot.outputs.a2ui.catalog.parrot._head import HEAD_PLACEHOLDERS
 from parrot.outputs.a2ui.catalog.parrot._interactions import (
     DEFINED_REACTIONS,
     EVENT_FEATURE,
@@ -547,6 +548,49 @@ def _is_tile_binding(key: str, value: Any) -> bool:
     return path_binding or call_binding
 
 
+_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(r"\{([^{}]*)\}")
+
+
+def _meta_problem(comp: dict[str, Any], meta: Any) -> str | None:
+    """Return why a head ``meta`` value is invalid, or ``None`` when it conforms."""
+    if not isinstance(meta, dict):
+        return "meta must be an object"
+    template = meta.get("template")
+    if not isinstance(template, str) or not template or len(template) > 40:
+        return "meta.template must be a non-empty string of at most 40 characters"
+    placeholders = set(_PLACEHOLDER_RE.findall(template))
+    unknown = placeholders - HEAD_PLACEHOLDERS
+    if unknown:
+        return f"meta.template uses unknown placeholder(s) {sorted(unknown)}"
+    aggregate = meta.get("aggregate")
+    if "value" in placeholders and aggregate is None:
+        return "meta.template uses {value} without an aggregate"
+    if aggregate is not None:
+        if not isinstance(aggregate, dict):
+            return "meta.aggregate must be an object"
+        source = aggregate.get("source")
+        if source is not None and not (isinstance(source, str) and source):
+            return "meta.aggregate.source must be a non-empty string"
+        if comp.get("component") == "Section" and source is None:
+            return "a Section meta.aggregate needs a source"
+    return None
+
+
+def _check_head_props(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-1095: head `icon` / `meta`. Closed gates drop them; open gates validate them. Soft findings only."""
+    for key, gate in (("icon", _ix.HEAD_ICON), ("meta", _ix.HEAD_META)):
+        if key in comp and not _ix._gate_open(gate):
+            _drop_nested(comp, comp, key, INVALID_PROP_VALUE, f"{key} needs the {gate} gate", key, findings)
+    icon = comp.get("icon")
+    if "icon" in comp and not (isinstance(icon, str) and _ICON_NAME_RE.match(icon)):
+        _drop_nested(comp, comp, "icon", INVALID_PROP_VALUE, "icon must be '<prefix>:<name>'", "icon", findings)
+    if "meta" not in comp:
+        return
+    problem = _meta_problem(comp, comp["meta"])
+    if problem:
+        _drop_nested(comp, comp, "meta", INVALID_PROP_VALUE, problem, "meta", findings)
+
+
 def _check_category_tiles(comp: dict[str, Any], findings: list[_Finding]) -> None:
     """FEAT-1091 (gate open): tile props only on variant 'tiles'; icon names are '<prefix>:<name>', iconMap <= 64."""
     if not _ix._gate_open(_ix.CATEGORY_TILES):
@@ -801,11 +845,15 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_pivot_gate(comp, findings)
         _check_report_table(comp, findings)
         _check_pivot_v2(comp, findings)
+        _check_head_props(comp, findings)
     elif name == "Chart":
         _check_chart_parity(comp, findings)
         _check_dashboard_props(comp, name, findings)
         _check_thermometer_targets(comp, findings)
         _check_category_tiles(comp, findings)
+        _check_head_props(comp, findings)
+    elif name == "InfoCard":
+        _check_head_props(comp, findings)
     elif name == "KPICard":
         _check_dashboard_props(comp, name, findings)
     elif name == "Narrative":

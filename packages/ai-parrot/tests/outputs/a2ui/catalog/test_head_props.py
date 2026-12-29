@@ -101,3 +101,68 @@ def test_kpicard_icon_untouched(gate_closed) -> None:
     offered = ix.offered_schema("KPICard", KPICARD_SCHEMA)
     assert "icon" in offered["properties"]
     assert offered["properties"]["icon"] == KPICARD_SCHEMA["properties"]["icon"]
+
+
+# --- conformance (TASK-6881) -------------------------------------------------
+
+from parrot.outputs.a2ui.catalog._conformance import strip_unknown_props  # noqa: E402
+from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID, ProducerOrigin  # noqa: E402
+from parrot.outputs.a2ui.models import Component  # noqa: E402
+
+LLM = ProducerOrigin.LLM
+
+_MINIMAL = {
+    "Chart": {"type": "bar", "x": "k", "y": ["v"]},
+    "DataTable": {"columns": [{"key": "a", "label": "A"}]},
+    "InfoCard": {"title": "T"},
+}
+
+
+def _strip(component: str, **props):
+    comp = Component.model_validate({"id": "x", "component": component, **_MINIMAL[component], **props})
+    out, findings = strip_unknown_props([comp], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    first = out[0]
+    first = first if isinstance(first, dict) else first.model_dump(by_alias=True, exclude_none=True)
+    return first, findings
+
+
+@pytest.mark.parametrize("component", sorted(_MINIMAL))
+def test_bad_icon_dropped(gate_open, component) -> None:
+    comp, findings = _strip(component, icon="Not An Icon")
+    assert "icon" not in comp
+    assert any("icon" in str(f) for f in findings)
+    comp, _ = _strip(component, icon="tabler:map-pin")
+    assert comp["icon"] == "tabler:map-pin"
+
+
+@pytest.mark.parametrize("component", sorted(_MINIMAL))
+def test_meta_unknown_placeholder_dropped(gate_open, component) -> None:
+    meta = {"template": "{bogus} stores", "aggregate": {"column": "a", "fn": "sum"}}
+    comp, findings = _strip(component, meta=meta)
+    assert "meta" not in comp and findings
+
+
+def test_meta_value_without_aggregate_dropped(gate_open) -> None:
+    comp, findings = _strip("Chart", meta={"template": "{value} stores"})
+    assert "meta" not in comp and findings
+
+
+def test_meta_template_too_long_dropped(gate_open) -> None:
+    comp, findings = _strip("DataTable", meta={"template": "x" * 41})
+    assert "meta" not in comp and findings
+
+
+def test_meta_examples_kept(gate_open) -> None:
+    agg = {"column": "stores", "fn": "sum"}
+    comp, findings = _strip("DataTable", meta={"template": "{value} stores", "aggregate": agg})
+    assert comp["meta"]["template"] == "{value} stores" and not findings
+    comp, _ = _strip("DataTable", meta={"template": "Top {shown} of {value}", "aggregate": agg})
+    assert "meta" in comp
+    comp, _ = _strip("Chart", meta={"template": "{rows} rows"})
+    assert "meta" in comp
+
+
+def test_closed_gates_drop_props(gate_closed) -> None:
+    for component in _MINIMAL:
+        comp, _ = _strip(component, icon="tabler:map-pin", meta={"template": "{rows} rows"})
+        assert "icon" not in comp and "meta" not in comp
