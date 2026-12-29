@@ -176,6 +176,28 @@ def _validate_expected_head(evidence: TaskCompletionEvidence, expected_head: str
         _require_in_history("evidence.fix_commits entry", fix_sha, expected_head, repo_root)
 
 
+def _is_ancestor(older: str, newer: str, repo_root: Path, *, subject: str, against: str, suffix: str = "") -> bool:
+    """Whether *older* is an ancestor of (or equal to) *newer* in *repo_root*.
+
+    Args:
+        older: The commit expected to come first.
+        newer: The commit whose history is searched.
+        repo_root: Repository the commits are resolved in.
+        subject: What is being checked, for the error message.
+        against: What it is checked against, for the error message.
+        suffix: Text appended to the error message.
+
+    Raises:
+        InvalidEvidenceError: git cannot compare the commits (any exit code other than 0 or 1).
+    """
+    lineage = _run_git(["merge-base", "--is-ancestor", older, newer], cwd=repo_root, check=False)
+    if lineage.returncode not in (0, 1):
+        raise InvalidEvidenceError(
+            f"{subject} could not be checked against {against} ({lineage.stderr.strip() or 'git error'}){suffix}"
+        )
+    return lineage.returncode == 0
+
+
 def _require_in_history(label: str, sha: str, expected_head: str, repo_root: Path) -> None:
     """Require *sha* to be an ancestor of (or equal to) *expected_head* in *repo_root*.
 
@@ -189,14 +211,9 @@ def _require_in_history(label: str, sha: str, expected_head: str, repo_root: Pat
         TaskEvidenceStaleError: *sha* exists but is not in HEAD's history.
         InvalidEvidenceError: *sha* cannot be resolved to a commit in *repo_root*.
     """
-    lineage = _run_git(["merge-base", "--is-ancestor", sha, expected_head], cwd=repo_root, check=False)
-    if lineage.returncode == 1:
-        raise TaskEvidenceStaleError(f"{label} {sha!r} is not an ancestor of expected_head {expected_head!r}")
-    if lineage.returncode != 0:
-        raise InvalidEvidenceError(
-            f"{label} {sha!r} could not be checked against expected_head {expected_head!r} "
-            f"({lineage.stderr.strip() or 'git error'})"
-        )
+    against = f"expected_head {expected_head!r}"
+    if not _is_ancestor(sha, expected_head, repo_root, subject=f"{label} {sha!r}", against=against):
+        raise TaskEvidenceStaleError(f"{label} {sha!r} is not an ancestor of {against}")
 
 
 def _require_review_lineage(
@@ -221,25 +238,23 @@ def _require_review_lineage(
             *expected_head*'s history, or git cannot compare the commits.
     """
 
-    def is_ancestor(older: str, newer: str, label: str) -> bool:
-        """``git merge-base --is-ancestor older newer``; any exit other than 0 or 1 is invalid evidence."""
-        lineage = _run_git(["merge-base", "--is-ancestor", older, newer], cwd=repo_root, check=False)
-        if lineage.returncode not in (0, 1):
-            raise InvalidEvidenceError(
-                f"review evidence head_sha {review_head!r} could not be checked against {label} "
-                f"({lineage.stderr.strip() or 'git error'}): {ref_path!r}"
-            )
-        return lineage.returncode == 0
-
+    subject, suffix = f"review evidence head_sha {review_head!r}", f": {ref_path!r}"
     impl_label = f"implementation_sha {implementation_sha!r}"
-    if is_ancestor(review_head, implementation_sha, impl_label):
+    if _is_ancestor(review_head, implementation_sha, repo_root, subject=subject, against=impl_label, suffix=suffix):
         return
-    if not is_ancestor(implementation_sha, review_head, impl_label):
+    if not _is_ancestor(implementation_sha, review_head, repo_root, subject=subject, against=impl_label, suffix=suffix):
         raise InvalidEvidenceError(
             f"review evidence head_sha {review_head!r} is not an ancestor of implementation_sha "
             f"{implementation_sha!r} and does not descend from it: {ref_path!r}"
         )
-    if not is_ancestor(review_head, expected_head, f"expected_head {expected_head!r}"):
+    if not _is_ancestor(
+        review_head,
+        expected_head,
+        repo_root,
+        subject=subject,
+        against=f"expected_head {expected_head!r}",
+        suffix=suffix,
+    ):
         raise InvalidEvidenceError(
             f"review evidence head_sha {review_head!r} descends from implementation_sha {implementation_sha!r} "
             f"but is not an ancestor of expected_head {expected_head!r}: {ref_path!r}"
@@ -720,6 +735,14 @@ def finalize_task(*, evidence: TaskCompletionEvidence, worktree: Path, expected_
                     "verified and write its Completion Note by hand"
                 )
             raise InvalidEvidenceError(message)
+
+        if expected_files and not changed_files:
+            raise InvalidEvidenceError(
+                f"{evidence.task_id} declares files but implementation_sha and fix_commits changed none: name this "
+                "task's own commit or merge commit as implementation_sha or, when the task needed no commit, close it "
+                f"from the host with parrot sdd task close {evidence.task_id} {evidence.feature_slug} verified and "
+                "write its Completion Note by hand"
+            )
 
         closed_at = journal.get("closed_at") if journal and journal.get("operation_key") == operation_key else None
         closed_at = str(closed_at) if closed_at else _utcnow_iso()

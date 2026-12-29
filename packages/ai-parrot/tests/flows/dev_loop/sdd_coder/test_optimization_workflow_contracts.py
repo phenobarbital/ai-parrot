@@ -565,7 +565,10 @@ async def test_stale_fix_and_full_compatibility(
 
     # A later fix lands AFTER evidence was prepared for `implementation_sha` --
     # the worktree HEAD moves away from it before finalize_task is ever called.
-    fix_commit = _ft_git(["commit", "--allow-empty", "-q", "-m", "fix: address review comment"], cwd=repo_root)
+    impl_path = repo_root / "src" / "demo" / "foo.py"
+    impl_path.write_text(impl_path.read_text() + "# addressed review comment\n")
+    assert _ft_git(["add", "src/demo/foo.py"], cwd=repo_root).returncode == 0
+    fix_commit = _ft_git(["commit", "-q", "-m", "fix: address review comment"], cwd=repo_root)
     assert fix_commit.returncode == 0, fix_commit.stderr
     with pytest.raises(TaskEvidenceStaleError):
         finalize_task(evidence=evidence, worktree=repo_root, expected_head=implementation_sha)

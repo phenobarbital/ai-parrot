@@ -417,6 +417,26 @@ def _review_binding_setup(
     return task_md_path, task_md_path.parents[3], durable_root, implementation_sha
 
 
+def test_empty_diff_is_refused_when_files_are_declared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty implementation commit cannot close a task declaring files."""
+    task_id, feature_slug = "TASK-9171", "finalize-empty-a"
+    task_path, repo_root, durable_root, _ = _review_binding_setup(
+        tmp_path, monkeypatch, task_id=task_id, feature_slug=feature_slug
+    )
+    _git(["commit", "--allow-empty", "-q", "-m", "empty implementation"], cwd=repo_root)
+    sha = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
+    evidence = _build_evidence(durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=sha)
+    journal_path, _ = _journal_paths(durable_root, feature_slug, task_id)
+    original = task_path.read_bytes()
+
+    with pytest.raises(InvalidEvidenceError, match="changed none"):
+        finalize_task(evidence=evidence, worktree=repo_root, expected_head=sha)
+
+    assert task_path.read_bytes() == original
+    assert not (repo_root / "sdd" / "tasks" / "completed").exists()
+    assert not journal_path.exists()
+
+
 def test_fenced_note_heading_is_not_the_note_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Finalization preserves a quoted heading and writes after the real heading."""
     task_id, feature_slug = "TASK-9170", "finalize-fence-a"
@@ -817,7 +837,6 @@ def test_review_after_later_merge_accepts_own_merge_commit(tmp_path: Path, monke
     task_md_path, repo_root, durable_root, impl_sha = _review_binding_setup(
         tmp_path, monkeypatch, task_id=task_id, feature_slug=feature_slug
     )
-    # Build mA and mB per Implementation Notes "later merge"
     # impl_sha is HEAD on the default branch (changes src/demo/foo.py)
     # Create a branch from HEAD~1 (the base commit, which holds the task file and index)
     _git(["checkout", "-q", "-b", "feature", f"{impl_sha}~1"], cwd=repo_root)
