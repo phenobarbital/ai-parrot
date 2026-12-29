@@ -80,7 +80,7 @@
       "feature_id": "FEAT-1094",
       "feature": "scripts-finalize-task-tech-debt-2",
       "spec": "sdd/specs/scripts-finalize-task-tech-debt-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -88,8 +88,9 @@
       "parallelism_notes": "no dependency; owns doctor.py first, TASK-6879 follows in the same file",
       "assigned_to": null,
       "started_at": "2026-12-29T13:16:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6878-sandbox-aware-doctor.md"
+      "completed_at": "2026-12-29T13:26:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6878-sandbox-aware-doctor.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6879",
