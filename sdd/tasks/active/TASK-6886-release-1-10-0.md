@@ -25,7 +25,7 @@ Implements spec §3 Module 6. **Do not run this task until navigator-svelte rend
 - Run `python -m parrot.outputs.a2ui.catalog.export --write <spec>` then `--check`.
 - Update `test_export_artifact.py` (title/version/gate set).
 
-**NOT in scope**: Publishing the package (Juan / Jesús).
+**NOT in scope**: Publishing the package (the maintainers).
 
 ---
 
@@ -111,7 +111,7 @@ from parrot.outputs.a2ui.catalog.base import PARROT_CATALOG_VERSION  # verified:
 ## Implementation Blueprint
 
 ### Steps (in order)
-1. Confirm with Emmanuel that navigator-svelte renders all five pieces — *why*: release coupling.
+1. Confirm that navigator-svelte renders all five pieces — *why*: release coupling.
 2. Open the gates and bump the version.
 3. Regenerate and check the artifact.
 4. Update test expectations and run the Validation Contract.

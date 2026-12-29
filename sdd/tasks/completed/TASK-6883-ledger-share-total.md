@@ -12,7 +12,7 @@
 
 ## Context
 
-Implements spec §3 Module 3: `totalLabel` on ledger tables and `shareOf: "<column>"` (Emmanuel 2026-12-29, design research S7): shares computed by the renderer from a base column after filters; the total reads 100%.
+Implements spec §3 Module 3: `totalLabel` on ledger tables and `shareOf: "<column>"` (design research S7): shares computed by the renderer from a base column after filters; the total reads 100%.
 
 ---
 

@@ -2,7 +2,7 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot]
-tags: [a2ui, catalog, section-cards, epson, executive-summary]
+tags: [a2ui, catalog, section-cards]
 docs:
   policy: required
   pages: [wiki/outputs/a2ui-system-a-and-interactions.md]
@@ -14,12 +14,10 @@ docs:
 **Feature ID**: FEAT-1095 (label `a2ui-catalog-section-cards`)
 **Date**: 2026-12-29
 **Author**: Emmanuel Arroyo (with Claude)
-**Status**: approved (Emmanuel, 2026-12-29)
+**Status**: approved (2026-12-29)
 **Target version**: `parrot-catalog` **1.10.0** (opened by M6 once navigator-svelte renders every piece)
-**Source brainstorm**: navigator-svelte `sdd/proposals/epson-definitiva-gaps.brainstorm.md` (branch
-`fix/epson-thermometer-tiles`, commit `5b7eed70c`), **Option B**, accepted by Emmanuel on 2026-12-29. This spec is the
-**ai-parrot part** of that initiative; the navigator-svelte renderer and the navigator-report-builder model/port have
-their own specs.
+**Source brainstorm**: a navigator-svelte brainstorm, **Option B**, accepted on 2026-12-29. This spec is the
+**ai-parrot part** only: the catalog contract. The renderer and the report authoring side have their own specs.
 
 ---
 
@@ -27,21 +25,20 @@ their own specs.
 
 ### Problem Statement
 
-The Epson Executive Summary is ported to a native A2UI / Report Builder report with the System A v2 look ("Definitiva ·
-Epson", approved 2026-12-16). After the 2026-12-29 visual pass, the differences left against the mock need the catalog:
+Executive-summary reports rebuilt as native A2UI reports with the System A v2 look need a few pieces the catalog does
+not have yet:
 
-1. **A section is one card.** The mock groups several pieces under one head: Coverage (Direct/Indirect bars + Direct
-   coverage by retailer), Field execution (3 KPIs + cylinders), Attendee survey (3 KPIs), Training events (Events bar
-   + KPIs). The catalog has no grid-placed container with a head; the port fakes section titles with banner InfoCards
-   above loose cards.
+1. **A section is one card.** A report groups several pieces under one head (two charts; three KPIs and a chart; a
+   bar and two KPIs). The catalog has no grid-placed container with a head; authors fake section titles with banner
+   InfoCards above loose cards.
 2. **Icon chip next to every card title** (pin, chart, star, calendar, people, check). Chart, DataTable and InfoCard
    have no icon prop (only KPICard has one).
 3. **A data-driven note next to the title**: "1,048 stores", "17 people", "Top 10 of 108". A static string goes stale;
    it must come from the rows and follow the surface filters.
 4. **Ledger total row "Total" and "100%"**: `totalLabel` is accepted only on grouped (and pivot) tables, and nothing
    marks a share-of-total column, so the ledger reads "Grand Total … —".
-5. **The Events split bar opens "Events by Retailer"**: conformance says a `split` chart emits no clicks, so the port
-   keeps a duplicate "Completed events" KPI only to keep that interaction.
+5. **A split bar opens a detail overlay**: conformance says a `split` chart emits no clicks, so authors keep a
+   duplicate KPI only to keep that interaction.
 
 The catalog is the contract between the design agent, Report Builder (authoring + lint) and navigator-svelte
 (rendering); none of these can be authored or rendered until they are declared here.
@@ -62,13 +59,13 @@ The catalog is the contract between the design agent, Report Builder (authoring 
 ### Non-Goals (explicitly out of scope)
 - The navigator-svelte renderer (section card, head chip/note, split buttons, ledger total, equal-height bands, v2
   styling) — its own spec.
-- Report Builder (grid-placed `Section` in the definition model, emission, lint) and the Epson port — their own spec.
+- Report authoring (grid-placed `Section` in the definition model, emission, lint) — its own spec.
 - Equal card heights per row: a renderer layout concern, no catalog prop.
 - Rejected in brainstorm: composing sections from basic `Card`/`Column`/`Row`/`Text` (Option A) and layout-only
   grouping by a `section` key (Option C) — see the brainstorm.
-- Deferred: `section-in-overlay` — sections inside detached overlays; nothing in the mock needs it.
+- Deferred: `section-in-overlay` — sections inside detached overlays; no current report needs it.
 - Deferred: `meta-i18n-templates` — translated note templates; port text is English like its titles.
-- Deferred: `section-map-children` — `Map` (or other widgets) inside a section; the mock only needs charts, tables,
+- Deferred: `section-map-children` — `Map` (or other widgets) inside a section; current reports only need charts, tables,
   KPIs and KPI rows.
 
 ---
@@ -127,7 +124,7 @@ All five additions follow the mechanics FEAT-984/985/1091 established:
 **Ledger share total** (gate `ledger-share-total`):
 - `totalLabel` is accepted on `style: "ledger"` (still on grouped, pivot behind `dashboard-parity`). A ledger always
   draws its total row (`totalRow` keeps its default `true`); grouped/pivot behaviour is unchanged.
-- `TableColumn.shareOf: "<column>"` (Emmanuel, 2026-12-29, design research S7): the column is the share of the
+- `TableColumn.shareOf: "<column>"` (2026-12-29, design research S7): the column is the share of the
   named base column. The renderer computes each cell as `row[base] / Σ base` over the rows **after filters** and shows
   it as a percent; the total cell reads 100%. So the shares always add to the whole, also after a cross-filter. The
   column's own values in the data (if any) are ignored; the base must be another numeric column of the table. Other
@@ -581,7 +578,7 @@ Diagnostics:
 
 Coverage:
 - Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
-- Unmapped tags: catalog, epson, executive-summary, section-cards
+- Unmapped tags: catalog, section-cards
 - Targets resolved: 1/1
 - Impact complete: true
 - Inventory complete: true
@@ -610,8 +607,6 @@ Coverage:
     "targets_total": 1,
     "unmapped_tags": [
       "catalog",
-      "epson",
-      "executive-summary",
       "section-cards"
     ]
   },
@@ -642,12 +637,11 @@ Coverage:
 - [x] Equal heights — *Resolved in brainstorm*: stretch the card to the tallest of its row; content stays at the top. (renderer spec; no catalog prop)
 - [x] Widget menus inside a section — *Resolved in brainstorm*: each inner chart/table keeps a small ⋮. (children keep their own props; AC8)
 - [x] Inner subtitles — *Resolved in brainstorm*: charts/tables keep their title as a small subtitle (with their note); KPIs show only their label. (renderer spec; children keep `title`/`meta`)
-- [x] Looks — *Resolved in brainstorm*: sections work in every look; v2 styles them like the mock. (no look-specific prop in the catalog)
-- [ ] Equal heights in the v1 look too, or v2 only? — *Owner: Emmanuel* (renderer spec)
-- [ ] Juan accepts the `Section` / `icon` / `meta` / `shareOf` / split-click catalog contract — *Owner: Juan*
-- [ ] Release timing of ai-parrot with catalog 1.10.0 — *Owner: Juan / Jesús*
-- [ ] Merge order: svelte `fix/epson-thermometer-tiles` and RB #168 before this initiative's renderer/port work — *Owner: Juan*
-- [x] Q-S7. Share-of-total under filters — *Owner: Emmanuel (2026-12-29)*: `shareOf: "<column>"`; the renderer
+- [x] Looks — *Resolved in brainstorm*: sections work in every look; v2 styles them like the approved design. (no look-specific prop in the catalog)
+- [ ] Equal heights in the v1 look too, or v2 only? — *Owner: renderer spec*
+- [ ] Maintainers accept the `Section` / `icon` / `meta` / `shareOf` / split-click catalog contract — *Owner: maintainers*
+- [ ] Release timing of ai-parrot with catalog 1.10.0 — *Owner: maintainers*
+- [x] Q-S7. Share-of-total under filters — *Resolved 2026-12-29*: `shareOf: "<column>"`; the renderer
   computes each share from the base column after filters, so it always adds to 100%. (→ §2 Ledger share total, M3, AC10)
 
 ---
@@ -655,7 +649,7 @@ Coverage:
 ## 9. Design Research Cross-Check
 
 > Independent design opinion from the `codex` seat over the **accepted brainstorm** (never over this spec).
-> Model: `gpt-5.6-luna` · Status: completed · Transcript: `sdd/state/FEAT-1095/design_research/`
+> Model: `gpt-5.6-luna` · Status: completed · Transcript: not kept in this repository
 
 | # | Suggestion (kind) | Disposition | Reason | Landed in |
 |---|---|---|---|---|
@@ -665,13 +659,13 @@ Coverage:
 | S4 | Centralize head props, keep icon validation (api) | CONFIRM | one `_head.py`; head icons need `<prefix>:<name>`; KPICard.icon untouched; icon carried on Card metadata in lowering | §2, M1, M2 |
 | S5 | Gate Section and add it to conformance stripping (risk) | CONFIRM | `GATED_COMPONENTS` + `STRIP_COMPONENTS` (`_conformance.py:103`) | §2, §6, §4 |
 | S6 | Extend `totalLabel` for ledger, define `totalRow` (api) | CONFIRM | ledger keeps `totalRow` default true; grouped/pivot unchanged | §2 Ledger |
-| S7 | Share-of-total units and filter behaviour (api) | CONFIRM (after ESCALATE) | Emmanuel chose `shareOf: "<column>"`: shares computed from a base column after filters | §2 Ledger share total, M3, §8 Q-S7 |
+| S7 | Share-of-total units and filter behaviour (api) | CONFIRM (after ESCALATE) | The design chose `shareOf: "<column>"`: shares computed from a base column after filters | §2 Ledger share total, M3, §8 Q-S7 |
 | S8 | Split pointClick payload + validator + guide (api) | CONFIRM | payload, `_variant_problem`, guide sentence and interactions schema change together | §2 Split click, M4 |
 | S9 | Closed/open artifact pattern for 1.10.0 (risk) | CONFIRM | separate gates; `test_export_artifact.py` updated at M6 | §4, §6 |
 | S10 | Surface-level conformance tests (testing) | CONFIRM | root → Section → children graph tests in `test_catalog.py` + new files | §4 |
 | S11 | Reuse Infographic/Report descriptors (alternative) | REJECT | they inline descriptors and lose independent flat ids/interactions the RB surface needs | — |
 
-Summary: **10** confirmed (S7 after escalation to Emmanuel) · **1** rejected · **0** open.
+Summary: **10** confirmed (S7 after escalation) · **1** rejected · **0** open.
 
 ---
 

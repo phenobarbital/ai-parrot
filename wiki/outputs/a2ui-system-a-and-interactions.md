@@ -346,7 +346,7 @@ in `catalog/_conformance_map.py`; `_conformance.py` re-exports `_check_map_layer
 
 `PhotoGallery` (`parrot.outputs.a2ui.catalog.parrot.photogallery`) shows a captioned photo grid bound to dataset rows, the way
 `DataTable` is bound: `data` is a `{"path": "/pointer"}` binding to the rows and `urlField` names the url column. It serves
-dashboards that list photos from a query (Epson compliance gallery, Excell marketing 360, field execution report). It is a new
+dashboards that list photos from a query (compliance gallery, marketing 360, field execution report). It is a new
 parrot component, never props on the basic `Image` (that mirrors the vendored official catalog). It is display-only and
 ungated (no feature gate, no event); it is in `STRIP_COMPONENTS`, so unknown props are stripped and reported as `UNKNOWN_PROP`.
 
