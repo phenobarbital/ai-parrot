@@ -516,7 +516,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -526,8 +526,9 @@
       "parallelism_notes": "TASK-6843 aporta TokenValidator.validate con request.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6845-nav-ws-voice.md"
+      "completed_at": "2026-12-29T20:36:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6845-nav-ws-voice.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6846",
