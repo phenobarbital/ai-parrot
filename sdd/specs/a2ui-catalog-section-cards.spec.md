@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1095 (label `a2ui-catalog-section-cards`)
 **Date**: 2026-12-29
 **Author**: Emmanuel Arroyo (with Claude)
-**Status**: draft
+**Status**: approved (Emmanuel, 2026-12-29)
 **Target version**: `parrot-catalog` **1.10.0** (opened by M6 once navigator-svelte renders every piece)
 **Source brainstorm**: navigator-svelte `sdd/proposals/epson-definitiva-gaps.brainstorm.md` (branch
 `fix/epson-thermometer-tiles`, commit `5b7eed70c`), **Option B**, accepted by Emmanuel on 2026-12-29. This spec is the
