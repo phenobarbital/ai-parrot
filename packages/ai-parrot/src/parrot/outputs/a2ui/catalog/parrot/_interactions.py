@@ -104,6 +104,11 @@ CATEGORY_TILES: Final[str] = "category-tiles"
 CATEGORY_TILE_PROPS: Final[tuple[str, ...]] = ("iconMap", "defaultIcon", "totalTile")
 #: FEAT-1091: the Chart variants offered only while ``category-tiles`` is open.
 CATEGORY_TILE_VARIANTS: Final[tuple[str, ...]] = ("tiles",)
+#: FEAT-1095: head icon chip / data-driven head note on titled components (closed until navigator-svelte renders them).
+HEAD_ICON: Final[str] = "head-icon"
+HEAD_META: Final[str] = "head-meta"
+#: components that carry the head props.
+HEAD_PROP_COMPONENTS: Final[tuple[str, ...]] = ("Chart", "DataTable", "InfoCard", "Section")
 #: FEAT-984 D2: pivot props offered only while ``micro-charts`` is open.
 MICRO_PIVOT_PROPS: Final[tuple[str, ...]] = ("sort", "mutedRows")
 #: FEAT-985 D11: Map styling, layer control, filterable regions (closed until navigator-svelte FEAT-1099 renders them;
@@ -557,6 +562,10 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
     if component == "Chart" and not _gate_open(THERMOMETER_TARGETS):
         for name in THERMOMETER_TARGET_PROPS:
             props.pop(name, None)
+    if component in HEAD_PROP_COMPONENTS and not _gate_open(HEAD_ICON):
+        props.pop("icon", None)
+    if component in HEAD_PROP_COMPONENTS and not _gate_open(HEAD_META):
+        props.pop("meta", None)
     if component == "Chart" and not _gate_open(CATEGORY_TILES):
         _drop_enum_values(props.get("variant"), CATEGORY_TILE_VARIANTS)
         for name in CATEGORY_TILE_PROPS:

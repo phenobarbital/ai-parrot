@@ -14,6 +14,7 @@ from typing import Any
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
 from parrot.outputs.a2ui.catalog.parrot._interactions import LENGTH_CAPS
+from parrot.outputs.a2ui.catalog.parrot._head import head_props_schema
 from parrot.outputs.a2ui.models import Component
 
 INFOCARD_SCHEMA: dict[str, Any] = {
@@ -66,6 +67,8 @@ INFOCARD_SCHEMA: dict[str, Any] = {
     },
     "required": ["title"],
 }
+# FEAT-1095: head icon chip + data-driven head note (presentation-only, hand-added; gated in offered_schema).
+INFOCARD_SCHEMA["properties"].update(head_props_schema())
 
 INFOCARD_INSTRUCTIONS = (
     "Use InfoCard to group a titled block of content. Provide `title` and any of "

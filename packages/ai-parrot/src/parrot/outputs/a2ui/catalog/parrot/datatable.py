@@ -22,6 +22,7 @@ from parrot.models.outputs import StructuredTableConfig
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
 from parrot.outputs.a2ui.catalog.parrot._derive import derive_schema
+from parrot.outputs.a2ui.catalog.parrot._head import head_props_schema
 from parrot.outputs.a2ui.catalog.parrot._interactions import (
     DATE_RECIPE_SCHEMA,
     TONE_THRESHOLDS_SCHEMA,
@@ -47,6 +48,9 @@ DATATABLE_SCHEMA["properties"]["style"] = {
     "enum": ["default", "striped", "bordered", "compact", "comparison", "ledger"],
     "description": "Visual style variant (FEAT-527); `ledger` = navy-header ledger table.",
 }
+
+# FEAT-1095: head icon chip + data-driven head note (presentation-only, hand-added; gated in offered_schema).
+DATATABLE_SCHEMA["properties"].update(head_props_schema())
 
 # FEAT-980: client-side paging + row count, presentation-only (hand-added like `style`, D3-D5, D7: no default).
 DATATABLE_SCHEMA["properties"]["pageSize"] = {
