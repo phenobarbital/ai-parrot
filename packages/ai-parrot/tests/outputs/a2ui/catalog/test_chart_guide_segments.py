@@ -59,9 +59,7 @@ def test_tiles_segment_shown_when_open(monkeypatch):
     ],
 )
 def test_new_segments_follow_their_gate(monkeypatch, feature, marker):
-    instructions = "\n".join(
-        (CHART_INSTRUCTIONS, DATATABLE_INSTRUCTIONS, INFOCARD_INSTRUCTIONS, SECTION_INSTRUCTIONS)
-    )
+    instructions = "\n".join((CHART_INSTRUCTIONS, DATATABLE_INSTRUCTIONS, INFOCARD_INSTRUCTIONS, SECTION_INSTRUCTIONS))
     monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0)
     assert marker not in ix.render_instructions(instructions)
 
