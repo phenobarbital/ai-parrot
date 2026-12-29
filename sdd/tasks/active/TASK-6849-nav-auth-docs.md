@@ -14,7 +14,7 @@ La activación depende del estado real de políticas, credenciales y consumidore
 
 ## Scope
 
-**Ladder**: R7 · reuses `permission_context_for` — verified: `packages/ai-parrot-server/src/parrot/handlers/caller_context.py:29`. Does NOT Exist `guard_navigator_credentials` (query: `rg 'def guard_navigator_credentials' packages`) · est. 115 LOC
+**Ladder**: R7 · reuses `permission_context_for` — verified: `packages/ai-parrot-server/src/parrot/handlers/caller_context.py:29`. Does NOT Exist `guard_navigator_credentials` (query: `rg 'def guard_navigator_credentials' packages`) · est. 115 LOC **Estado actual de la rama** (sustituye las afirmaciones Does NOT Exist de esta línea): `protected_dispatch` ya existe en `packages/ai-parrot/src/parrot/tools/manager.py` (TASK-6828) y `guard_navigator_credentials` / `navigator_request_identity` en `handlers/navigator_access.py` (TASK-6826/6827). Reutilizarlos, no recrearlos; no es un conflicto de alcance.
 
 M3: Identidad · Filtro de transporte, identidad por petición y guía · AC 3, AC 4, AC 10. La estimación corresponde al módulo completo.
 
