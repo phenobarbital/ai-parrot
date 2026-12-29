@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1092 — Plan lane for /sdd-brief (`--plan`)
 **Spec**: `sdd/specs/sdd-brief-plan-lane.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: low
 **Estimated effort**: S
 **Depends-on**: TASK-6874
@@ -215,8 +215,9 @@ Apply from a host session in the feature worktree, commit, then close the task.
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: Claude (host session, /sdd-fix issue:9da0e7436cfa)
+**Date**: 2026-12-29
+**Notes**: Commit 2f260098aa. Both twins carry the same text and the packaged copies were regenerated. The feature's
+whole Validation Contract and `check_asset_sync.py --check` passed. The new test fails on the previous text.
 
 **Deviations from spec**: none

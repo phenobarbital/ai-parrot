@@ -209,7 +209,7 @@
       "feature_id": "FEAT-1092",
       "feature": "sdd-brief-plan-lane",
       "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -219,8 +219,9 @@
       "parallelism_notes": "edits the same command file as TASK-6874; host-applied (protected .claude/commands)",
       "assigned_to": null,
       "started_at": "2026-12-29T13:05:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6875-plan-lane-output-section.md"
+      "completed_at": "2026-12-29T13:07:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6875-plan-lane-output-section.md",
+      "verification": "verified"
     }
   ]
 }
