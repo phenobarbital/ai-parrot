@@ -1015,6 +1015,8 @@ def _variant_problem(comp: dict[str, Any], event: str, *, allow_tiles: bool = Tr
 
     FEAT-1091: ``variant: "tiles"`` emits ``pointClick`` only (never ``blankClick``) and never drills
     (``allow_tiles=False`` from the drill check).
+    FEAT-1095: ``variant: "split"`` mirrors ``tiles`` behind ``split-click`` (``pointClick`` only, never
+    ``blankClick`` or drill).
     """
     name = comp.get("component")
     if name == "Chart":
@@ -1029,7 +1031,10 @@ def _variant_problem(comp: dict[str, Any], event: str, *, allow_tiles: bool = Tr
             and comp.get("variant") == "tiles"
             and _ix._gate_open(_ix.CATEGORY_TILES)
         )
-        if comp.get("variant") is not None and not tiles_click:
+        split_click = (
+            allow_tiles and event == "pointClick" and comp.get("variant") == "split" and _ix._gate_open(_ix.SPLIT_CLICK)
+        )
+        if comp.get("variant") is not None and not (tiles_click or split_click):
             return f"a chart with variant {comp.get('variant')!r} emits no clicks"
     elif name == "DataTable" and event == "rowClick":
         variant = comp.get("variant")
