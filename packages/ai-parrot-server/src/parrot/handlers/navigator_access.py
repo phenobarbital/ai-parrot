@@ -2,22 +2,37 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from aiohttp import hdrs, web
+from navconfig import config
+from navigator_auth import conf as auth_conf
+from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.backends.oauth2.models import is_oauth_user_token
 from navigator_auth.conf import AUTH_BEARER_CONTEXT_KEY, AUTH_MECHANISM_KEY
 from navigator_auth.exclusions import is_excluded
-from navigator_auth.scopes import request_token_scopes
+from navigator_auth.scopes import enforce_scopes, request_token_scopes
 from navigator_session import get_session
 from navigator_session.conf import SESSION_NAME
 
+from parrot.auth.eval_context import build_eval_context
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.handlers.caller_context import permission_context_for
 from parrot.handlers.scope import RequestScope, get_scope_resolver
 
 #: Exact ``(route name, method)`` pairs allowed to present an API key. Empty in production.
 TECHNICAL_APIKEY_ROUTES: frozenset[tuple[str, str]] = frozenset()
+
+#: NavConfig key naming the OAuth resource identifier of this service's agent HTTP surface.
+_RESOURCE_URL_KEY = "PARROT_AUTH_RESOURCE_URL"
+
+#: Protected action -> (PDP resource type, scope a delegated credential needs on top of the baseline).
+_PROTECTED_ACTIONS: dict[str, tuple[ResourceType, str]] = {
+    "agent:list": (ResourceType.AGENT, "read"),
+    "agent:chat": (ResourceType.AGENT, "write"),
+    "tool:list": (ResourceType.TOOL, "read"),
+    "tool:execute": (ResourceType.TOOL, "write"),
+}
 
 _APIKEY_HEADER = "X-API-KEY"
 _URL_KEY_NAMES = frozenset({"apikey", "api_key"})
@@ -269,3 +284,103 @@ async def navigator_request_identity(
         },
         channel_user_id=context.channel_user_id,
     )
+
+
+async def _admit_protected_action(
+    request: web.Request, action: str
+) -> tuple[PermissionContext, ResourceType, object, object]:
+    """Check identity, scopes and PDP availability for ``action``, in that order.
+
+    Returns:
+        The permission context, the PDP resource type, the evaluator and its evaluation context.
+
+    Raises:
+        ValueError: ``action`` is not a protected action.
+        web.HTTPUnauthorized: Navigator identity evidence is invalid.
+        web.HTTPForbidden: Tenant membership or delegated scope is insufficient.
+        web.HTTPServiceUnavailable: The PDP or its evaluation context is unavailable.
+    """
+    if action not in _PROTECTED_ACTIONS:
+        raise ValueError(f"Unknown protected action: {action!r}")
+    resource_type, scope = _PROTECTED_ACTIONS[action]
+    context = await navigator_request_identity(
+        request, resource=config.get(_RESOURCE_URL_KEY) or None, channel="http"
+    )
+    # First-party sessions carry no scopes and pass; delegated tokens need the baseline plus the action scope.
+    enforce_scopes(request, *auth_conf.OAUTH_UNDECLARED_HANDLER_SCOPES, scope)
+
+    try:
+        evaluator = getattr(request.app.get("abac"), "evaluator", None)
+        eval_context = None if evaluator is None else await build_eval_context(request)
+    except Exception as error:  # noqa: BLE001 - a broken PDP never grants access
+        _raise_unavailable(error)
+    if evaluator is None or eval_context is None:
+        _raise_unavailable(RuntimeError("PDP or evaluation context is missing"))
+    if not getattr(eval_context, "userinfo", None) and not getattr(eval_context, "user", None):
+        _raise_unavailable(RuntimeError("Evaluation context has no subject"))
+    return context, resource_type, evaluator, eval_context
+
+
+async def authorize_protected_action(request: web.Request, *, action: str, resource_name: str) -> PermissionContext:
+    """Authorize one resolved resource and the scopes of the presented credential.
+
+    Args:
+        request: The authenticated aiohttp request.
+        action: One of ``agent:list``, ``agent:chat``, ``tool:list`` or ``tool:execute``.
+        resource_name: The resolved agent or tool name.
+
+    Returns:
+        The request-local permission context, only when access is granted.
+
+    Raises:
+        ValueError: ``action`` is not a protected action.
+        web.HTTPUnauthorized: Navigator identity evidence is invalid.
+        web.HTTPForbidden: Membership, scope or policy denies the resource.
+        web.HTTPServiceUnavailable: The PDP is missing, fails or answers with a malformed result.
+    """
+    context, resource_type, evaluator, eval_context = await _admit_protected_action(request, action)
+    if not isinstance(resource_name, str) or resource_name in ("", "*"):
+        raise web.HTTPForbidden(reason="Access denied")
+    try:
+        allowed = evaluator.check_access(eval_context, resource_type, resource_name, action).allowed
+    except Exception as error:  # noqa: BLE001 - evaluation failures are unavailable, not allowed
+        _raise_unavailable(error)
+    if not isinstance(allowed, bool):
+        _raise_unavailable(TypeError("Malformed PDP decision"))
+    if not allowed:
+        raise web.HTTPForbidden(reason="Access denied")
+    return context
+
+
+async def filter_protected_resources(
+    request: web.Request, *, action: str, resource_names: Sequence[str]
+) -> frozenset[str]:
+    """Return the subset of ``resource_names`` the PDP explicitly allows for a catalog.
+
+    Admission is checked even for an empty catalog; an empty result means "deny all".
+
+    Args:
+        request: The authenticated aiohttp request.
+        action: One of the protected actions, normally ``agent:list`` or ``tool:list``.
+        resource_names: The candidate names.
+
+    Returns:
+        The explicitly allowed names, never a name outside ``resource_names``.
+
+    Raises:
+        ValueError: ``action`` is not a protected action.
+        web.HTTPUnauthorized: Navigator identity evidence is invalid.
+        web.HTTPForbidden: Membership or delegated scope is insufficient.
+        web.HTTPServiceUnavailable: The PDP is missing, fails or answers with a malformed result.
+    """
+    _, resource_type, evaluator, eval_context = await _admit_protected_action(request, action)
+    names = [name for name in dict.fromkeys(resource_names) if isinstance(name, str) and name]
+    if not names:
+        return frozenset()
+    try:
+        allowed = evaluator.filter_resources(eval_context, resource_type, names, action).allowed
+    except Exception as error:  # noqa: BLE001 - never emit a partial or unfiltered catalog
+        _raise_unavailable(error)
+    if not isinstance(allowed, (list, tuple, set, frozenset)) or not all(isinstance(name, str) for name in allowed):
+        _raise_unavailable(TypeError("Malformed PDP filter result"))
+    return frozenset(allowed).intersection(names)
