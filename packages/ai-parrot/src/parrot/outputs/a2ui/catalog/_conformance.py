@@ -417,9 +417,7 @@ def _check_report_table(comp: dict[str, Any], findings: list[_Finding]) -> None:
         value = comp[key]
         problem = None
         allowed = ("grouped", "pivot") if key != "groupSort" and _ix._gate_open(_ix.DASHBOARD_PARITY) else ("grouped",)
-        ledger_label = (
-            key == "totalLabel" and comp.get("style") == "ledger" and _ix._gate_open(_ix.LEDGER_SHARE_TOTAL)
-        )
+        ledger_label = key == "totalLabel" and comp.get("style") == "ledger" and _ix._gate_open(_ix.LEDGER_SHARE_TOTAL)
         if comp.get("variant") not in allowed and not ledger_label:
             problem = f"{key} needs variant 'grouped'"
             if comp.get("variant") == "pivot" and key != "groupSort":
