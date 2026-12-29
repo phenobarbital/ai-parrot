@@ -420,9 +420,10 @@ block on any exit code, and close as before. Any other value is invalid and bloc
 ACCEPT_DIR="${SDD_HOOKS_ARTIFACT_ROOT:-/tmp/claude-$(id -u)/sdd-hooks}/$FEAT_ID"; mkdir -p "$ACCEPT_DIR"
 INDEX="sdd/tasks/index/${FEATURE_SLUG}.json"
 # Digest used for index_sha (the parsed index) and command_sha (the argument vector).
-digest() { python3 -c 'import hashlib,json,shlex,sys; v = shlex.split(sys.argv[2]) if sys.argv[1] == "command" else json.load(open(sys.argv[2], encoding="utf-8")); print(hashlib.sha256(json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest())' "$@"; }
-digest index "$WORKTREE_PATH/$INDEX"      # index_sha, computed before any host edit
-digest command '<one backticked Validation Command of a task>'
+digest_index() { jq -cjS . "$1" | sha256sum | cut -d' ' -f1; }
+digest_command() { printf '%s\n' "$@" | jq -cjRn '[inputs]' | sha256sum | cut -d' ' -f1; }
+digest_index "$WORKTREE_PATH/$INDEX"      # index_sha, computed before any host edit
+digest_command pytest <test path> -q      # the words of one backticked Validation Command of a task
 git -C "$WORKTREE_PATH" rev-parse HEAD    # head_sha
 ```
 
@@ -455,6 +456,17 @@ Write `$ACCEPT_DIR/verification.json` with exactly these keys (arrays are explic
 - Never attribute the feature-tier re-run or a configured `test_command` result to a task. A repair
   alone does not clear an original failure: run the original task's declared commands at HEAD too.
 - No raw output, environment or secrets.
+
+**Finish an interrupted publication first (required feature, never under `--dry-run`).** A crash between
+writing and committing leaves tracked files dirty, so `check` would only answer stale:
+
+```bash
+JOURNAL="$(git -C "$WORKTREE_PATH" rev-parse --path-format=absolute --git-common-dir)/parrot-acceptance/$FEAT_ID.json"
+jq -e '.files' "$JOURNAL" >/dev/null 2>&1 && jq -r .report_id "$JOURNAL"
+```
+
+When it prints a report ID, run the `apply` call below with that ID and `"packets": []` before `check`.
+It republishes the journaled files and pauses; show the result and stop.
 
 **Check** (read-only):
 
