@@ -216,4 +216,20 @@ Use the test cases and fixtures in the file blocks above. Test immutable replay,
 
 ## Completion Note
 
-Populated by task finalization from the recorded evidence.
+**Blocked — needs an owner decision (orchestrator note, 2026-12-29, execution f1e82596).** Nothing was implemented.
+
+Two attempts (codex gpt-6.1-terra, then gpt-6.2-sol) delivered no change and stopped on these points:
+
+1. **Required check identity.** Spec §2 says each `check_id` is reconciled "against required checks recorded for
+   the task". Finalization records only a free-text `host_deferred` completion fact and the verification label
+   (`finalize_task.py:107-121`), so nothing defines the recorded identities.
+   Proposed: the host builds `required_checks[]` (from `host_deferred` lines and the task's Validation Commands);
+   `converge` trusts that list and rejects a `partial` task that has no entry.
+2. **Freshness (AC13).** Host `runs[]` carry no ordering, so a failed and a later passing run at one revision
+   cannot be told apart. Proposed: a failure in the current input wins; a failure recorded in `acceptance_rounds`
+   is superseded only by a `source: host` pass at the evaluated HEAD.
+3. **Contract gap.** File-evidence checks need `parse_declared_files`
+   (`packages/ai-parrot/src/parrot/sdd/scripts/check_task_graph.py`), absent from this task's Verified Imports.
+   Proposed: add the import to the contract.
+
+TASK-6867, 6868, 6870, 6871, 6872 and 6873 depend on this task.
