@@ -27,9 +27,9 @@ SECTION_SCHEMA: dict[str, Any] = {
 }
 
 SECTION_INSTRUCTIONS = (
-    "Use Section to group several pieces under one title. It holds Chart, DataTable, KPICard, or a Row of "
+    "⟦section-cards|Use Section to group several pieces under one title. It holds Chart, DataTable, KPICard, or a Row of "
     "KPICards by component id, never another Section. List each child in exactly one Section. "
-    "A Section meta aggregate requires a source."
+    "A Section meta aggregate requires a source.⟧"
 )
 
 
