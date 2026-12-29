@@ -328,6 +328,70 @@ def build_missing(
     return built, warnings
 
 
+def _copy_declared(source_root: Path, target: Path, manifest: NativeManifest) -> tuple[list[str], list[str]]:
+    """Copy every declared artifact found below ``source_root`` into ``target``.
+
+    A destination whose size and mtime already match its source is left untouched.
+
+    Returns:
+        ``(copied, skipped)`` as POSIX paths relative to ``source_root``.
+    """
+    copied: list[str] = []
+    skipped: list[str] = []
+    for group in manifest.groups:
+        for source in _matches(source_root, group.copy_globs):
+            relative_path = source.relative_to(source_root)
+            destination = target / relative_path
+            report_path = relative_path.as_posix()
+            if destination.is_file():
+                source_stat = source.stat()
+                destination_stat = destination.stat()
+                if (source_stat.st_size, source_stat.st_mtime_ns) == (
+                    destination_stat.st_size,
+                    destination_stat.st_mtime_ns,
+                ):
+                    skipped.append(report_path)
+                    continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+            logger.debug("copied native artifact %s to %s", source, destination)
+            copied.append(report_path)
+    return copied, skipped
+
+
+def overlay_native_artifacts(
+    *,
+    source_root: Path,
+    target: Path,
+    manifest: NativeManifest | None = None,
+) -> list[str]:
+    """Copy the declared artifacts that exist in ``source_root`` over ``target``.
+
+    A sub-worktree forks from a feature worktree, whose native artifacts may be
+    newer than the main checkout's: an earlier task of the same feature can have
+    changed a native source and rebuilt it there. After the main-checkout sync,
+    this makes the sub-worktree match the tree it forked from. Nothing is built
+    and an artifact absent from ``source_root`` is not reported: the main
+    checkout's copy, already in ``target``, stays.
+
+    Args:
+        source_root: The worktree whose artifacts win, usually the feature worktree.
+        target: The worktree that receives them.
+        manifest: Declaration to use; defaults to ``source_root``'s own.
+
+    Returns:
+        The POSIX paths, relative to ``source_root``, that were copied.
+
+    Raises:
+        ValueError: ``source_root``'s ``[tool.parrot.worktree]`` table is malformed.
+    """
+    resolved = manifest if manifest is not None else load_manifest(source_root)
+    if not resolved.enabled or env_flag_disabled(SYNC_ENV_VAR):
+        return []
+    copied, _skipped = _copy_declared(source_root, target, resolved)
+    return copied
+
+
 def sync_native_artifacts(
     *,
     main_root: Path,
@@ -359,24 +423,7 @@ def sync_native_artifacts(
                 hint = groups[artifact.group].manual_hint or "no manual command declared"
                 report.warnings.append(f"{artifact.group}: autobuild is disabled; build it manually with: {hint}")
 
-    for group in resolved.groups:
-        for source in _matches(main_root, group.copy_globs):
-            relative_path = source.relative_to(main_root)
-            destination = target / relative_path
-            report_path = relative_path.as_posix()
-            if destination.is_file():
-                source_stat = source.stat()
-                destination_stat = destination.stat()
-                if (source_stat.st_size, source_stat.st_mtime_ns) == (
-                    destination_stat.st_size,
-                    destination_stat.st_mtime_ns,
-                ):
-                    report.skipped.append(report_path)
-                    continue
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
-            logger.debug("copied native artifact %s to %s", source, destination)
-            report.copied.append(report_path)
+    report.copied, report.skipped = _copy_declared(main_root, target, resolved)
 
     report.missing.extend(missing_artifacts(main_root, resolved))
     groups = {group.name: group for group in resolved.groups}

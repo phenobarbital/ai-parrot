@@ -305,6 +305,73 @@ async def test_subworktree_create_syncs_artifacts(git_sandbox) -> None:
     assert (Path(path) / "native" / "artifact.so").read_bytes() == b"native artifact"
 
 
+_NATIVE_MANIFEST = (
+    "[tool.parrot.worktree]\n"
+    "enabled = true\n\n"
+    "[[tool.parrot.worktree.native_group]]\n"
+    'name = "test-native"\n'
+    'copy_globs = ["native/*.so"]\n'
+)
+
+
+async def _feature_worktree_sandbox(main: Path, tmp_path: Path) -> tuple[Path, str]:
+    """Add a real feature worktree next to ``main``, whose pyproject declares ``native/*.so``."""
+    (main / "pyproject.toml").write_text(_NATIVE_MANIFEST)
+    await _run_git("add", "pyproject.toml", cwd=main)
+    await _run_git("commit", "-m", "declare native group", cwd=main)
+    feature_branch = "feat-900-native"
+    feature = tmp_path / "wt" / feature_branch
+    feature.parent.mkdir()
+    await _run_git("worktree", "add", "-b", feature_branch, str(feature), cwd=main)
+    return feature, feature_branch
+
+
+@pytest.mark.asyncio
+async def test_subworktree_prefers_feature_worktree_artifacts(git_sandbox, tmp_path) -> None:
+    """An artifact rebuilt in the feature worktree wins over the main checkout's older copy."""
+    main, _branch, _base = git_sandbox
+    feature, feature_branch = await _feature_worktree_sandbox(main, tmp_path)
+    for root, payload in ((main, b"old build"), (feature, b"rebuilt in the feature worktree")):
+        (root / "native").mkdir()
+        (root / "native" / "artifact.so").write_bytes(payload)
+    (main / "native" / "main_only.so").write_bytes(b"main only")
+    manager = SubWorktreeManager(
+        base_worktree=str(feature),
+        feature_branch=feature_branch,
+        worktree_base_path=str(tmp_path / "wt"),
+    )
+
+    path = await manager.create("development.w1")
+
+    assert (Path(path) / "native" / "artifact.so").read_bytes() == b"rebuilt in the feature worktree"
+    assert (Path(path) / "native" / "main_only.so").read_bytes() == b"main only"
+
+
+@pytest.mark.asyncio
+async def test_subworktree_overlay_failure_does_not_raise(git_sandbox, tmp_path, monkeypatch, caplog) -> None:
+    """An overlay that raises is logged; the main checkout's artifacts stay in place."""
+    main, _branch, _base = git_sandbox
+    feature, feature_branch = await _feature_worktree_sandbox(main, tmp_path)
+    (main / "native").mkdir()
+    (main / "native" / "artifact.so").write_bytes(b"old build")
+
+    def failing_overlay(*, source_root: Path, target: Path) -> list[str]:
+        raise RuntimeError("overlay exploded")
+
+    monkeypatch.setattr("parrot.flows.dev_loop.worktree_manager.overlay_native_artifacts", failing_overlay)
+    manager = SubWorktreeManager(
+        base_worktree=str(feature),
+        feature_branch=feature_branch,
+        worktree_base_path=str(tmp_path / "wt"),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        path = await manager.create("development.w1")
+
+    assert (Path(path) / "native" / "artifact.so").read_bytes() == b"old build"
+    assert "overlay exploded" in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_subworktree_sync_failure_does_not_raise(git_sandbox, monkeypatch, caplog) -> None:
     """A sync that raises is logged and ``create()`` still returns the path."""
