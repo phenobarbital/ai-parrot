@@ -186,8 +186,23 @@ def _slug_candidates(wt: Path) -> list[str]:
     return []
 
 
+def _brief_documents(wt: Path, slug: str) -> list[Path]:
+    """Return the brief and plan candidates of ``slug``, the one its per-brief index names first."""
+    briefs = wt / "sdd" / "briefs"
+    documents = [briefs / f"{slug}.brief.md", briefs / f"{slug}.plan.md"]
+    index = briefs / f"{slug}.index.json"
+    if index.is_file():
+        try:
+            named = Path(json.loads(index.read_text(encoding="utf-8"))["spec"]).name
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Cannot read the document named by %s: %s", index, exc)
+        else:
+            documents.sort(key=lambda document: document.name != named)
+    return documents
+
+
 def resolve_base_branch(wt: Path, override: str | None) -> str:
-    """Resolve override, selected per-spec index, brief frontmatter, then dev."""
+    """Resolve override, selected per-spec index, brief or plan frontmatter, then dev."""
     if override is not None:
         _validate_base(override)
         return override
@@ -198,8 +213,9 @@ def resolve_base_branch(wt: Path, override: str | None) -> str:
             if isinstance(base, str) and base.strip():
                 _validate_base(base.strip())
                 return base.strip()
-        brief = wt / "sdd" / "briefs" / f"{slug}.brief.md"
-        if brief.is_file():
+        for brief in _brief_documents(wt, slug):
+            if not brief.is_file():
+                continue
             try:
                 base = parse(brief).base_branch
             except Exception as exc:

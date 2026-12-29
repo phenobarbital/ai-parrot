@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1092 — Plan lane for /sdd-brief (`--plan`)
 **Spec**: `sdd/specs/sdd-brief-plan-lane.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6855
@@ -393,8 +393,14 @@ The tests are the ones in the blueprint. Inside the worktree run them with
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6856
+- Feature: sdd-brief-plan-lane
+- Implementation SHA: e30f633275abb0d50f59c778e3cd7cbad5e19c81
+- Closed at (UTC): 2026-12-29T00:37:14+00:00
+- Fix commits: none
 
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 125s · Tokens: 89162 total |

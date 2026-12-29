@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1092 — Plan lane for /sdd-brief (`--plan`)
 **Spec**: `sdd/specs/sdd-brief-plan-lane.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -182,8 +182,11 @@ The tests are the ones in the blueprint. Inside the worktree run them with
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: Claude (host session, /sdd-start TASK-6859)
+**Date**: 2026-12-29
+**Notes**: Applied the blueprint to both /sdd-done files (.claude one host-applied), regenerated the two packaged
+copies, added the parametrized test. Commit 3ec0421845. Validation: the two Validation Commands, 77 passed;
+check_asset_sync.py --check passed; ruff clean; parrot sdd lint check 0 residual. `black --check` would reformat
+the test module, but it already would at the previous HEAD, and only pre-existing lines differ, so it was left.
 
-**Deviations from spec**:
+**Deviations from spec**: none

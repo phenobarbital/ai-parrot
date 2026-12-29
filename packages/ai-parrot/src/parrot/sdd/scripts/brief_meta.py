@@ -32,6 +32,8 @@ BRIEF_BASE_BRANCHES: frozenset[str] = frozenset({"main", "dev", "staging"})
 
 #: Review profile the sdd-worker applies to a brief (FEAT-965).
 ReviewProfile = Literal["light", "full"]
+#: Which document a brief index points at: the regular brief, or the one approved plan of ``--plan`` (FEAT-1092).
+BriefLane = Literal["brief", "plan"]
 
 
 def brief_base_branches(config: SddConfig) -> frozenset[str]:
@@ -100,6 +102,8 @@ class BriefMeta(BaseModel):
     ledger_issues: list[str] = Field(default_factory=list)
     #: Ledger actor that claimed the issue(s); /sdd-done closes and unclaims with it (FEAT-965).
     claim_actor: str | None = None
+    #: Absent in every brief written before FEAT-1092, which therefore stays "brief".
+    lane: BriefLane = "brief"
     created: str
 
     @field_validator("slug", "key")
@@ -162,8 +166,8 @@ class BriefMeta(BaseModel):
 
     @property
     def brief_path(self) -> str:
-        """Repo-relative path of the brief document."""
-        return f"{BRIEFS_DIR}/{self.slug}.brief.md"
+        """Repo-relative path of the document: ``<slug>.plan.md`` in the plan lane, else ``<slug>.brief.md``."""
+        return f"{BRIEFS_DIR}/{self.slug}.{self.lane}.md"
 
     @property
     def index_path(self) -> str:

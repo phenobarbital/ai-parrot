@@ -13,7 +13,7 @@ on Codex, or the [Antigravity adaptation contract](../../../docs/sdd/AGY.md#anti
 The full procedure holds the detail omitted here; the adaptation contract
 overrides Claude runtime syntax. Retain every gate below.
 
-Codex invocation: `$sdd-brief <source> [--base-branch <branch>] [--no-interview] [--split] [--research full|light] [--inline]`.
+Codex invocation: `$sdd-brief <source> [--base-branch <branch>] [--no-interview] [--split] [--research full|light] [--inline] [--plan]`.
 
 ## Purpose
 
@@ -25,6 +25,7 @@ brief — research first, a short Q&A, no FEAT/TASK id reservation.
 - Write committed artifacts only inside the provisioned worktree. The git-ignored draft staging directory in step 8 is the sole exception under the main checkout's `sdd/`.
 - Provision the worktree only through `parrot sdd worktree ensure`.
 - Brief task IDs are local `HOTFIX-<KEY>-<N>` IDs; never allocate global IDs.
+- With `--plan`, write nothing outside the staging directory and provision no worktree before a human approves the plan. Refuse `--plan` with `--split`, with `--no-interview`, or when questions cannot be asked, before any ledger claim.
 - Never push to or merge into the `hotfix_base` branch (`main` by default); never check out a base branch in the main checkout.
 
 ## Procedure
@@ -36,6 +37,7 @@ brief — research first, a short Q&A, no FEAT/TASK id reservation.
 5. **Research wiki-first**: `wikitoolkit symbols lookup`, `symbols blast`, `wikitoolkit query`, and `wikitoolkit ledger context <files>`. `--research light` may bound breadth, never the floor.
 6. **Research floor.** Before any worktree exists, STOP unless the draft has the fetched source, a root-cause statement, and at least one verified `path:line` anchor (`test -e <path> && sed -n '<line>p' <path>`). Release any ledger claim and report what is missing.
 7. **Bounded Q&A**: at most five questions in one batch, only for decisions research could not settle; under `--no-interview` record them in `## Assumptions`.
+   - **Plan lane (`--plan`, step 7b of the full procedure)** replaces steps 8-12: stage `plan.md` from `sdd/templates/plan.md`, ask *Implement here* / *Launch worker* / *Revise* / *Cancel*, then write `sdd/briefs/<slug>.plan.md` with a one-task index and either implement it in this session, one commit per step with the plan kept true, or hand it to the worker of step 12 with one task file.
 8. **Stage the draft** under `sdd/state/.brief/<slug>-<RUN_ID>/` (git-ignored).
 9. **Provision**: `parrot sdd worktree ensure --json --slug <slug> --brief-key <KEY> --base-branch <base>`; capture `<wt>`.
 10. **Write artifacts inside `<wt>`**: `sdd/briefs/<slug>.brief.md` from `sdd/templates/brief.md` (with `ledger_issue`, `ledger_issues: [<id>]` and `claim_actor: agent:sdd-brief` for ledger sources, every id in its full `issue:<12 hex>` form), task files `sdd/briefs/<slug>/tasks/HOTFIX-<KEY>-<N>-<task-slug>.md`, the per-brief index via `parrot sdd brief write-index <brief.md> --tasks <tasks.json> --worktree-root <wt>` (plus `--max-severity <severity> --kind <kind>` of the issue for a ledger source), then `parrot sdd task graph <wt>/sdd/briefs/<slug>.index.json`.

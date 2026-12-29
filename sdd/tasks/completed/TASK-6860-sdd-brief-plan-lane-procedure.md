@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1092 — Plan lane for /sdd-brief (`--plan`)
 **Spec**: `sdd/specs/sdd-brief-plan-lane.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6855, TASK-6856, TASK-6858
@@ -326,8 +326,12 @@ The tests are the ones in the blueprint. Inside the worktree run them with
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: Claude (host session, /sdd-start TASK-6860)
+**Date**: 2026-12-29
+**Notes**: Applied the blueprint to /sdd-brief (.claude one host-applied), the agy twin and the skill, regenerated
+the three packaged copies, added the four plan-lane tests. Commit 68c9fbccb5. Validation: the four Validation
+Commands, 61 passed; check_asset_sync.py --check passed; ruff clean; parrot sdd lint check 0 residual.
+Checked: `parrot sdd task close` (step 7b.5.5) run from this worktree resolved the worktree, not the main
+checkout (probed with a nonexistent task id), although spec §7 says it resolves the main checkout.
 
-**Deviations from spec**:
+**Deviations from spec**: none

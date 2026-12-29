@@ -158,7 +158,7 @@ and tasks), run `parrot sdd launch worker <KEY|FEAT-ID> --tmux --detach` and sto
 | `/sdd-proposal` | Research-first proposal from Jira / text / file |
 | `/sdd-fromjira` · `/sdd-tojira` | Brainstorm from a Jira ticket · export a spec to Jira |
 | `/sdd-spec` | Write a spec (from exploration, a request, or an intake interview) |
-| `/sdd-brief <source>` | Research a bug/alert/issue into a worktree-held brief (hotfix / single-issue fix; no FEAT/TASK ids), then launch its worker (`--inline` opts out) |
+| `/sdd-brief <source>` | Research a bug/alert/issue into a worktree-held brief (hotfix / single-issue fix; no FEAT/TASK ids), then launch its worker (`--inline` opts out); `--plan`: one human-approved plan, implemented by this session or a worker |
 | `/sdd-task <spec>` | Decompose a spec into tasks + per-spec index |
 | `/sdd-start <task>` | Implement and close one task in the feature worktree |
 | `/sdd-codereview <task>` | Review a completed task with adversarial cross-checks |

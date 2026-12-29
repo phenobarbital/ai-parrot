@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1092 — Plan lane for /sdd-brief (`--plan`)
 **Spec**: `sdd/specs/sdd-brief-plan-lane.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: none
@@ -169,8 +169,15 @@ The tests are the ones in the blueprint. Inside the worktree run them with
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
 
-**Deviations from spec**:
+- Task: TASK-6857
+- Feature: sdd-brief-plan-lane
+- Implementation SHA: dcd6c4b4e47be6e8d92f40a1b55717bd252eeb92
+- Closed at (UTC): 2026-12-29T00:30:06+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 171s · Tokens: n/a |

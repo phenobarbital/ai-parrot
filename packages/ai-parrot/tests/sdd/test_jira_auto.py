@@ -581,3 +581,19 @@ def test_reconcile_settles_only_uncertain_claims(tmp_path: Path, key: str | None
     assert reconcile(worktree, "spec", "stuck", key=key) == 0
     assert _remote_json(worktree, "sdd-jira-receipts", "receipts/spec/stuck.json")["status"] == status
     assert reconcile(worktree, "spec", "stuck", key=key) == 1
+
+
+def test_prepare_accepts_plan_source(tmp_path: Path) -> None:
+    """FEAT-1092 AC15: a plan-lane document is a brief source; any other suffix is still refused."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    brief = _brief(worktree, "planned", "text", "demo")
+    plan = brief.rename(brief.with_name("planned.plan.md"))
+
+    intent = prepare(worktree, plan, work_kind="hotfix")
+
+    assert intent is not None
+    recorded = json.loads(intent.read_text(encoding="utf-8"))
+    assert (recorded["namespace"], recorded["source"]) == ("brief", "sdd/briefs/planned.plan.md")
+    with pytest.raises(ValueError, match="must end in"):
+        prepare(worktree, plan.rename(plan.with_name("planned.notes.md")), work_kind="hotfix")

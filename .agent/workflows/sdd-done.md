@@ -121,8 +121,8 @@ gets its own lane instead of conditionals threaded through the feature lane.
    `sdd/briefs/<slug>.index.json`. This works from inside the worktree and from the
    main repo **on any branch** — the brief lane never checks out `BASE_BRANCH` and
    never runs `git checkout` in the shared checkout.
-2. Read `base_branch` and `ledger_issue` from `sdd/briefs/<slug>.brief.md`
-   frontmatter. Set `BASE_BRANCH` accordingly and `BRANCH` to the worktree's branch.
+2. Read `base_branch` and `ledger_issue` from the frontmatter of the document the index header names in `spec`
+   (`sdd/briefs/<slug>.brief.md`, or `<slug>.plan.md` for a `/sdd-brief --plan` run). Set `BASE_BRANCH` accordingly and `BRANCH` to the worktree's branch.
 3. Verify every task in the per-brief index is `done`, then run the brief's
    `## Validation Commands` from the worktree root. Any failure aborts.
    Apply the host reconciliation and environment-error rules in Step 4.7 before verifying a required check. When `test_command` is set, run it once from the worktree root too. An outstanding or failed required check stops the brief as in Step 6.

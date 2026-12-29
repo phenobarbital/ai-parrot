@@ -652,6 +652,15 @@
       ]
     },
     {
+      "source": "sdd/sdd_templates/plan.md",
+      "target": "sdd/templates/plan.md",
+      "hosts": [
+        "claude",
+        "codex",
+        "google"
+      ]
+    },
+    {
       "source": "sdd/sdd_templates/proposal.md",
       "target": "sdd/templates/proposal.md",
       "hosts": [
