@@ -328,7 +328,7 @@
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -356,8 +356,9 @@
       ],
       "assigned_to": null,
       "started_at": "2026-12-29T12:42:35+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6872-acceptance-workflow-tests.md"
+      "completed_at": "2026-12-29T16:38:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6872-acceptance-workflow-tests.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6873",
