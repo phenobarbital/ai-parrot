@@ -35,14 +35,12 @@ class _Resolver:
 
 @pytest.fixture
 def auth_harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
-    """Build two users, two tenants, two clients, a clock, and revocation state."""
+    """Build two users and two tenants behind a controllable server scope."""
     app = web.Application()
     sessions: dict[str, dict[str, object]] = {
         "alice": {"user_id": "alice", "session": {"user_id": "alice"}},
         "bob": {"user_id": "bob", "session": {"user_id": "bob"}},
     }
-    clock = {"now": 1_700_000_000}
-    revoked: set[str] = set()
     state: dict[str, object] = {"scope": RequestScope("alice", "org-a", frozenset({"org-a", "org-b"}))}
 
     async def read_session(request: _Request) -> dict[str, object] | None:
@@ -67,7 +65,7 @@ def auth_harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     monkeypatch.setattr(access, "get_session", read_session)
     monkeypatch.setattr(access, "permission_context_for", build_context)
     monkeypatch.setattr(access, "get_scope_resolver", lambda _: _Resolver(state["scope"]))
-    return {"app": app, "state": state, "clock": clock, "revoked": revoked}
+    return {"app": app, "state": state}
 
 
 def _session_request(harness: dict[str, object], user_id: str = "alice") -> _Request:
@@ -88,17 +86,13 @@ def _oauth_request(
     client_id: str = "client-a",
     resource: str = "https://agents.example/resource",
     scopes: tuple[str, ...] = ("agent:run",),
-    jti: str = "jti-a",
 ) -> _Request:
     """Create a request carrying only Navigator-published bearer evidence."""
     claims = {
         "user_id": user_id,
         "client_id": client_id,
-        "jti": jti,
-        "generation": 3,
-        "iss": "urn:Navigator",
+        "jti": "jti-a",
         "aud": ["user", resource],
-        "exp": harness["clock"]["now"] + 300,
         "scopes": list(scopes),
     }
     context = {"user_id": user_id, "client_id": client_id, "scopes": scopes}
@@ -142,8 +136,6 @@ async def test_request_identity_requires_membership(
         """Simulate a session backend outage."""
         raise RuntimeError("backend unavailable")
 
-    auth_harness["revoked"].add("jti-a")
-    auth_harness["clock"]["now"] += 1
     monkeypatch.setattr(access, "get_session", unavailable)
     with pytest.raises(web.HTTPServiceUnavailable):
         await navigator_request_identity(request, resource=None, channel="http")
@@ -180,8 +172,37 @@ async def test_request_identity_enforces_oauth_resource_and_scopes(auth_harness:
     with pytest.raises(web.HTTPUnauthorized):
         await navigator_request_identity(no_evidence, resource=resource, channel="mcp")
 
-    revoked = _oauth_request(auth_harness, resource=resource, jti="jti-revoked")
-    auth_harness["revoked"].add("jti-revoked")
-    revoked["authenticated"] = False
+
+@pytest.mark.parametrize(
+    "audience",
+    [
+        ["user"],
+        ["user", "https://other.example/resource"],
+        ["app", "https://agents.example/resource"],
+        "https://agents.example/resource",
+        None,
+    ],
+)
+@pytest.mark.asyncio
+async def test_client_id_alone_does_not_authorize_a_client(
+    auth_harness: dict[str, object], audience: object
+) -> None:
+    """Only the audience Navigator bound to the token authorizes a client for the resource."""
+    resource = "https://agents.example/resource"
+    authorized = _oauth_request(auth_harness, client_id="client-a", resource=resource)
+    assert (await navigator_request_identity(authorized, resource=resource, channel="mcp")).user_id == "alice"
+
+    other = _oauth_request(auth_harness, client_id="client-b", resource=resource)
+    other["userdata"]["aud"] = audience
     with pytest.raises(web.HTTPUnauthorized):
-        await navigator_request_identity(revoked, resource=resource, channel="mcp")
+        await navigator_request_identity(other, resource=resource, channel="mcp")
+
+
+@pytest.mark.asyncio
+async def test_unauthenticated_request_is_rejected_despite_bearer_evidence(auth_harness: dict[str, object]) -> None:
+    """A token Navigator refused (e.g. revoked) never yields a context."""
+    resource = "https://agents.example/resource"
+    request = _oauth_request(auth_harness, resource=resource)
+    request["authenticated"] = False
+    with pytest.raises(web.HTTPUnauthorized):
+        await navigator_request_identity(request, resource=resource, channel="mcp")
