@@ -58,7 +58,7 @@
         "kind": "parrot-e2e",
         "targets": [],
         "settings": {
-          "plan": "sdd/state/FEAT-1069/e2e-plan.md"
+          "plan": "sdd/tasks/e2e/standalone-html-auth-sdk.md"
         },
         "tiers": [
           "merge",
@@ -66,7 +66,7 @@
         ]
       }
     ],
-    "digest": "sha256:e786bac1ba41ec7c42ad6544269965dc875220572db96d9ce1e431b0052cad26"
+    "digest": "sha256:41403d2277a0873ad006679fc6a16d124930a2c3caabf350e42364e202013ab0"
   },
   "tasks": [
     {

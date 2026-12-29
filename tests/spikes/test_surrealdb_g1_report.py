@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-REPORT = Path(__file__).resolve().parents[2] / "sdd" / "state" / "FEAT-824" / "g1" / "report.md"
+REPORT = Path(__file__).resolve().parents[2] / "scripts" / "spikes" / "surrealdb_g1" / "report.md"
 ROW = re.compile(r"^\| (G1-\d{2}) \| .+? \| (Yes|No) \| (pass|fail|skipped) \|", re.MULTILINE)
 
 

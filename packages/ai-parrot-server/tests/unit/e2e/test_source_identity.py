@@ -216,6 +216,20 @@ async def test_capture_identity_excludes_declared_bookkeeping_and_caches(
     assert before.manifest_sha256 == after.manifest_sha256
 
 
+async def test_capture_identity_covers_the_e2e_plan_directory(git_worktree: Path) -> None:
+    """The plan lives under the excluded ``sdd/tasks/``, yet editing it must stale the evidence."""
+    plan = _plan()
+    plan_path = git_worktree / "sdd" / "tasks" / "e2e" / "agentic-e2e-testing.md"
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    plan_path.write_text("policy: required\n", encoding="utf-8")
+    before = await capture_identity(plan, worktree=git_worktree)
+
+    plan_path.write_text("policy: optional\n", encoding="utf-8")
+    after = await capture_identity(plan, worktree=git_worktree)
+
+    assert before.manifest_sha256 != after.manifest_sha256
+
+
 async def test_capture_identity_excludes_this_features_run_evidence_directory(git_worktree: Path) -> None:
     plan = _plan(feature_id="FEAT-581")
     before = await capture_identity(plan, worktree=git_worktree)

@@ -16,7 +16,7 @@ description: |
   Context: a maintainer wants to manually explore the admin UI's real
   console/network behavior before writing a codified browser scenario.
   user: "Explore FEAT-581's UI/browser targets using
-  sdd/state/FEAT-581/e2e-plan.md and report console/network observations
+  sdd/tasks/e2e/agentic-e2e-testing.md and report console/network observations
   plus any candidate tests."
   assistant: "I'll start the plan's declared ui/browser targets under a
   fixed explore-scoped owner, attach DevTools to the allocated CDP endpoint,
@@ -71,7 +71,7 @@ evidence").
    `"unavailable": {"reason": "ai-parrot-server not installed"}` and stop.
    This is an expected, non-failing outcome (spec §2, §3 M8).
 4. **Plan input.** Your task instructions name a plan path (an `E2EPlan`
-   frontmatter file, e.g. `sdd/state/<FEAT-ID>/e2e-plan.md`) and a feature
+   frontmatter file, e.g. `sdd/tasks/e2e/<feature-slug>.md`) and a feature
    ID. Read the plan's frontmatter with `Read`; it lists the fixture
    `targets` you may start (`ui`, `browser`). **Never start a target the
    plan does not declare.** If no plan is given, ask for one instead of

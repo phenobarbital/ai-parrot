@@ -21,6 +21,8 @@ from typing import Any, Optional, Sequence
 
 import yaml
 
+from parrot.sdd.e2e_plan import e2e_plan_path
+
 _VALID_POLICIES = ("required", "optional", "none")
 _GATED_POLICIES = ("required", "invalid")
 
@@ -208,13 +210,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         Process exit code.
     """
     parser = argparse.ArgumentParser(description="Gate SDD closeout on validated E2E evidence.")
-    parser.add_argument("--spec", type=Path, required=True, help="Path to the feature's spec file.")
-    parser.add_argument("--feat-id", required=True, help="FEAT-<NNN>, used to locate the plan.")
+    parser.add_argument(
+        "--spec", type=Path, required=True, help="Path to the feature's spec file; its slug locates the plan."
+    )
+    parser.add_argument("--feat-id", required=True, help="FEAT-<NNN> being closed.")
     parser.add_argument("--worktree", type=Path, required=True, help="Feature worktree to validate against.")
     args = parser.parse_args(argv)
 
     policy = resolve_policy(args.spec)
-    plan_path = args.worktree / "sdd" / "state" / args.feat_id / "e2e-plan.md"
+    plan_path = e2e_plan_path(args.worktree, args.spec)
     decision = asyncio.run(evaluate_closeout_gate_detailed(policy=policy, plan_path=plan_path, worktree=args.worktree))
 
     print(

@@ -230,7 +230,7 @@ GATE_EXIT=$?
 ```
 
 The gate reads the spec's `e2e.policy`, resolves the worktree-scoped plan at
-`sdd/state/<FEAT-ID>/e2e-plan.md`, and runs the same read-only validator the
+`sdd/tasks/e2e/<feature-slug>.md`, and runs the same read-only validator the
 Codex twin (`.agents/skills/sdd-done/SKILL.md`) consumes. Its stdout is one
 JSON object: `policy`, `status`, `gate_satisfied`, `reason_codes`, `allowed`.
 
@@ -244,7 +244,7 @@ JSON object: `policy`, `status`, `gate_satisfied`, `reason_codes`, `allowed`.
   ```
   ⚠️  Required E2E evidence is <status> for FEAT-<ID> (reason: <reason_codes>).
      /sdd-done cannot stamp, push, open a PR, merge or clean up this feature
-     until `parrot e2e verify --plan sdd/state/<FEAT-ID>/e2e-plan.md` reports
+     until `parrot e2e verify --plan sdd/tasks/e2e/<feature-slug>.md` reports
      PASS with gate_satisfied: true.
      This is NOT bypassed by --force: --force only overrides per-task
      partial/missing evidence (Step 6) and ledger merge blockers (Step 9),
@@ -1182,6 +1182,6 @@ Worktree cleaned up. Feature branch deleted.
 - Completed tasks: `sdd/tasks/completed/` (on `<base_branch>`)
 - Frontmatter parser: `parrot.sdd.scripts.sdd_meta`
 - SDD methodology: `sdd/WORKFLOW.md`
-- E2E plan (FEAT-581): `sdd/state/<FEAT-ID>/e2e-plan.md` (in the worktree);
+- E2E plan (FEAT-581): `sdd/tasks/e2e/<feature-slug>.md` (in the worktree);
   validator: `parrot e2e verify --plan <path>` (`ai-parrot-server`, optional
   install)

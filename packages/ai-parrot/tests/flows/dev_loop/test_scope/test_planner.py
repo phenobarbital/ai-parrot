@@ -328,7 +328,7 @@ def test_contract_e2e_block_settings_reach_invocation(tmp_path: Path):
     """A parrot-e2e block's own ``plan`` reaches the invocation with an empty registry (issue:a3aebc40ef48)."""
     contract = TestContract(
         schema=2,
-        runners=(_pytest_block(tmp_path), _e2e_block("sdd/state/FEAT-581/e2e-plan.md")),
+        runners=(_pytest_block(tmp_path), _e2e_block("sdd/tasks/e2e/agentic-e2e-testing.md")),
         digest="sha256:test",
     )
 
@@ -337,27 +337,48 @@ def test_contract_e2e_block_settings_reach_invocation(tmp_path: Path):
     )
 
     (e2e,) = _e2e_invocations(plan)
-    assert e2e.argv == ("parrot", "e2e", "run", "--plan", "sdd/state/FEAT-581/e2e-plan.md", "--owner-id", "sdd-coder")
-    assert e2e.distribution == "FEAT-581"
+    assert e2e.argv == (
+        "parrot",
+        "e2e",
+        "run",
+        "--plan",
+        "sdd/tasks/e2e/agentic-e2e-testing.md",
+        "--owner-id",
+        "sdd-coder",
+    )
+    assert e2e.distribution == "agentic-e2e-testing"
     assert [invocation.runner for invocation in plan.invocations if invocation.runner == "pytest"] == ["pytest"]
 
 
 def test_contract_block_settings_override_registry_settings(tmp_path: Path):
     """Contract block keys win over `.parrot/test_runners.toml`; registry keys the block omits are kept."""
-    registry = RunnerRegistry({}, {"parrot-e2e": {"plan": "sdd/state/OLD/e2e-plan.md", "owner_id": "toml-owner"}})
-    contract = TestContract(schema=2, runners=(_e2e_block("sdd/state/FEAT-581/e2e-plan.md"),), digest="sha256:test")
+    registry = RunnerRegistry({}, {"parrot-e2e": {"plan": "sdd/tasks/e2e/old.md", "owner_id": "toml-owner"}})
+    contract = TestContract(
+        schema=2, runners=(_e2e_block("sdd/tasks/e2e/agentic-e2e-testing.md"),), digest="sha256:test"
+    )
 
     plan = plan_tests(worktree=tmp_path, changed_files=[], tier="merge", contract=contract, registry=registry)
 
     (e2e,) = _e2e_invocations(plan)
-    assert e2e.argv == ("parrot", "e2e", "run", "--plan", "sdd/state/FEAT-581/e2e-plan.md", "--owner-id", "toml-owner")
+    assert e2e.argv == (
+        "parrot",
+        "e2e",
+        "run",
+        "--plan",
+        "sdd/tasks/e2e/agentic-e2e-testing.md",
+        "--owner-id",
+        "toml-owner",
+    )
 
 
 def test_two_e2e_blocks_keep_their_own_plan(tmp_path: Path):
     """Two blocks of one kind are matched to their group by distribution, never by document order."""
     contract = TestContract(
         schema=2,
-        runners=(_e2e_block("sdd/state/FEAT-581/e2e-plan.md"), _e2e_block("sdd/state/FEAT-815/e2e-plan.md")),
+        runners=(
+            _e2e_block("sdd/tasks/e2e/agentic-e2e-testing.md"),
+            _e2e_block("sdd/tasks/e2e/contracts-pilot-signoff-e2e.md"),
+        ),
         digest="sha256:test",
     )
 
@@ -366,15 +387,15 @@ def test_two_e2e_blocks_keep_their_own_plan(tmp_path: Path):
     )
 
     assert sorted((invocation.distribution, invocation.argv[4]) for invocation in _e2e_invocations(plan)) == [
-        ("FEAT-581", "sdd/state/FEAT-581/e2e-plan.md"),
-        ("FEAT-815", "sdd/state/FEAT-815/e2e-plan.md"),
+        ("agentic-e2e-testing", "sdd/tasks/e2e/agentic-e2e-testing.md"),
+        ("contracts-pilot-signoff-e2e", "sdd/tasks/e2e/contracts-pilot-signoff-e2e.md"),
     ]
 
 
 def test_fallback_mode_uses_registry_settings(tmp_path: Path):
     """No contract, or a contract without a block of the kind, leaves the registry settings untouched."""
-    registry = RunnerRegistry({}, {"parrot-e2e": {"plan": "sdd/state/FEAT-581/e2e-plan.md"}})
-    target = TestTarget("", "FEAT-581", "declared", runner="parrot-e2e")
+    registry = RunnerRegistry({}, {"parrot-e2e": {"plan": "sdd/tasks/e2e/agentic-e2e-testing.md"}})
+    target = TestTarget("", "agentic-e2e-testing", "declared", runner="parrot-e2e")
     pytest_only = TestContract(schema=2, runners=(_pytest_block(tmp_path),), digest="sha256:test")
 
     for contract in (None, pytest_only):
@@ -382,20 +403,30 @@ def test_fallback_mode_uses_registry_settings(tmp_path: Path):
             [target], tier="merge", worktree=tmp_path, policy=ScopePolicy(), contract=contract, registry=registry
         )
         (e2e,) = _e2e_invocations(plan)
-        assert e2e.argv[4] == "sdd/state/FEAT-581/e2e-plan.md"
+        assert e2e.argv[4] == "sdd/tasks/e2e/agentic-e2e-testing.md"
 
 
 def test_declared_e2e_command_is_planned_at_merge_tier(tmp_path: Path):
     """A task-declared `parrot e2e run --plan …` is planned at merge tier, reported at task tier (issue:3ae0b2ae0ef4)."""
-    declared = (("parrot", "e2e", "run", "--plan", "sdd/state/FEAT-581/e2e-plan.md"),)
+    declared = (("parrot", "e2e", "run", "--plan", "sdd/tasks/e2e/agentic-e2e-testing.md"),)
     registry = RunnerRegistry({}, {})
 
     plan = plan_tests(worktree=tmp_path, changed_files=[], tier="merge", declared=declared, registry=registry)
 
     (e2e,) = _e2e_invocations(plan)
-    assert e2e.argv == ("parrot", "e2e", "run", "--plan", "sdd/state/FEAT-581/e2e-plan.md", "--owner-id", "sdd-coder")
-    assert e2e.distribution == "FEAT-581"
-    assert e2e.targets == (TestTarget("sdd/state/FEAT-581/e2e-plan.md", "FEAT-581", "declared", runner="parrot-e2e"),)
+    assert e2e.argv == (
+        "parrot",
+        "e2e",
+        "run",
+        "--plan",
+        "sdd/tasks/e2e/agentic-e2e-testing.md",
+        "--owner-id",
+        "sdd-coder",
+    )
+    assert e2e.distribution == "agentic-e2e-testing"
+    assert e2e.targets == (
+        TestTarget("sdd/tasks/e2e/agentic-e2e-testing.md", "agentic-e2e-testing", "declared", runner="parrot-e2e"),
+    )
 
     task_plan = plan_tests(worktree=tmp_path, changed_files=[], tier="task", declared=declared, registry=registry)
 
@@ -419,20 +450,22 @@ def test_declared_e2e_without_plan_is_reported(tmp_path: Path):
 
 def test_declared_plan_and_contract_plan_keep_their_own_invocation(tmp_path: Path):
     """A declared plan and a contract block's plan are two groups, each run with its own --plan."""
-    contract = TestContract(schema=2, runners=(_e2e_block("sdd/state/FEAT-581/e2e-plan.md"),), digest="sha256:test")
+    contract = TestContract(
+        schema=2, runners=(_e2e_block("sdd/tasks/e2e/agentic-e2e-testing.md"),), digest="sha256:test"
+    )
 
     plan = plan_tests(
         worktree=tmp_path,
         changed_files=[],
         tier="merge",
-        declared=(("parrot", "e2e", "run", "--plan", "sdd/state/FEAT-815/e2e-plan.md"),),
+        declared=(("parrot", "e2e", "run", "--plan", "sdd/tasks/e2e/contracts-pilot-signoff-e2e.md"),),
         contract=contract,
         registry=RunnerRegistry({}, {}),
     )
 
     assert sorted((invocation.distribution, invocation.argv[4]) for invocation in _e2e_invocations(plan)) == [
-        ("FEAT-581", "sdd/state/FEAT-581/e2e-plan.md"),
-        ("FEAT-815", "sdd/state/FEAT-815/e2e-plan.md"),
+        ("agentic-e2e-testing", "sdd/tasks/e2e/agentic-e2e-testing.md"),
+        ("contracts-pilot-signoff-e2e", "sdd/tasks/e2e/contracts-pilot-signoff-e2e.md"),
     ]
 
 

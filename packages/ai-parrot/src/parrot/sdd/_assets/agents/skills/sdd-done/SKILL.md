@@ -106,7 +106,7 @@ do not run task closure again on base_branch and do not clean worktrees with unk
    - run `parrot sdd tests e2e-closeout --spec <spec-path>
      --feat-id <FEAT-ID> --worktree <worktree>`; it reads the spec's
      `e2e.policy`, resolves the worktree-scoped plan at
-     `sdd/state/<FEAT-ID>/e2e-plan.md`, and runs the same read-only validator
+     `sdd/tasks/e2e/<feature-slug>.md`, and runs the same read-only validator
      the Claude twin uses — it never executes pytest or a target, only
      validates a previously persisted verdict, and never reads an
      `e2e-exploration.json` report (exploration can never satisfy this gate)
@@ -359,5 +359,5 @@ Worktree removed: .parrot/worktrees/<name>
 - `parrot.sdd.scripts.sdd_meta`
 - `parrot sdd task heal`
 - `sdd/WORKFLOW.md`
-- `sdd/state/<FEAT-ID>/e2e-plan.md` (E2E plan, FEAT-581); validator:
+- `sdd/tasks/e2e/<feature-slug>.md` (E2E plan, FEAT-581); validator:
   `parrot e2e verify --plan <path>` (`ai-parrot-server`, optional install)

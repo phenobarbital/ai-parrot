@@ -28,7 +28,7 @@ uv run --no-project --with surrealdb==<pin> --with pydantic python scripts/spike
   --password root \
   --server-image surrealdb/surrealdb@sha256:<digest> \
   --sdk-version <pin> \
-  --report sdd/state/FEAT-824/g1/report.md
+  --report scripts/spikes/surrealdb_g1/report.md
 ```
 
 Replace `<pin>` with the SDK version and `<digest>` with the server image digest.
@@ -40,7 +40,7 @@ Replace `<pin>` with the SDK version and `<digest>` with the server image digest
 
 ## Reading the Verdict
 
-The report at `sdd/state/FEAT-824/g1/report.md` will contain a final line:
+The report at `scripts/spikes/surrealdb_g1/report.md` will contain a final line:
 
 - **Verdict: GO** — all blocking checks passed.
 - **Verdict: NO-GO** — at least one blocking check failed.
