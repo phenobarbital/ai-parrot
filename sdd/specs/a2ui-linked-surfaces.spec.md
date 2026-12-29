@@ -12,7 +12,7 @@ tags: [a2ui, querysource, linked-surfaces, ui-surfaces, transform-dsl, widgets]
 
 **Feature ID**: FEAT-598
 **Date**: 2026-09-24 (rev 0.2: 2026-09-25, re-verified against QuerySource 5.1.1)
-**Author**: Jesus Lara (drafted with Claude)
+**Author**: the maintainers (drafted with Claude)
 **Status**: approved
 **Target version**: ai-parrot 1.1.0 (ai-parrot / ai-parrot-tools / ai-parrot-server, next minor)
 **Brainstorm**: `sdd/proposals/a2ui-linked-surfaces.brainstorm.md` (accepted 2026-09-24 after three revisions: FEAT-558 re-verification, FEAT-147/FEAT-148 cross-check, QuerySource 5.1.0 gate)
@@ -1158,8 +1158,8 @@ None open. Every question was resolved in the brainstorm and is carried forward 
 - [x] Floor — *Resolved in brainstorm*: `querysource>=5.0.0`; `5.1.7` tag spurious. → AC12. *(Superseded 2026-09-25, see below.)*
 
 **Resolved 2026-09-25 (QuerySource 5.1.1 released — re-verification against `989193d`)**
-- [x] Tenant MultiQuery gate — *Resolved (Jesus Lara)*: 5.1.1 ships FEAT-151's kind-aware dispatch (`handlers/tenant.py:194-212`); floor bumped to `>=5.1.1` and the runtime gate (`supports_tenant_multiquery`, `TenantMultiQueryUnsupportedError`) is dropped entirely. Supersedes the two brainstorm rows above. → M7, AC5, AC12.
-- [x] In-process PBAC — *Resolved (Jesus Lara)*: adopt FEAT-150 `principal=` now on every owner-context lane (`to_qs_principal(owner_pctx)` in M6, threaded by M5/M8); the agent-tool lane stays trusted-service (allowlist + `forced_conditions`) as an explicit non-goal; `AuthorizingDataSource` guard remains mandatory. → M5, M6, M8, AC18.
+- [x] Tenant MultiQuery gate — *Resolved (the maintainers)*: 5.1.1 ships FEAT-151's kind-aware dispatch (`handlers/tenant.py:194-212`); floor bumped to `>=5.1.1` and the runtime gate (`supports_tenant_multiquery`, `TenantMultiQueryUnsupportedError`) is dropped entirely. Supersedes the two brainstorm rows above. → M7, AC5, AC12.
+- [x] In-process PBAC — *Resolved (the maintainers)*: adopt FEAT-150 `principal=` now on every owner-context lane (`to_qs_principal(owner_pctx)` in M6, threaded by M5/M8); the agent-tool lane stays trusted-service (allowlist + `forced_conditions`) as an explicit non-goal; `AuthorizingDataSource` guard remains mandatory. → M5, M6, M8, AC18.
 - [x] `DefinitionRepository` connection ownership (M7 delegation blocker) — *Resolved*: use the `QuerySource()` singleton accessor `get_definition_repository()` (`interfaces/connections.py:439-454`); `TenantQueryHandler._prepare` is the read-once reference; the `LoadedDefinition` MAY be forwarded as `definition=` to skip the execution-time re-read. M7 is now fully delegation-eligible. → M6, M7.
 
 ---
@@ -1234,6 +1234,6 @@ Owner decisions recorded the same day (details in the task files):
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-09-24 | Jesus Lara / Claude | Initial draft from the accepted brainstorm (three revisions, incl. FEAT-147/FEAT-148 cross-check) |
-| 0.2 | 2026-09-25 | Jesus Lara / Claude | Re-verified against QuerySource 5.1.1 (`989193d`): floor `>=5.1.1`, runtime tenant-MultiQuery gate dropped (AC5/AC12/M7); FEAT-150 `QSPrincipal` adopted on owner-context lanes (`to_qs_principal`, M5/M6/M8, new AC18, `QueryAccessDenied`→404); M7 `DefinitionRepository` open question resolved (singleton accessor + optional `definition=` preload); contract anchors refreshed |
-| 0.3 | 2026-09-26 | Jesus Lara / Claude | Errata section (eight task-time prose corrections; tasks authoritative); owner confirmed `query_slug:<tenant\|public>:<slug>` resource naming and the AC14/AC11 resolution; TASK-3805 (default data-plane guard wiring) added |
+| 0.1 | 2026-09-24 | the maintainers / Claude | Initial draft from the accepted brainstorm (three revisions, incl. FEAT-147/FEAT-148 cross-check) |
+| 0.2 | 2026-09-25 | the maintainers / Claude | Re-verified against QuerySource 5.1.1 (`989193d`): floor `>=5.1.1`, runtime tenant-MultiQuery gate dropped (AC5/AC12/M7); FEAT-150 `QSPrincipal` adopted on owner-context lanes (`to_qs_principal`, M5/M6/M8, new AC18, `QueryAccessDenied`→404); M7 `DefinitionRepository` open question resolved (singleton accessor + optional `definition=` preload); contract anchors refreshed |
+| 0.3 | 2026-09-26 | the maintainers / Claude | Errata section (eight task-time prose corrections; tasks authoritative); owner confirmed `query_slug:<tenant\|public>:<slug>` resource naming and the AC14/AC11 resolution; TASK-3805 (default data-plane guard wiring) added |

@@ -12,9 +12,9 @@
 
 ## Context
 
-Spec M1 + the schema half of M3 (D1, D3, D4, D5). Carlos's dashboards use two hero title faces: 14 editorial (serif italic
+Spec M1 + the schema half of M3 (D1, D3, D4, D5). the legacy dashboards use two hero title faces: 14 editorial (serif italic
 underlined) and 75 plain (sans upright). The catalog adds an optional `InfoCard.titleStyle` so a producer can say which one a
-dashboard wants. Omitted means `plain` under System A (Juan, 2026-12-05). The renderer is navigator-svelte FEAT-1086.
+dashboard wants. Omitted means `plain` under System A (the maintainers, 2026-12-05). The renderer is navigator-svelte FEAT-1086.
 
 This task does NOT bump the version or regenerate the artifact (that is TASK-6160, blocked on FEAT-1086 M1). So it must not touch
 `parrot_catalog.json`, `version.lock`, `base.py` or `test_export_artifact.py`. Until TASK-6160 runs, `test_committed_artifact_is_fresh`

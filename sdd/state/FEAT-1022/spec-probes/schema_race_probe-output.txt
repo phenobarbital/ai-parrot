@@ -1,2 +1,0 @@
-RACE today | calls 48 | errors {'UniqueViolationError': 42}
-RACE advisory lock | calls 48 | errors {}

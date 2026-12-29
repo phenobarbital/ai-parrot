@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 #: Above this many nodes, static renderers (SVG/SSR-HTML/PDF) degrade
 #: rather than lay out and draw a graph (spec §8 open question — default
-#: 200, pending Jesus Lara's confirmation after measuring a 200-node
+#: 200, pending the maintainers' confirmation after measuring a 200-node
 #: fixture). ECharts and the bundled UI have no cap (spec §7).
 MAX_STATIC_NODES = 200
 

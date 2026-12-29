@@ -1,7 +1,7 @@
 # TASK-6150: Open the `nested-grouping` gate (M1)
 
-**Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
-**Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
+**Feature**: FEAT-977 — A2UI catalog — the legacy-report author fidelity round 3 (catalog vocabulary)
+**Spec**: `sdd/specs/a2ui-catalog-report-fidelity.spec.md`
 **Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
@@ -14,7 +14,7 @@ Paths: `CAT` = `packages/ai-parrot/src/parrot/outputs/a2ui/catalog`, `T` = `pack
 
 ## Context
 
-Spec D2 and M1. Carlos groups 3–4 levels (troc-0 Division › Program). navigator-svelte FEAT-1081 (PR #2479) renders up
+Spec D2 and M1. the legacy-report author groups 3–4 levels (troc-0 Division › Program). navigator-svelte FEAT-1081 (PR #2479) renders up
 to 4 levels in `groupRows`. **Readiness gate (operator)**: launch this task only after PR #2479 is merged into
 navigator-svelte `dev`; the launch brief gives the merge commit, which goes into the Completion Note (FEAT-950 TASK-5994
 pattern). If the brief does not carry it, STOP and report — do not open the gate.
@@ -108,7 +108,7 @@ ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2", "n
 - `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_system_a_props.py -q`
 
 ## Agent Instructions
-Close with `parrot sdd task close TASK-6150 a2ui-catalog-carlos-fidelity verified`.
+Close with `parrot sdd task close TASK-6150 a2ui-catalog-report-fidelity verified`.
 
 ## Completion Note
 

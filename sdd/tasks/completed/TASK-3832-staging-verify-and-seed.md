@@ -12,7 +12,7 @@
 
 ## Context
 
-Spec §3 Module 2, §7 (PBAC resource string is inferred), §8 Q1, §9 S5. The Epson slug columns
+Spec §3 Module 2, §7 (PBAC resource string is inferred), §8 Q1, §9 S5. The the client slug columns
 (`epson_field_activity`: `day, visits, program, store_id`, placeholders `{firstdate}`/`{lastdate}`;
 `epson_program_targets`: `program, target`) are *inferred* (F001). Before any scenario is written,
 this task:
@@ -31,7 +31,7 @@ M2 → M1). This is the only FEAT-611 task that writes to a shared database, and
 
 - Create `examples/agents/a2ui/linked_e2e/seed_staging.py` with `MQ_SLUG`, `assert_staging()`,
   `describe_slugs()`, `seed_multiquery()`, `prove_policy()` and a `main()` CLI.
-- Create the example-local policy `examples/agents/a2ui/linked_e2e/policies/source-epson.yaml`.
+- Create the example-local policy `examples/agents/a2ui/linked_e2e/policies/source-client.yaml`.
 - Run the script (describe → prove policy → seed, each only after human confirmation for writes) and
   record the results in `sdd/state/FEAT-611/findings/F020-staging-slug-definitions.md`.
 - Add a unit test for `assert_staging()` that loads the example module by path.
@@ -60,7 +60,7 @@ would couple the guard test to packages it does not use. The module keeps every 
 | File | Action | Description |
 |---|---|---|
 | `examples/agents/a2ui/linked_e2e/seed_staging.py` | CREATE | Staging guard, read-only describe, MQ seed, policy proof, CLI |
-| `examples/agents/a2ui/linked_e2e/policies/source-epson.yaml` | CREATE | Demo PBAC allow for `source:read` on `query_slug:public:epson_*` |
+| `examples/agents/a2ui/linked_e2e/policies/source-client.yaml` | CREATE | Demo PBAC allow for `source:read` on `query_slug:public:epson_*` |
 | `sdd/state/FEAT-611/findings/F020-staging-slug-definitions.md` | CREATE | Evidence: real slug SQL/columns/placeholders, MQ frames, policy proof log |
 | `packages/ai-parrot/tests/outputs/a2ui/linked/test_seed_staging_guard.py` | CREATE | `assert_staging()` refuses non-staging targets |
 
@@ -97,7 +97,7 @@ class QuerysourceToolkit(AbstractToolkit):                                    # 
     async def _close(self) -> None                                                                           # :123 (closes the catalog)
 # save_multiquery: raises WriteDisabledError unless allow_write; program = guard.resolve_write_program(program)
 #   which RAISES "program is required when the toolkit is unrestricted" when programs=None and program=None
-#   (catalog.py:134-150) → pass program=<detail.program_slug> or construct with programs=["<epson program>"].
+#   (catalog.py:134-150) → pass program=<detail.program_slug> or construct with programs=["<client program>"].
 #   Then _assert_pipeline_slugs_allowed + validate_pipeline + _raise_for_issues, then catalog.upsert(...)
 #   which refuses overwrite of a slug owned by another program (catalog.py:275-309).
 
@@ -164,7 +164,7 @@ class PhysicalResources(BaseModel): driver=None; tables: set[str]; source_type: 
   "schema_version": 1,
   "targets": [
     {"path": "examples/agents/a2ui/linked_e2e/seed_staging.py", "action": "CREATE"},
-    {"path": "examples/agents/a2ui/linked_e2e/policies/source-epson.yaml", "action": "CREATE"},
+    {"path": "examples/agents/a2ui/linked_e2e/policies/source-client.yaml", "action": "CREATE"},
     {"path": "sdd/state/FEAT-611/findings/F020-staging-slug-definitions.md", "action": "CREATE"},
     {"path": "packages/ai-parrot/tests/outputs/a2ui/linked/test_seed_staging_guard.py", "action": "CREATE"}
   ],
@@ -206,7 +206,7 @@ class PhysicalResources(BaseModel): driver=None; tables: set[str]; source_type: 
 ## Implementation Blueprint
 
 ### Steps (in order)
-1. Create `policies/source-epson.yaml` and `seed_staging.py` from the blocks below — *why*: the script and the
+1. Create `policies/source-client.yaml` and `seed_staging.py` from the blocks below — *why*: the script and the
    policy are the reviewable artefacts; nothing runs yet.
 2. Create the guard test and make it pass locally (no staging needed) — *why*: proves the refusal path before any
    real run.
@@ -220,7 +220,7 @@ class PhysicalResources(BaseModel): driver=None; tables: set[str]; source_type: 
    Run it twice to prove idempotency (`updated` the second time).
 7. Write F020 from the logged output — *why*: TASK for M8/M9 read the real definitions and date ranges from it.
 
-### `examples/agents/a2ui/linked_e2e/policies/source-epson.yaml` (CREATE)
+### `examples/agents/a2ui/linked_e2e/policies/source-client.yaml` (CREATE)
 ```yaml
 # FEAT-611 M2 demo policy — EXAMPLE-LOCAL, loaded only via setup_dataplane_guard(policy_dir=<this dir>).
 # Never copy into the repo-root policies/. Resource type "source" is a raw-string fallback in navigator_auth
@@ -265,7 +265,7 @@ POLICY_DIR = HERE / "policies"
 MQ_SLUG = "epson_activity_vs_targets_mq"
 ACTIVITY_SLUG = "epson_field_activity"
 TARGETS_SLUG = "epson_program_targets"
-MQ_DESCRIPTION = "FEAT-611 E2E: Epson field activity vs program targets (frames: result, targets)"
+MQ_DESCRIPTION = "FEAT-611 E2E: the client field activity vs program targets (frames: result, targets)"
 
 
 def _current_dbname() -> str:
@@ -487,7 +487,7 @@ def test_seed_refuses_before_any_toolkit_import(seed, monkeypatch):
 id: F020
 query_id: M2
 type: live-read
-intent: real staging definitions of the Epson slugs, MQ seed and PBAC proof
+intent: real staging definitions of the the client slugs, MQ seed and PBAC proof
 executed_at: <ISO-8601 of the run>
 parent_id: F001
 depth: 1
@@ -516,7 +516,7 @@ depth: 1
 ## Acceptance Criteria
 
 - [ ] `assert_staging()` raises `SystemExit` unless `os.environ["ENV"] == "staging"` and DBNAME contains `staging`; the guard tests pass.
-- [ ] `describe` recorded the real SQL/columns/placeholders of both Epson slugs in F020 (or reported a mismatch).
+- [ ] `describe` recorded the real SQL/columns/placeholders of both the client slugs in F020 (or reported a mismatch).
 - [ ] `epson_activity_vs_targets_mq` exists in **staging**, seeded through `save_multiquery(..., overwrite=True)`;
       a second run reports `action="updated"`; its frame keys are recorded in F020.
 - [ ] `prove-policy` shows `with_policy=allow`, `without_policy=deny`, both with a real guard, and logs the
@@ -580,7 +580,7 @@ When you pick up this task:
   - `describe`, `preview`, `prove-policy`: read-only;
   - `seed`: the only write. It requires `--confirm` and then an interactive "yes", unless `--yes` is given.
 - `assert_staging()` checks the `ENV` selector plus `DBNAME` containing "staging". It does not trust `navconfig.ENV`, because `env/staging/.env` sets `ENV=production`.
-- Added `policies/source-epson.yaml`.
+- Added `policies/source-client.yaml`.
 - `test_seed_staging_guard.py`: 13 passed, 1 skipped. The skip is the registry check under the ai-parrot querysource stub. The same check was run once outside pytest and reported valid=True.
 
 **Live staging checks (2026-09-29, `ENV=staging`, run from the main checkout root because `env/` is gitignored)**:

@@ -16,7 +16,7 @@ The three FilterBar codes that need the data model — `FILTER_SOURCE_AMBIGUOUS`
 `FILTER_DATE_RANGE_SOURCE` — are raised at envelope level, where `dataModel` and `parrot_data_sources` are
 visible. A wrong hard error here exhausts the producer's repair loop, so the checks raise **only what the
 envelope proves** (spec §2 *Source resolution*, Decisions `filterbar-hard-codes-opted-in-only`). Source names are
-resolved exactly as navigator-svelte FEAT-1078's `filter-sources.ts` does (Q2, decided by Juan 2026-12-04,
+resolved exactly as navigator-svelte FEAT-1078's `filter-sources.ts` does (Q2, decided by the maintainers 2026-12-04,
 `sdd/state/FEAT-967/source-parity.md`): normalise the written `source` to a bare key, then lane → `data.<k>` →
 `<k>.rows`. The tests carry the parity cases **P1–P12 by name** so TASK-6098 can check them against the merged
 renderer (R2). The task also extends `_validate_filter_params` to `dateRange` parameters `{source, from, to}`.

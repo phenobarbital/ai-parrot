@@ -12,13 +12,13 @@
 
 ## Context
 
-Spec M1 (G1, D1, D2, D6). Eleven of Carlos's exports put the client logo at the left of the page header. The agent
+Spec M1 (G1, D1, D2, D6). Eleven of the legacy exports put the client logo at the left of the page header. The agent
 cannot ask for it today, and a URL is the wrong contract (the agent does not know the CDN path; a model-written URL is
 an injection surface). So `InfoCard` gets an enum token `logo: "tenant" | "none"`, honoured on `variant: "hero"` only.
 The renderer (navigator-svelte FEAT-1089 M4) resolves `"tenant"` to the image `ProgramLogo` shows in the app header
 (the per-program CDN branding). **`"tenant"` shows a logo** — Q1 only declined a second token `"program"` (D6).
 
-**Version policy (Juan, 2026-12-06):** this task does NOT bump the version or export the artifact (TASK-6188,
+**Version policy (the maintainers, 2026-12-06):** this task does NOT bump the version or export the artifact (TASK-6188,
 blocked-external). Do not touch `base.py`, `parrot_catalog.json`, `version.lock` or `test_export_artifact.py`.
 Until TASK-6188 runs, `test_committed_artifact_is_fresh` (`test_export_artifact.py`) goes red on this branch; that is
 expected. Do not "fix" it by exporting.

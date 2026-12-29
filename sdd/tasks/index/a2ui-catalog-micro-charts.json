@@ -94,7 +94,7 @@
       "started_at": null,
       "completed_at": "2026-12-06T16:46:19+00:00",
       "file": "sdd/tasks/completed/TASK-6167-open-ratio-subtotals.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; also waits for navigator-svelte FEAT-1094 to merge",
+      "blocked_reason": "catalog version sequencing — decided by the maintainers after the parallel build; also waits for navigator-svelte FEAT-1094 to merge",
       "verification": "verified"
     },
     {
@@ -116,7 +116,7 @@
       "started_at": null,
       "completed_at": "2026-12-06T16:46:19+00:00",
       "file": "sdd/tasks/completed/TASK-6168-open-grouped-interactions.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; also waits for navigator-svelte FEAT-1094 to merge",
+      "blocked_reason": "catalog version sequencing — decided by the maintainers after the parallel build; also waits for navigator-svelte FEAT-1094 to merge",
       "verification": "verified"
     },
     {
@@ -138,7 +138,7 @@
       "started_at": null,
       "completed_at": "2026-12-06T16:46:19+00:00",
       "file": "sdd/tasks/completed/TASK-6169-open-micro-charts.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; also waits for navigator-svelte FEAT-1093 to merge",
+      "blocked_reason": "catalog version sequencing — decided by the maintainers after the parallel build; also waits for navigator-svelte FEAT-1093 to merge",
       "verification": "verified"
     },
     {
@@ -160,7 +160,7 @@
       "started_at": null,
       "completed_at": "2026-12-06T16:46:20+00:00",
       "file": "sdd/tasks/completed/TASK-6170-catalog-version-bump-and-export.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build",
+      "blocked_reason": "catalog version sequencing — decided by the maintainers after the parallel build",
       "verification": "verified"
     }
   ]

@@ -17,7 +17,7 @@ The spec's `docs.policy` is `required` with page `wiki/outputs/a2ui-system-a-and
 two new contracts next to the existing "Hero title style" section (FEAT-979 style).
 
 Do not write a catalog version number for these props (write "catalog next" or no version): the `1.8.0` export is
-TASK-6188, blocked-external on Juan's version sequencing; that task fixes the version wording when it runs.
+TASK-6188, blocked-external on the maintainers' version sequencing; that task fixes the version wording when it runs.
 
 ---
 

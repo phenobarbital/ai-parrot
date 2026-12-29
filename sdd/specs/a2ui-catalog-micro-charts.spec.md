@@ -2,7 +2,7 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot]
-tags: [a2ui, catalog, phase-gate, carlos-dashboards, micro-charts, ratio, indicator]
+tags: [a2ui, catalog, phase-gate, legacy-dashboards, micro-charts, ratio, indicator]
 docs:
   policy: none
 ---
@@ -11,17 +11,17 @@ docs:
 
 **Feature ID**: FEAT-984
 **Date**: 2026-12-06
-**Author**: Claude (Juan, 2026-12-06: "manda lo demas de una vez ... ya tenemos claridad en lo que queremos construir")
-**Status**: approved (Juan, 2026-12-06)
+**Author**: Claude (the maintainers, 2026-12-06: "manda lo demas de una vez ... ya tenemos claridad en lo que queremos construir")
+**Status**: approved (the maintainers, 2026-12-06)
 **Target version**: the next catalog minor at implementation time (today's artifact is `parrot-catalog@1.7.0`,
 `spec/version.lock`). Do not pin a number in code or tests before the export task runs.
 **Counterparts**: navigator-svelte FEAT-1093 (renderer for group 4) and FEAT-1094 (renderer for group 5). Both
 reserved 2026-12-06.
 
-**Input.** The 2026-12-06 A2UI re-audit of Carlos's exported dashboards
-(`fieldsync:artifacts/carlos-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`), groups 4 and 5:
+**Input.** The 2026-12-06 A2UI re-audit of the legacy exported dashboards
+(`fieldsync:artifacts/legacy-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`), groups 4 and 5:
 
-| Re-audit id | Status | Dashboards | What Carlos draws |
+| Re-audit id | Status | Dashboards | What the legacy-report author draws |
 |---|---|---|---|
 | `mini-bars` | partial | 10 | "Top 3 market lift": 3 small navy columns (44 px tall) with labels, inside an info card |
 | `heatmap-cells` | partial | 10 | heat-shaded pivot cells; a non-zero cell gets a navy outline on hover; zero cells are muted |
@@ -30,7 +30,7 @@ reserved 2026-12-06.
 | `yoy-comparison` | partial | 3 | one small table per metric: months across, the current year row, then the prior year row muted |
 | `variance-columns` | partial | 4 | ▲/▼ coloured by tone in a Δ column; plus troc pilot rows 9/10 ("% to forecast", ▲▼ column) |
 
-Source HTML (fieldsync `artifacts/carlos-dashboards-audit/export-for-carlos/`):
+Source HTML (fieldsync `artifacts/legacy-dashboards-audit/export-for-legacy-reports/`):
 `epson__epson-program-dashboard__1b7a1820.html:408-413` (thermometer CSS) and `:533-538` (markup), `:183-185` and
 `~:2625-2632` (mini-bars), `~:2570` (dot row JS); `pokemon__pokemon-incident-reporting-t-roc-reports__85aa579c.html:235-240`
 (heat table hover); `finance__employee-profile-wm-assembly-t-roc-reports__3a1ca0b0.html:258-263`, `~:2810-2822` (YoY).
@@ -42,7 +42,7 @@ Source HTML (fieldsync `artifacts/carlos-dashboards-audit/export-for-carlos/`):
 
 ## 1. Motivation & Business Requirements
 
-Groups 4 and 5 are the last chart/table primitives that block a faithful rebuild of Carlos's dashboards:
+Groups 4 and 5 are the last chart/table primitives that block a faithful rebuild of the legacy dashboards:
 
 - **Group 4 — small chart primitives.** The catalog already has the right *shape* for small, display-only charts:
   `Chart.variant` (`'half' | 'split' | 'ranked'`, `models/outputs.py:544`) routes a chart to a dedicated tiny renderer
@@ -61,24 +61,24 @@ Groups 4 and 5 are the last chart/table primitives that block a faithful rebuild
 - **Out**: any new component; key-value list and KPI progress segment (FEAT-977 "Out of this feature", still out);
   sparklines inside KPICard (KPICard already has `series`); a clickable pivot cell; report-builder code (see §10).
 
-## Governing Decisions (accepted by Juan, 2026-12-06 — see §8)
+## Governing Decisions (accepted by the maintainers, 2026-12-06 — see §8)
 
 - **D1 — Variants, not components.** `Chart.variant` gains `"minibars" | "dots" | "thermometer"`. They reuse
   `Chart`'s existing `x`, `y` (first column), `limit`, `thresholds`, `valueFormat` and `title`; no new props.
-  - `minibars`: the top `limit` rows of `x` by `y[0]` (default 3, Carlos's top-3), drawn as small columns with the
+  - `minibars`: the top `limit` rows of `x` by `y[0]` (default 3, the legacy top-3), drawn as small columns with the
     value above and the label below. It is the `ranked` variant drawn vertically, so it reuses the same top-N rule.
   - `dots`: one circle per row of `x`. Tone from `thresholds` when given, else from the sign of `y[0]`
-    (≥ 0 good ✓, < 0 bad ✗, missing neutral —). That is exactly Carlos's rule (`delta >= 0`).
+    (≥ 0 good ✓, < 0 bad ✗, missing neutral —). That is exactly the legacy rule (`delta >= 0`).
   - `thermometer`: one vertical tube per row of `x`, filled to `y[0]`. With `valueFormat: "percent"` the value is a
     ratio clamped to [0, 1]; otherwise the fill is `y[0] / max(y)`. Optional `thresholds` colour the fill.
   - All three stay unclickable, like every other variant. No `_conformance.py` change is needed for that: the existing
     rule rejects `pointClick` on any chart with a `variant`.
 - **D2 — YoY is a pivot.** `pivot` gains two optional props:
   - `sort: "total" | "key-desc" | "key-asc" | "source"`: row order. Default `"total"` (today's behaviour).
-  - `mutedRows: string[]`: row keys drawn muted (Carlos's `tr.prior-row`), e.g. `["2025"]`. Max 12 items.
+  - `mutedRows: string[]`: row keys drawn muted (the legacy `tr.prior-row`), e.g. `["2025"]`. Max 12 items.
   - Column order: the existing lexicographic sort stays; the INSTRUCTIONS tell the model to send months as ISO dates
     (`2026-01-01`), which already sort and shorten correctly. No `columnOrder` prop (§8 Q3, decided).
-  - Rejected alternative: a `KPICard`/`Chart` YoY mode. Carlos draws a table, and a pivot is already a table.
+  - Rejected alternative: a `KPICard`/`Chart` YoY mode. the legacy-report author draws a table, and a pivot is already a table.
 - **D3 — One new gate, `micro-charts`, for D1 and D2.** Same pattern as FEAT-977: the full contract carries the new
   values; `offered_schema()` strips them while the gate is closed; the gate opens in a one-line follow-up after
   navigator-svelte FEAT-1093 merges. Reason: an older renderer draws an unknown variant as a full ECharts bar chart
@@ -242,22 +242,22 @@ them before M1/M3 create them.
 - Opening `grouped-interactions` makes grouped `rowClick` valid. If the drill-navigation spec defines its own grouped
   click contract, the two must agree on `/$event/row` (FEAT-977 D8: group columns down to the clicked level).
 
-## 8. Open Questions (Juan)
+## 8. Open Questions (the maintainers)
 
 - [x] **Q1 — Variants vs. a new `MicroChart` component.** Recommendation: variants (D1). They reuse `x`/`y`/`limit`/
-  `thresholds`, the "no clicks" rule and the renderer dispatch that `ranked`/`split` already use. **Accepted by Juan, 2026-12-06.**
+  `thresholds`, the "no clicks" rule and the renderer dispatch that `ranked`/`split` already use. **Accepted by the maintainers, 2026-12-06.**
 - [x] **Q2 — Gate `micro-charts`, or ship D1/D2 ungated?** Recommendation: gate (D3). An old renderer draws
-  `minibars` as a full bar chart, which is wrong-but-plausible; that is the reason FEAT-977 gated ratio. **Accepted by Juan, 2026-12-06.**
+  `minibars` as a full bar chart, which is wrong-but-plausible; that is the reason FEAT-977 gated ratio. **Accepted by the maintainers, 2026-12-06.**
 - [x] **Q3 — YoY column order: ISO months only, or add `pivot.columnOrder: "sorted" | "source"`?** Recommendation:
-  ISO months (D2), no new prop; revisit only if a dashboard needs non-date columns in a custom order. **Accepted by Juan, 2026-12-06.**
-- [x] **Q4 — `dots` tone without `thresholds`: sign of `y[0]` (Carlos's rule)?** Recommendation: yes; `thresholds`
-  overrides it. **Accepted by Juan, 2026-12-06.**
+  ISO months (D2), no new prop; revisit only if a dashboard needs non-date columns in a custom order. **Accepted by the maintainers, 2026-12-06.**
+- [x] **Q4 — `dots` tone without `thresholds`: sign of `y[0]` (the legacy rule)?** Recommendation: yes; `thresholds`
+  overrides it. **Accepted by the maintainers, 2026-12-06.**
 - [x] **Q5 — `thermometer` fill without `valueFormat: "percent"`: `y / max(y)`?** Recommendation: yes; a fixed target
-  per tube is out (it would need a second column, and no Carlos dashboard uses one). **Accepted by Juan, 2026-12-06.**
-- [x] **Q6 — `minibars` default `limit`: 3?** Recommendation: 3 (Carlos's "Top 3 market lift"); `ranked` keeps 10. **Accepted by Juan, 2026-12-06.**
+  per tube is out (it would need a second column, and no the legacy-report author dashboard uses one). **Accepted by the maintainers, 2026-12-06.**
+- [x] **Q6 — `minibars` default `limit`: 3?** Recommendation: 3 (the legacy "Top 3 market lift"); `ranked` keeps 10. **Accepted by the maintainers, 2026-12-06.**
 
 ## 9. Design Research Cross-Check
-Not run. Juan approved the spec on 2026-12-06 without it; a Codex review of the implementation runs at
+Not run. the maintainers approved the spec on 2026-12-06 without it; a Codex review of the implementation runs at
 `/sdd-codereview` time instead.
 
 ## 10. Documentation / Report-builder note
@@ -280,9 +280,9 @@ extending it to the new variants is optional.
 
 ## Revision History
 - 2026-12-06 — draft (Claude), from the 2026-12-06 re-audit groups 4 and 5.
-- 2026-12-06 — approved (Juan): Q1–Q6 accepted as recommended (variants, `micro-charts` gate, ISO month order,
+- 2026-12-06 — approved (the maintainers): Q1–Q6 accepted as recommended (variants, `micro-charts` gate, ISO month order,
   `dots` tone from sign with `thresholds` overriding, `thermometer` fill = value / max(y) unless percent, `minibars`
   default limit 3). Parallel-build sequencing: M1–M3 are implementable now; the gate openings (M4a/M4b/M4c) and the
-  version bump + export (M5) are `blocked-external` (catalog version sequencing, decided by Juan after the parallel
+  version bump + export (M5) are `blocked-external` (catalog version sequencing, decided by the maintainers after the parallel
   build). M1 ships with M3's Chart branch and M2 with M3's DataTable branch, so the committed artifact stays fresh
   after every task.

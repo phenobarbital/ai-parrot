@@ -16,7 +16,7 @@ tags: [a2ui, viz-core, graph, c4, mermaid, architecture-diagrams]
 
 **Feature ID**: FEAT-754
 **Date**: 2026-10-27
-**Author**: Jesus Lara
+**Author**: the maintainers
 **Status**: approved
 **Target version**: TBD
 **Origin**: NAV-10382 review (2026-10-27) — "the inline renderable catalog should grow; C4 architecture diagrams were named explicitly". No brainstorm/proposal exists for this feature; the design decisions below were taken in that review and refined against the FEAT-529 code.
@@ -1151,12 +1151,12 @@ Verified against: `b9417f4a0` (2026-10-27). `/sdd-task` MUST re-run the `grep -c
 
 > Questions that must be resolved before or during implementation.
 
-- [ ] **Q1 — Authoring-notes lookup contract.** Where should FEAT-755's catalog-driven emitter find per-component authoring notes: a module constant (this spec's `GRAPH_C4_AUTHORING_NOTES`), a `GraphComponent.AUTHORING_NOTES` class attribute, or a new `ComponentDefinition.authoring_notes` field registered via `register_component`? This spec ships the module constant; whichever FEAT-755 chooses, M4 adds the alias in the same file. — *Owner: Jesus Lara (decide in the FEAT-755 spec)*
-- [ ] **Q2 — Phrase-bank key for the C4 intent.** FEAT-755 rev 2 routes on `a2ui:<Component>` labels. Should C4 be a distinct label (`a2ui:Graph:c4`) so the emitter receives `kind="c4"` as a hint, or share `a2ui:Graph` and let the authoring notes steer the LLM? `GRAPH_C4_UTTERANCES` is kept separate from any generic Graph utterances so either choice works. — *Owner: Jesus Lara (FEAT-755)*
-- [ ] **Q3 — `GraphGroup.parent` for non-C4 kinds.** This feature restricts `parent` to `kind="c4"` (V2) so the flowchart/state codecs never meet a nested group (they reject nested `subgraph`/composite states today, `mermaid.py:426,506`). Lift the restriction together with nested-subgraph codec support in a follow-up? — *Owner: Jesus Lara*
-- [ ] **Q4 — Mermaid C4 macro arity drift.** Should the parser accept and IGNORE unknown trailing positional args (forward-compatible) instead of raising? Current decision: raise (strict, consistent with the other dialects). — *Owner: Jesus Lara*
-- [ ] **Q5 — Tier for external persons.** `person_ext` is placed on tier 0 with internal persons (actors first) rather than tier 2 with other externals. Confirm after seeing the fixture rendered. — *Owner: Jesus Lara (M3 task review)*
-- [ ] **Q6 — Satellite glyphs.** Should a follow-up add C4 glyphs/technology captions to `_graph_svg.py` (static/PDF lanes) and `echarts.py`? Not in scope here (Non-Goals); flagging so it is not forgotten. — *Owner: Jesus Lara*
+- [ ] **Q1 — Authoring-notes lookup contract.** Where should FEAT-755's catalog-driven emitter find per-component authoring notes: a module constant (this spec's `GRAPH_C4_AUTHORING_NOTES`), a `GraphComponent.AUTHORING_NOTES` class attribute, or a new `ComponentDefinition.authoring_notes` field registered via `register_component`? This spec ships the module constant; whichever FEAT-755 chooses, M4 adds the alias in the same file. — *Owner: the maintainers (decide in the FEAT-755 spec)*
+- [ ] **Q2 — Phrase-bank key for the C4 intent.** FEAT-755 rev 2 routes on `a2ui:<Component>` labels. Should C4 be a distinct label (`a2ui:Graph:c4`) so the emitter receives `kind="c4"` as a hint, or share `a2ui:Graph` and let the authoring notes steer the LLM? `GRAPH_C4_UTTERANCES` is kept separate from any generic Graph utterances so either choice works. — *Owner: the maintainers (FEAT-755)*
+- [ ] **Q3 — `GraphGroup.parent` for non-C4 kinds.** This feature restricts `parent` to `kind="c4"` (V2) so the flowchart/state codecs never meet a nested group (they reject nested `subgraph`/composite states today, `mermaid.py:426,506`). Lift the restriction together with nested-subgraph codec support in a follow-up? — *Owner: the maintainers*
+- [ ] **Q4 — Mermaid C4 macro arity drift.** Should the parser accept and IGNORE unknown trailing positional args (forward-compatible) instead of raising? Current decision: raise (strict, consistent with the other dialects). — *Owner: the maintainers*
+- [ ] **Q5 — Tier for external persons.** `person_ext` is placed on tier 0 with internal persons (actors first) rather than tier 2 with other externals. Confirm after seeing the fixture rendered. — *Owner: the maintainers (M3 task review)*
+- [ ] **Q6 — Satellite glyphs.** Should a follow-up add C4 glyphs/technology captions to `_graph_svg.py` (static/PDF lanes) and `echarts.py`? Not in scope here (Non-Goals); flagging so it is not forgotten. — *Owner: the maintainers*
 
 ---
 
@@ -1185,4 +1185,4 @@ Status: skipped (no accepted exploration document — spec authored from the NAV
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.2 | 2026-10-27 | Codex | Resolve review findings: supported Mermaid macros, V6/V7 and explicit round-trip normalization, projected UI frame lifecycle and rendered gate, documented satellite nesting degradation. |
-| 0.1 | 2026-10-27 | Jesus Lara | Initial draft from the NAV-10382 review (FEAT-754 reserved); verified against `b9417f4a0` |
+| 0.1 | 2026-10-27 | the maintainers | Initial draft from the NAV-10382 review (FEAT-754 reserved); verified against `b9417f4a0` |

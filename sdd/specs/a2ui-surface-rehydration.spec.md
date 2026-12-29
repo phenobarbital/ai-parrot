@@ -10,7 +10,7 @@ base_branch: dev
 
 **Feature ID**: FEAT-492
 **Date**: 2026-09-01
-**Author**: Jesus Lara
+**Author**: the maintainers
 **Status**: approved
 **Target version**: 1.x
 
@@ -682,19 +682,19 @@ No new third-party dependencies.
 ## 8. Open Questions
 
 - [x] How does the refresh path obtain the envelope (not the rendered
-      artifact)? — *Resolved 2026-09-01 (Jesus Lara)*: expose it on the
+      artifact)? — *Resolved 2026-09-01 (the maintainers)*: expose it on the
       result — minimal `RecipeRunner` extension attaching the assembled
       `CreateSurface` dump at `RenderedArtifact.metadata["source_envelope"]`
       behind `include_envelope=True` (Module 2). One `run()`, no extra I/O.
 - [x] Where does the `publish_surface` tool live? — *Resolved 2026-09-01
-      (Jesus Lara)*: BOTH — a method on `InfographicAuthoringMixin` next to
+      (the maintainers)*: BOTH — a method on `InfographicAuthoringMixin` next to
       `publish_recipe` (programmatic API) AND a thin tool wrapper in
       `parrot_tools` (Module 5).
 - [x] Does the `A2UIHandler` mirror route also honour `Accept: text/html`? —
-      *Resolved 2026-09-01 (Jesus Lara)*: YES — both routes share the same
+      *Resolved 2026-09-01 (the maintainers)*: YES — both routes share the same
       `SurfaceNegotiationService`; the mirror route is not protocol-strict.
 - [x] Envelope size policy for `navigator.ui_surfaces.envelope` (jsonb)? —
-      *Resolved 2026-09-01 (Jesus Lara)*: no limit in v1; rely on the
+      *Resolved 2026-09-01 (the maintainers)*: no limit in v1; rely on the
       endpoint body cap. Revisit only if telemetry shows jumbo rows.
 - [x] Payload of the bookmark GET — *Resolved in brainstorm*: JSON + HTML
       content negotiation (`Accept`, `?format=` override).
@@ -713,13 +713,13 @@ No new third-party dependencies.
       `InteractiveHTMLRenderer` (no pre-baked HTML, no cache in v1).
 - [x] Share-token default TTL: none (live until revoked) vs a default expiry
       (e.g. 90 days)? Implementation default: `expires_at NULL` (no expiry)
-      with the column ready — *Owner: Jesus Lara*: default: no expiry with the column with TTL if enabled at 90 days
+      with the column ready — *Owner: the maintainers*: default: no expiry with the column with TTL if enabled at 90 days
 - [x] Should `GET /api/v1/ui/surfaces` (list) include shared-with-me surfaces
       in v1, or owner-only? Implementation default: owner-only —
-      *Owner: Jesus Lara*: yes, shared-with-me surfaces
+      *Owner: the maintainers*: yes, shared-with-me surfaces
 - [x] DSN/config source: same `parrot.conf.default_dsn` used by
       comm_center/bots handlers, or a dedicated `UI_SURFACES_DSN` override?
-      Implementation default: `default_dsn` — *Owner: Jesus Lara*: uses default_dsn for now
+      Implementation default: `default_dsn` — *Owner: the maintainers*: uses default_dsn for now
 - [ ] Exact injection seam for the store in the core-side mixin
       (constructor kwarg vs lazy import) — decide at implementation
       respecting the one-way import rule — *Owner: implementer*
@@ -730,4 +730,4 @@ No new third-party dependencies.
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-09-01 | Jesus Lara | Initial draft from sdd/proposals/a2ui-surface-rehydration.brainstorm.md |
+| 0.1 | 2026-09-01 | the maintainers | Initial draft from sdd/proposals/a2ui-surface-rehydration.brainstorm.md |

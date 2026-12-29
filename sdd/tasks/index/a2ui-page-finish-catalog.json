@@ -135,7 +135,7 @@
       "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6188-catalog-1-8-0-export.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build"
+      "blocked_reason": "catalog version sequencing — decided by the maintainers after the parallel build"
     }
   ]
 }

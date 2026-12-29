@@ -307,7 +307,7 @@ def fake_engines(patched_qs, monkeypatch):
 
 
 async def test_execute_slug_passes_tenant(fake_engines, monkeypatch):
-    # FILL IN: patch tk._catalog.get_allowed (after _open) to assert tenant == "acme" and return the epson record;
+    # FILL IN: patch tk._catalog.get_allowed (after _open) to assert tenant == "acme" and return the client record;
     # execute_slug(..., tenant="acme") → fake_engines["qs"]["tenant"] == "acme"
     raise NotImplementedError
 

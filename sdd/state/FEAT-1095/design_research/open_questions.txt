@@ -1,4 +1,0 @@
-- [ ] Equal heights in the v1 look too, or v2 only? — *Owner: Emmanuel*
-- [ ] Juan accepts the `Section` / `icon` / `meta` / share-flag / split-click catalog contract — *Owner: Juan*
-- [ ] Release timing of ai-parrot 1.10.0 catalog — *Owner: Juan / Jesús*
-- [ ] Merge order: svelte `fix/epson-thermometer-tiles` and RB #168 before this feature — *Owner: Juan*

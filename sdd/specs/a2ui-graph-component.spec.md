@@ -10,7 +10,7 @@ base_branch: dev
 
 **Feature ID**: FEAT-529
 **Date**: 2026-09-05 (v0.2, same day as v0.1)
-**Author**: Jesus Lara (with Claude)
+**Author**: the maintainers (with Claude)
 **Status**: approved
 **Target version**: 0.30.0
 **Source brainstorm**: `sdd/proposals/a2ui-rich-visualizations.brainstorm.md` (umbrella, **revision 2**: Option D viz-core grammar catalog for charts + Option B's `Graph`/`Timeline`; this spec is its `a2ui-graph-component` capability and now also carries the **viz-core catalog shell**)
@@ -1078,12 +1078,12 @@ class FlowDefinition(BaseModel): flow; version; description; created_at; updated
 - [x] (rev 2) Where does `Graph` live? — *Resolved in brainstorm*: under the viz-core catalog; adopts `accessibleDescription`, `size`, standard `action`, semantic status mapping for node `state`; `layout.positions` stays on the wire (layout is preparation, not styling).
 - [x] (rev 2) Who lands the viz-core catalog shell? — *Resolved in brainstorm*: this spec (Module 0); order becomes graph → charts → live surface.
 - [x] (rev 2) Relationship to the Parrot `Chart`/`KPICard` — *Resolved in brainstorm*: separate catalog; legacy untouched; renderers dispatch on `(catalogId, name)`; no deprecation this round.
-- [ ] (rev 2) Catalog id domain: keep the authored `https://ai-parrot.dev/a2ui/catalogs/viz-core/1.0/catalog.json` or align with `https://parrot.dev/catalogs/...`? Default: keep as authored; the constant is the single place to change. — *Owner: Jesus Lara*
-- [ ] `MAX_STATIC_NODES` value — proposed 200; confirm or adjust after measuring SVG size/latency on a 200-node fixture. — *Owner: Jesus Lara*
-- [ ] Should `flow_definition_to_graph` also accept a live `FlowDefinition` instance via duck typing (`getattr(definition, "model_dump", None)`) for caller convenience, still without importing `parrot.bots`? Default: yes, cheap and G8-safe. — *Owner: Jesus Lara*
-- [ ] Sequence diagrams: render as left-to-right participant columns with ordered message edges (`direction: LR`, `meta.seq`) in v1, or defer native sequence rendering and only support codec round-trip + lowering? Default: codec + lowering only; renderers draw `kind: sequence` as an LR layered graph. — *Owner: Jesus Lara*
-- [ ] Icon hint (`GraphNode.icon`): free string mapped by each renderer, or a closed enum shared with `KPICard.icon` (FEAT-527)? Default: free string, same as `KPICard.icon`. — *Owner: Jesus Lara*
-- [ ] Should `get_component(name)` with an ambiguous name prefer the Parrot catalog instead of raising, to soften the charts-spec migration of the seven call sites? Default: raise (explicit beats silent). — *Owner: Jesus Lara*
+- [ ] (rev 2) Catalog id domain: keep the authored `https://ai-parrot.dev/a2ui/catalogs/viz-core/1.0/catalog.json` or align with `https://parrot.dev/catalogs/...`? Default: keep as authored; the constant is the single place to change. — *Owner: the maintainers*
+- [ ] `MAX_STATIC_NODES` value — proposed 200; confirm or adjust after measuring SVG size/latency on a 200-node fixture. — *Owner: the maintainers*
+- [ ] Should `flow_definition_to_graph` also accept a live `FlowDefinition` instance via duck typing (`getattr(definition, "model_dump", None)`) for caller convenience, still without importing `parrot.bots`? Default: yes, cheap and G8-safe. — *Owner: the maintainers*
+- [ ] Sequence diagrams: render as left-to-right participant columns with ordered message edges (`direction: LR`, `meta.seq`) in v1, or defer native sequence rendering and only support codec round-trip + lowering? Default: codec + lowering only; renderers draw `kind: sequence` as an LR layered graph. — *Owner: the maintainers*
+- [ ] Icon hint (`GraphNode.icon`): free string mapped by each renderer, or a closed enum shared with `KPICard.icon` (FEAT-527)? Default: free string, same as `KPICard.icon`. — *Owner: the maintainers*
+- [ ] Should `get_component(name)` with an ambiguous name prefer the Parrot catalog instead of raising, to soften the charts-spec migration of the seven call sites? Default: raise (explicit beats silent). — *Owner: the maintainers*
 
 ---
 
@@ -1091,5 +1091,5 @@ class FlowDefinition(BaseModel): flow; version; description; created_at; updated
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-09-05 | Jesus Lara (with Claude) | Initial draft from `a2ui-rich-visualizations.brainstorm.md` (Option B, capability `a2ui-graph-component`); FEAT-529 reserved |
-| 0.2 | 2026-09-05 | Jesus Lara (with Claude) | Re-run against brainstorm revision 2 (viz-core artifacts): `Graph` moves under the new `viz-core` catalog; adds Module 0 (catalog shell: `VIZ_CORE_CATALOG_ID`, `(catalog_id, name)`-keyed registry, scoped instructions, exporter, catalog-aware renderer/UI dispatch); adds `accessibleDescription`, `size`, state → status role contract, no-colour schema invariant; `selectAction` rejected in favour of the standard `action`; AC-0 added, AC-1/3/4/7–13 amended; FEAT-529 reused (no new reservation) |
+| 0.1 | 2026-09-05 | the maintainers (with Claude) | Initial draft from `a2ui-rich-visualizations.brainstorm.md` (Option B, capability `a2ui-graph-component`); FEAT-529 reserved |
+| 0.2 | 2026-09-05 | the maintainers (with Claude) | Re-run against brainstorm revision 2 (viz-core artifacts): `Graph` moves under the new `viz-core` catalog; adds Module 0 (catalog shell: `VIZ_CORE_CATALOG_ID`, `(catalog_id, name)`-keyed registry, scoped instructions, exporter, catalog-aware renderer/UI dispatch); adds `accessibleDescription`, `size`, state → status role contract, no-colour schema invariant; `selectAction` rejected in favour of the standard `action`; AC-0 added, AC-1/3/4/7–13 amended; FEAT-529 reused (no new reservation) |
