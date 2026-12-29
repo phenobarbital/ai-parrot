@@ -344,7 +344,13 @@ def _note_section_span(text: str) -> tuple[int, int, int] | None:
         elif _NEXT_HEADING.match(line):
             return start, body, offset
         offset += len(raw)
-    return None if start is None else (start, body, len(text))
+    if start is None:
+        return None
+    if _mask_fences(text + "\n## x").split("\n")[-1] == "":  # a fence is still open at the end of the file
+        raw_next = _NEXT_HEADING.search(text, body)
+        if raw_next:
+            return start, body, raw_next.start()
+    return start, body, len(text)
 
 
 def _strip_note_section(text: str) -> str:

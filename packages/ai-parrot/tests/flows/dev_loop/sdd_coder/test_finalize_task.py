@@ -476,6 +476,15 @@ def test_apply_completion_note_is_idempotent(md: str) -> None:
         assert result.endswith("## Next\npreserved\n")
 
 
+def test_unclosed_fence_in_the_note_keeps_later_sections() -> None:
+    """A fence left open inside the note section must not swallow the sections after it."""
+    md = "# Task\n\n## Completion Note\n\n```\nlog\n\n## Keep Me\nimportant\n"
+    note = "new completion note\n"
+    result = _apply_completion_note(md, note)
+    assert result == f"# Task\n\n## Completion Note\n\n{note}## Keep Me\nimportant\n"
+    assert _apply_completion_note(result, note) == result
+
+
 def test_twin_comparison_sees_text_after_a_fenced_heading() -> None:
     """A fenced heading does not hide differences before the real note."""
     prefix = "# Task\n```\n## Completion Note\nquoted\n```\n"
