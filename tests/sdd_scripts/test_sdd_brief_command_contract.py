@@ -104,3 +104,18 @@ def test_plan_lane_in_the_skill() -> None:
     skill = (_DOC.parents[2] / ".agents/skills/sdd-brief/SKILL.md").read_text(encoding="utf-8")
     assert "[--inline] [--plan]" in skill
     assert "before a human approves the plan" in skill
+
+
+def test_plan_lane_is_documented() -> None:
+    """AC12: the wiki page covers the gate and both executions; the workflow table names the flag."""
+    root = _DOC.parents[2]
+    page = (root / "wiki/sdd-tooling/sdd/plan-lane.md").read_text(encoding="utf-8")
+    for token in ("--plan", "Implement here", "Launch worker", "Revise", "Cancel", "/sdd-done", "--no-interview"):
+        assert token in page, token
+    assert "FILL IN" not in page
+    row = next(
+        line
+        for line in (root / "docs/sdd/WORKFLOW.md").read_text(encoding="utf-8").splitlines()
+        if line.startswith("| `/sdd-brief <source>` |")
+    )
+    assert "--plan" in row
