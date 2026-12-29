@@ -30,6 +30,7 @@ _RESOURCE_URL_KEY = "PARROT_AUTH_RESOURCE_URL"
 _PROTECTED_ACTIONS: dict[str, tuple[ResourceType, str]] = {
     "agent:list": (ResourceType.AGENT, "read"),
     "agent:chat": (ResourceType.AGENT, "write"),
+    "agent:configure": (ResourceType.AGENT, "write"),
     "tool:list": (ResourceType.TOOL, "read"),
     "tool:execute": (ResourceType.TOOL, "write"),
 }
@@ -324,7 +325,7 @@ async def authorize_protected_action(request: web.Request, *, action: str, resou
 
     Args:
         request: The authenticated aiohttp request.
-        action: One of ``agent:list``, ``agent:chat``, ``tool:list`` or ``tool:execute``.
+        action: One of ``agent:list``, ``agent:chat``, ``agent:configure``, ``tool:list`` or ``tool:execute``.
         resource_name: The resolved agent or tool name.
 
     Returns:

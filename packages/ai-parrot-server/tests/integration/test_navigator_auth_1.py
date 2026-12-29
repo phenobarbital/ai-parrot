@@ -360,3 +360,27 @@ async def test_unauthenticated_request_is_rejected_despite_bearer_evidence(auth_
     request["authenticated"] = False
     with pytest.raises(web.HTTPUnauthorized):
         await navigator_request_identity(request, resource=resource, channel="mcp")
+
+
+async def test_agent_configure_requires_its_own_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat grant does not allow configuration; an ``agent:configure`` grant does."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from parrot.handlers import navigator_access
+
+    granted: set[str] = {"agent:chat"}
+    evaluator = SimpleNamespace(
+        check_access=lambda ctx, kind, name, action: SimpleNamespace(allowed=action in granted)
+    )
+    monkeypatch.setattr(navigator_access, "navigator_request_identity", AsyncMock(return_value=object()))
+    monkeypatch.setattr(navigator_access, "enforce_scopes", lambda request, *scopes: None)
+    monkeypatch.setattr(
+        navigator_access, "build_eval_context", AsyncMock(return_value=SimpleNamespace(userinfo={"username": "ana"}))
+    )
+    request = SimpleNamespace(app={"abac": SimpleNamespace(evaluator=evaluator)})
+
+    with pytest.raises(web.HTTPForbidden):
+        await navigator_access.authorize_protected_action(request, action="agent:configure", resource_name="bot")
+    granted.add("agent:configure")
+    await navigator_access.authorize_protected_action(request, action="agent:configure", resource_name="bot")
