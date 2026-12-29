@@ -967,37 +967,37 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             formatted_content = formatter.format(ai_message, **(format_kwargs or {}))
             return web.Response(text=str(formatted_content), content_type="text/plain", charset="utf-8")
 
-    async def _add_mcp_servers(self, agent: AbstractBot, mcp_configs: list):
-        """
-        Add MCP servers to the agent if it supports MCP.
+    async def _add_session_mcp_servers(
+        self,
+        agent: AbstractBot,
+        request_session: Any,
+        tool_manager: Optional[ToolManager],
+        mcp_configs: list,
+    ) -> Optional[ToolManager]:
+        """Connect requested MCP servers on the caller's session ToolManager only.
+
+        The agent instance is shared between users, so it is never given a caller's servers.
 
         Args:
-            agent: The agent instance
-            mcp_configs: List of MCP server configurations
+            agent: The shared agent instance.
+            request_session: Session that owns the ToolManager.
+            tool_manager: The session ToolManager, or ``None`` when there is none yet.
+            mcp_configs: List of MCP server configurations.
+
+        Returns:
+            The session ToolManager holding the servers, or ``tool_manager`` when there is no session.
         """
-        if not hasattr(agent, "add_mcp_server"):
-            self.logger.warning(
-                f"Agent {agent.name} does not support MCP servers. " "Ensure BasicAgent has MCPEnabledMixin."
-            )
-            return
-
-        for config_dict in mcp_configs:
-            try:
-                # Create MCPServerConfig from dict
-                config = MCPServerConfig(
-                    name=config_dict.get("name"),
-                    url=config_dict.get("url"),
-                    auth_type=config_dict.get("auth_type"),
-                    auth_config=config_dict.get("auth_config", {}),
-                    headers=config_dict.get("headers", {}),
-                    allowed_tools=config_dict.get("allowed_tools"),
-                    blocked_tools=config_dict.get("blocked_tools"),
-                )
-
-                tools = await agent.add_mcp_server(config)
-                self.logger.info(f"Added MCP server '{config.name}' with {len(tools)} tools to agent {agent.name}")
-            except Exception as e:
-                self.logger.error("Failed to add MCP server: %s", e)
+        if request_session is None:
+            self.logger.warning("No session: MCP servers for agent %s were not added", agent.name)
+            return tool_manager
+        if tool_manager is None:
+            key = f"{agent_tooling_ref(agent)}_tool_manager"
+            tool_manager = request_session.get(key)
+            if tool_manager is None:
+                tool_manager = agent.tool_manager.clone()
+            request_session[key] = tool_manager
+        await self._add_mcp_servers_to_tool_manager(tool_manager, mcp_configs)
+        return tool_manager
 
     async def _add_mcp_servers_to_tool_manager(self, tool_manager: ToolManager, mcp_configs: list) -> None:
         """
@@ -1734,7 +1734,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             if mcp_servers and isinstance(mcp_servers, list):
                 mcp_servers = await self._filter_mcp_servers_for_user(mcp_servers)
                 if mcp_servers:
-                    await self._add_mcp_servers(agent, mcp_servers)
+                    tool_manager = await self._add_session_mcp_servers(
+                        agent, request_session, tool_manager, mcp_servers
+                    )
 
             # Optional MCP server restore.  Agents that set enable_mcp_restore=True
             # have previously-saved MCP server configurations automatically
