@@ -543,7 +543,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
@@ -551,8 +551,9 @@
       "parallelism_notes": "Los perfiles de serving y del SDK se prueban con configuración local sin invocar la CLI.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6847-nav-device-ui.md"
+      "completed_at": "2026-12-29T18:22:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6847-nav-device-ui.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6848",
