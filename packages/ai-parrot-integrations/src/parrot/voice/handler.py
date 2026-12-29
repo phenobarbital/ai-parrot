@@ -266,6 +266,9 @@ class WebSocketConnection:
     # Authentication state
     authenticated: bool = False
     user: Optional[AuthenticatedUser] = None
+    # Upgrade request and credential of THIS socket, kept to revalidate before a new turn.
+    request: Optional[web.Request] = field(default=None, repr=False)
+    token: Optional[str] = field(default=None, repr=False)
 
     # Legacy user_id support (will use user.user_id if authenticated)
     _user_id: Optional[str] = None
@@ -875,6 +878,21 @@ class _HandlerVoiceSession(VoiceSession):
 # =============================================================================
 
 
+#: Client frames that start (or submit) a model turn; the credential is checked again before each.
+_TURN_MESSAGES = frozenset(
+    {
+        "start_session",
+        "reset_session",
+        "start_recording",
+        "stop_recording",
+        "send_text",
+        "text_message",
+        "voice_complete",
+        "voice_buffer",
+    }
+)
+
+
 class VoiceChatHandler:
     """
     WebSocket handler for voice chat with authentication support.
@@ -1093,6 +1111,71 @@ class VoiceChatHandler:
     # Authentication
     # =========================================================================
 
+    async def _validate_token(self, token: str, request: Optional[web.Request]) -> Optional[AuthenticatedUser]:
+        """Validate a credential with exactly one backend; a rejection or failure is final.
+
+        The stock ``TokenValidator`` needs the connection's request to reach the Navigator IdP.
+        Injected validators keep their one-argument ``validate(token)`` contract.
+
+        Args:
+            token: Raw credential presented by the client.
+            request: Upgrade request of the connection presenting it.
+
+        Returns:
+            The authenticated user, or ``None``.
+        """
+        validator = self.token_validator
+        try:
+            if getattr(type(validator), "validate", None) is TokenValidator.validate:
+                return await validator.validate(token, request=request)
+            return await validator.validate(token)
+        except Exception as exc:  # noqa: BLE001 - a failing validator never admits
+            self.logger.warning("Voice token validation failed: %s", type(exc).__name__)
+            return None
+
+    @staticmethod
+    def _protocol_token(request: web.Request) -> Optional[str]:
+        """Return the token of ``Sec-WebSocket-Protocol: jwt, <token>``, if any."""
+        parts = [p.strip() for p in request.headers.get("Sec-WebSocket-Protocol", "").split(",")]
+        if "jwt" not in parts:
+            return None
+        parts.remove("jwt")
+        return next((p for p in parts if p), None)
+
+    async def _revalidate(self, connection: WebSocketConnection) -> bool:
+        """Check the connection's credential again before a new turn.
+
+        A credential that is no longer admitted, or that now names another user,
+        closes this socket only. Anonymous sockets have nothing to check: they are
+        gated by ``require_auth``.
+
+        Args:
+            connection: The connection about to start a turn.
+
+        Returns:
+            ``True`` when the turn may start.
+        """
+        if not connection.authenticated:
+            return True
+        user = None
+        if connection.token and connection.user is not None:
+            user = await self._validate_token(connection.token, connection.request)
+        if user is not None and user.user_id == connection.user.user_id:
+            connection.user = user
+            return True
+        await self._reject_credential(connection)
+        return False
+
+    async def _reject_credential(self, connection: WebSocketConnection) -> None:
+        """Drop the connection's identity and close its socket."""
+        connection.authenticated = False
+        connection.user = None
+        connection.token = None
+        connection.session_active = False
+        connection.stop_audio_sending = True
+        await self._send_message(connection.ws, {"type": "auth_error", "message": "Invalid or expired token"})
+        await connection.ws.close(code=WS_CLOSE_UNAUTHENTICATED, message=b"unauthorized")
+
     async def _authenticate_from_protocol(
         self, request: web.Request
     ) -> tuple[Optional[str], Optional[AuthenticatedUser]]:
@@ -1103,37 +1186,19 @@ class VoiceChatHandler:
         Header received: Sec-WebSocket-Protocol: jwt, <token>
 
         Returns:
-            Tuple of (selected_protocol, authenticated_user)
+            Tuple of (selected_protocol, authenticated_user). ``("jwt", None)``
+            means a token was presented and rejected.
         """
-        protocol_header = request.headers.get("Sec-WebSocket-Protocol")
-        if not protocol_header:
+        token = self._protocol_token(request)
+        if token is None:
             return None, None
-
-        parts = [p.strip() for p in protocol_header.split(",")]
-
-        # Check if using JWT protocol
-        if "jwt" not in parts:
-            return None, None
-
-        # Find token (the part that isn't 'jwt')
-        parts_copy = parts.copy()
-        parts_copy.remove("jwt")
-
-        if not parts_copy:
-            return None, None
-
-        token = parts_copy[0]
-        user = await self.token_validator.validate(token)
-
-        if user:
-            return "jwt", user
-        return None, None
+        return "jwt", await self._validate_token(token, request)
 
     async def _authenticate_from_query(self, request: web.Request) -> Optional[AuthenticatedUser]:
         """Extract and validate JWT from query parameter."""
         token = request.query.get("token")
         if token:
-            return await self.token_validator.validate(token)
+            return await self._validate_token(token, request)
         return None
 
     # =========================================================================
@@ -1168,8 +1233,11 @@ class VoiceChatHandler:
         # Try pre-connection authentication
         selected_protocol, pre_auth_user = await self._authenticate_from_protocol(request)
 
-        # Also try query param auth
-        if not pre_auth_user:
+        # The query parameter is only read when no subprotocol token was sent:
+        # a rejected credential is never rescued through another channel.
+        token = self._protocol_token(request)
+        if token is None:
+            token = request.query.get("token") or None
             pre_auth_user = await self._authenticate_from_query(request)
 
         # Prepare WebSocket response
@@ -1180,6 +1248,12 @@ class VoiceChatHandler:
         )
         await ws.prepare(request)
 
+        if token is not None and pre_auth_user is None:
+            # Nor is the socket downgraded to an anonymous one.
+            await self._send_message(ws, {"type": "auth_error", "message": "Invalid or expired token"})
+            await ws.close(code=WS_CLOSE_UNAUTHENTICATED, message=b"unauthorized")
+            return ws
+
         session_id = str(uuid.uuid4())
 
         connection = WebSocketConnection(
@@ -1187,6 +1261,8 @@ class VoiceChatHandler:
             session_id=session_id,
             authenticated=pre_auth_user is not None,
             user=pre_auth_user,
+            request=request,
+            token=token,
             _user_id=request.query.get("user_id"),
         )
         self.connections[session_id] = connection
@@ -1239,6 +1315,9 @@ class VoiceChatHandler:
                     # Raw audio is never accepted before auth when it is
                     # required (the JSON path is gated in _handle_message).
                     if self.require_auth and not connection.authenticated:
+                        continue
+                    starts_turn = not connection.is_recording or self._voice_turn_closed(connection)
+                    if starts_turn and not await self._revalidate(connection):
                         continue
                     # Direct binary audio
                     if not connection.is_recording:
@@ -1365,7 +1444,7 @@ class VoiceChatHandler:
         )
         await ws.prepare(request)
 
-        if self.require_auth and user is None:
+        if user is None and (self.require_auth or selected_protocol):
             await ws.close(code=WS_CLOSE_UNAUTHENTICATED, message=b"authentication required")
             return ws
 
@@ -1375,6 +1454,8 @@ class VoiceChatHandler:
             session_id=socket_id,
             authenticated=user is not None,
             user=user,
+            request=request,
+            token=self._protocol_token(request),
         )
         self.connections[socket_id] = connection
 
@@ -1521,6 +1602,9 @@ class VoiceChatHandler:
                 state.ws,
                 {"type": "pong", "timestamp": datetime.now().isoformat()},
             )
+            return
+
+        if msg_type in ("start_recording", "stop_recording") and not await self._revalidate(state.connection):
             return
 
         if msg_type == "get_state":
@@ -1761,6 +1845,13 @@ class VoiceChatHandler:
             )
             return
 
+        starts_turn = msg_type in _TURN_MESSAGES or (
+            msg_type in ("audio_data", "audio_chunk")
+            and (not connection.is_recording or self._voice_turn_closed(connection))
+        )
+        if starts_turn and not await self._revalidate(connection):
+            return
+
         handlers = {
             "start_session": self._handle_start_session,
             "end_session": self._handle_end_session,
@@ -1802,7 +1893,7 @@ class VoiceChatHandler:
         if not token:
             # Try authorization header format
             auth_header = message.get("authorization", "")
-            if auth_header.startswith("Bearer "):
+            if isinstance(auth_header, str) and auth_header.startswith("Bearer "):
                 token = auth_header[7:]
 
         if not token:
@@ -1816,11 +1907,15 @@ class VoiceChatHandler:
             return
 
         # Validate token
-        user = await self.token_validator.validate(token)
+        user = await self._validate_token(token, connection.request) if isinstance(token, str) else None
+        if user and connection.user is not None and user.user_id != connection.user.user_id:
+            self.logger.warning("Token subject differs from the connection's subject; refusing it.")
+            user = None
 
         if user:
             connection.authenticated = True
             connection.user = user
+            connection.token = token
 
             await self._send_message(
                 connection.ws,
@@ -1836,15 +1931,8 @@ class VoiceChatHandler:
 
             self.logger.info(f"Session {connection.session_id} authenticated as {user.username}")
         else:
-            await self._send_message(
-                connection.ws,
-                {
-                    "type": "auth_error",
-                    "message": "Invalid or expired token",
-                },
-            )
-
             self.logger.warning(f"Session {connection.session_id} authentication failed")
+            await self._reject_credential(connection)
 
     async def _handle_ping(self, connection: WebSocketConnection, message: Dict[str, Any]) -> None:
         """
