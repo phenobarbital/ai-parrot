@@ -688,9 +688,7 @@ def stream_boundary(monkeypatch):
         return session
 
     async def _permission_context(request, scope):
-        return PermissionContext(
-            session=UserSession(user_id=scope.user_id, tenant_id=scope.tenant, roles=frozenset())
-        )
+        return PermissionContext(session=UserSession(user_id=scope.user_id, tenant_id=scope.tenant, roles=frozenset()))
 
     async def _eval_context(request):
         return SimpleNamespace(userinfo={"username": "alice"}, user=None)
@@ -794,9 +792,7 @@ class TestWsTurnRevalidation:
         assert second[0]["message"] == "Access denied"
         assert stream_boundary.bot.turns == 1
 
-    @pytest.mark.parametrize(
-        "failure,message", [("deny", "Access denied"), ("broken", "Authorization unavailable")]
-    )
+    @pytest.mark.parametrize("failure,message", [("deny", "Access denied"), ("broken", "Authorization unavailable")])
     async def test_revoked_access_stops_next_turn(self, aiohttp_client, stream_boundary, failure, message):
         client = await aiohttp_client(stream_boundary.app)
         async with client.ws_connect("/bots/bot-1/stream/ws") as ws:
