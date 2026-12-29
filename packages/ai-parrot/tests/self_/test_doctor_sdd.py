@@ -129,6 +129,17 @@ def test_project_conventions_check_is_informational(tmp_path: Path) -> None:
     assert check.ok and check.informational
 
 
+def test_gap_cause_may_contain_the_old_separator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both doctor checks preserve the full cause and the separate fix."""
+    monkeypatch.setattr("parrot.sdd.installer.worktree_test_isolation", lambda root, test_command: ("a; b", "c"))
+    monkeypatch.setattr("parrot.sdd.installer.project_conventions_gaps", lambda root: ("a; b", "c"))
+
+    for check_gap in (doctor._check_worktree_tests, doctor._check_project_conventions):
+        check = check_gap(tmp_path)
+        assert check.detail == "a; b"
+        assert check.fix == "c"
+
+
 def test_doctor_cli_pin_provenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Only actual argv/env pins allow a linked checkout check to pass."""
     main = tmp_path / "main"

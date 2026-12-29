@@ -491,7 +491,7 @@ def _check_worktree_tests(root: Path) -> DoctorCheck:
         return DoctorCheck(name=name, ok=True, informational=True,
                            detail="no worktree test-isolation issue detected (pytest pythonpath, test_command, "
                                   "or not a Python project)")
-    cause, _, fix = problem.partition("; ")
+    cause, fix = problem
     return DoctorCheck(name=name, ok=False, informational=True, detail=cause, fix=fix)
 
 
@@ -509,7 +509,7 @@ def _check_project_conventions(root: Path) -> DoctorCheck:
         return DoctorCheck(
             name=name, ok=True, informational=True, detail="repository rules and sdd/CONVENTIONS.md are in place"
         )
-    cause, _, fix = problem.partition("; ")
+    cause, fix = problem
     return DoctorCheck(name=name, ok=False, informational=True, detail=cause, fix=fix)
 
 
