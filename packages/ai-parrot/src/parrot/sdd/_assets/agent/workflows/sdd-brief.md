@@ -11,7 +11,7 @@ Replaces `/sdd-spec --type hotfix`.
 ## Usage
 
 ```
-/sdd-brief <source> [--base-branch <branch>] [--no-interview] [--split] [--research full|light] [--inline]
+/sdd-brief <source> [--base-branch <branch>] [--no-interview] [--split] [--research full|light] [--inline] [--plan]
 ```
 
 ## Guardrails
@@ -34,6 +34,13 @@ Parse `<source>` and the optional flags from the usage line. Accept for
 (`hotfix_base`, `base_branch`, and `staging_branch` when it is set; `main`
 and `dev` by default), and only `full` or `light` for `--research`. If questions cannot be asked, behave as though
 `--no-interview` was supplied. `--inline` keeps the pre-FEAT-965 hand-off: step 12 launches nothing.
+
+`--plan` selects the plan lane (step 7b): one approved plan instead of a brief plus task files. Refuse these
+combinations here, before any ledger claim:
+
+- `--plan --split`: `⚠️  A plan is one task; use /sdd-brief <source> --split for several.`
+- `--plan --no-interview`, or questions cannot be asked:
+  `⚠️  --plan needs a human approval; use /sdd-brief <source> without --plan.`
 
 ### 2. Detect and Fetch the Source
 
@@ -118,6 +125,52 @@ claim as required by step 4, and report which evidence is missing.
 Ask at most five questions, as one batch, and only for decisions that research
 could not settle. With `--no-interview`, do not ask; record each unresolved
 decision beneath `## Assumptions` in the draft instead.
+
+### 7b. Plan Lane (`--plan`)
+
+Only with `--plan`; otherwise continue at step 8. This lane has no size or severity limit: whoever passes the flag
+owns that call. Until the approval below, write nothing outside the git-ignored staging directory and provision
+no worktree.
+
+1. **Stage the plan.** Render `sdd/templates/plan.md` to `sdd/state/.brief/<slug>-<RUN_ID>/plan.md` (this replaces
+   step 8). Number the requirements; each step cites the ones it serves and ends with a **Demo:** line naming an
+   observable check. Someone who has not seen this conversation must be able to implement the change from the plan
+   alone. Print the whole plan.
+2. **Ask for approval**, one question with these answers:
+   - *Implement here* — this session implements the plan.
+   - *Launch worker* — a detached `sdd-worker` implements it. Do not offer it with `--inline`.
+   - *Revise* — apply the correction to the staged plan, print it and ask again, as often as needed.
+   - *Cancel* — release any ledger claim as step 4 requires, leave the staged plan for inspection and stop.
+3. **Materialize the approved plan** with steps 9-11 and these differences:
+   - The document is `<wt>/sdd/briefs/<slug>.plan.md`, not `<slug>.brief.md`. Use that path in `write-index`, in
+     `parrot sdd jira prepare` and in `git add`. The `ledger_issue`, `ledger_issues` and `claim_actor` rules of
+     step 10 apply unchanged.
+   - Set `approved_at` (UTC ISO-8601), `approved_by` (`git config user.name`) and `execution` (`inline` or
+     `worker`) in its frontmatter.
+   - The index has exactly one task, `HOTFIX-<KEY>-1`. For *Implement here* its `file` is the plan itself and
+     nothing is written under `sdd/briefs/<slug>/tasks/`. For *Launch worker* write one task file from
+     `sdd/templates/task.md` as step 10 does and point `file` at it: the coder engine cannot read a plan.
+   - The commit message is `sdd: add plan for <KEY> — <slug>`.
+4. ***Launch worker***: continue at step 12, unchanged.
+5. ***Implement here***, inside `<wt>`:
+   1. Set the task's `status` to `in-progress` and its `started_at` in the index; commit only the index.
+   2. For each step in order: implement it, run its **Demo** check, tick its checkbox, and commit the code and the
+      plan together as `fix(<slug>): HOTFIX-<KEY>-1 step <N> — <title>`. When a step cannot be done as planned,
+      rewrite it in that same commit and add one line under `## Decisions` saying why. Stage only the files the
+      plan lists; a new file is a departure and is added to its table first.
+   3. Run every `## Validation Commands` entry, then `parrot sdd lint check --worktree <wt> --base
+      origin/<base_branch> --path <file>` (repeat `--path` per listed file) and `parrot sdd lint apply` with the
+      same arguments. Commit what lint changed and rerun the validation commands.
+   4. When the index header says `review_profile: full`, run one `code-reviewer` subagent with a neutral brief: the
+      diff, the plan's requirements and the question whether the diff satisfies them, never your own assessment.
+      Mark each finding CONFIRM (fix it), REJECT (with the reason) or ESCALATE (ask the owner). `light` skips this.
+   5. Fill in `## Completion Note`, run `parrot sdd task close HOTFIX-<KEY>-1 <slug> verified` from `<wt>`, and
+      check that `git -C <wt> status --short` lists the plan and the index as staged. Commit
+      `sdd: complete HOTFIX-<KEY>-1 — <title>` and push the branch.
+   6. Skip step 12 and finish with `/sdd-done <KEY>`, which opens the PR; never open it here.
+
+   When a **Demo** check, a validation command or lint is still red after one fix attempt, stop: leave the task
+   `in-progress`, do not push, and report the failing command and its output.
 
 ### 8. Stage the Draft
 

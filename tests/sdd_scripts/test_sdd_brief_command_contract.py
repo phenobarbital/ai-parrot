@@ -57,3 +57,50 @@ def test_hand_off_launches_worker_by_default() -> None:
     assert "--max-severity <severity> --kind <kind>" in text
     assert "claim_actor: agent:sdd-brief" in text
     assert "full `issue:<12 hex>` form" in text
+
+
+def _plan_lane() -> str:
+    """Return the plan-lane section (FEAT-1092)."""
+    text = _text()
+    return text[text.index("### 7b. Plan Lane") : text.index("### 8. Stage the Draft")]
+
+
+def test_plan_lane_flag_and_refusals_precede_the_claim() -> None:
+    """AC5/AC6: the flag is in the usage line; both refusals sit in step 1, before the ledger claim."""
+    text = _text()
+    assert "[--inline] [--plan]" in text
+    parse = text[text.index("### 1. Parse Input") : text.index("### 2. Detect and Fetch the Source")]
+    assert "`--plan --split`" in parse
+    assert "`--plan --no-interview`, or questions cannot be asked" in parse
+    assert text.index("### 1. Parse Input") < text.index("### 4. Claim a Ledger Source")
+
+
+def test_plan_lane_gate() -> None:
+    """AC7/AC8/AC16: nothing outside staging before the approval; four answers; the worker gets a task file."""
+    lane = _plan_lane()
+    assert "write nothing outside the git-ignored staging directory" in lane
+    for token in (
+        "*Implement here*", "*Launch worker*", "*Revise*", "*Cancel*", "release any ledger claim",
+        "Do not offer it with `--inline`", "approved_at", "approved_by", "execution",
+        "write one task file from\n     `sdd/templates/task.md`",
+    ):
+        assert token in lane, token
+
+
+def test_plan_lane_inline_execution() -> None:
+    """AC9: a commit per step with the plan kept true, validation, review profile, in-place close, no PR."""
+    lane = _plan_lane()
+    for token in (
+        "fix(<slug>): HOTFIX-<KEY>-1 step <N>", "rewrite it in that same commit", "## Validation Commands",
+        "review_profile: full", "parrot sdd task close HOTFIX-<KEY>-1 <slug> verified", "do not push",
+        "never open it here",
+    ):
+        assert token in lane, token
+    assert "parrot sdd launch worker" not in lane
+
+
+def test_plan_lane_in_the_skill() -> None:
+    """AC5: the Codex/agy skill names the flag and keeps the gate."""
+    skill = (_DOC.parents[2] / ".agents/skills/sdd-brief/SKILL.md").read_text(encoding="utf-8")
+    assert "[--inline] [--plan]" in skill
+    assert "before a human approves the plan" in skill
