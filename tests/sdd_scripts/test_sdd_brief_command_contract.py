@@ -80,8 +80,15 @@ def test_plan_lane_gate() -> None:
     lane = _plan_lane()
     assert "write nothing outside the git-ignored staging directory" in lane
     for token in (
-        "*Implement here*", "*Launch worker*", "*Revise*", "*Cancel*", "release any ledger claim",
-        "Do not offer it with `--inline`", "approved_at", "approved_by", "execution",
+        "*Implement here*",
+        "*Launch worker*",
+        "*Revise*",
+        "*Cancel*",
+        "release any ledger claim",
+        "Do not offer it with `--inline`",
+        "approved_at",
+        "approved_by",
+        "execution",
         "write one task file from\n     `sdd/templates/task.md`",
     ):
         assert token in lane, token
@@ -91,8 +98,12 @@ def test_plan_lane_inline_execution() -> None:
     """AC9: a commit per step with the plan kept true, validation, review profile, in-place close, no PR."""
     lane = _plan_lane()
     for token in (
-        "fix(<slug>): HOTFIX-<KEY>-1 step <N>", "rewrite it in that same commit", "## Validation Commands",
-        "review_profile: full", "parrot sdd task close HOTFIX-<KEY>-1 <slug> verified", "do not push",
+        "fix(<slug>): HOTFIX-<KEY>-1 step <N>",
+        "rewrite it in that same commit",
+        "## Validation Commands",
+        "review_profile: full",
+        "parrot sdd task close HOTFIX-<KEY>-1 <slug> verified",
+        "do not push",
         "never open it here",
     ):
         assert token in lane, token
