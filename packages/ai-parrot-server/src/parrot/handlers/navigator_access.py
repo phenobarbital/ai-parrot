@@ -303,9 +303,7 @@ async def _admit_protected_action(
     if action not in _PROTECTED_ACTIONS:
         raise ValueError(f"Unknown protected action: {action!r}")
     resource_type, scope = _PROTECTED_ACTIONS[action]
-    context = await navigator_request_identity(
-        request, resource=config.get(_RESOURCE_URL_KEY) or None, channel="http"
-    )
+    context = await navigator_request_identity(request, resource=config.get(_RESOURCE_URL_KEY) or None, channel="http")
     # First-party sessions carry no scopes and pass; delegated tokens need the baseline plus the action scope.
     enforce_scopes(request, *auth_conf.OAUTH_UNDECLARED_HANDLER_SCOPES, scope)
 

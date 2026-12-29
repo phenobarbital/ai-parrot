@@ -1,4 +1,5 @@
 """Unit tests for ToolList PBAC filtering (TASK-713, FEAT-1089)."""
+
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -178,7 +179,7 @@ class TestToolListHostEntries:
             {"tool_a": "path.a"},
             host={"acme_declared": ("plugins.tools.a.A", "host"), "acme_walked": (None, "walk")},
         )
-        with patch('parrot.handlers.bots.get_toolkit_resolver', return_value=resolver):
+        with patch("parrot.handlers.bots.get_toolkit_resolver", return_value=resolver):
             await handler.get()
 
         tools = handler.json_response.call_args[0][0]["tools"]
@@ -197,7 +198,7 @@ class TestToolListHostEntries:
         resolver = MagicMock()
         resolver.entries.return_value = [ToolkitEntry(slug="wiki", dotted_path=None, source="builtin")]
         resolver.resolve.return_value = Fake
-        with patch('parrot.handlers.bots.get_toolkit_resolver', return_value=resolver):
+        with patch("parrot.handlers.bots.get_toolkit_resolver", return_value=resolver):
             await handler.get()
 
         tools = handler.json_response.call_args[0][0]["tools"]
