@@ -36,6 +36,7 @@ class RemoteMCPServerBase(_CoreMCPServerBase):
             )
         )
         self.config = config
+        self._mount_metadata_url: str | None = None
         self.resources: dict[str, MCPResource] = {}
         self.resource_handlers: dict[str, Callable[[str], Awaitable[str | bytes]]] = {}
 
@@ -287,15 +288,18 @@ class RemoteMCPServerBase(_CoreMCPServerBase):
         parameter.
 
         Args:
-            request: The inbound request (used for scheme/host).
+            request: The inbound request (used for scheme/host on legacy servers).
 
         Returns:
-            The mixin's own `_oauth_paths()["protected_resource"]`
+            The configured mount URL when present, otherwise the mixin's
+            `_oauth_paths()["protected_resource"]`
             (base_path-prefixed) when `OAuthRoutesMixin` is present on
             this instance — true for every HTTP-like transport — else the
             bare well-known path (Unix/QUIC transports register no OAuth
             routes to prefix).
         """
+        if self._mount_metadata_url is not None:
+            return self._mount_metadata_url
         base_url = f"{request.scheme}://{request.host}"
         oauth_paths = getattr(self, "_oauth_paths", None)
         path = oauth_paths()["protected_resource"] if oauth_paths else WELL_KNOWN_PRM_PATH

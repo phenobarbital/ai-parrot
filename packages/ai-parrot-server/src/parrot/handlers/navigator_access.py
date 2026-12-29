@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Sequence
 
 from aiohttp import hdrs, web
@@ -37,6 +38,9 @@ _PROTECTED_ACTIONS: dict[str, tuple[ResourceType, str]] = {
 
 _APIKEY_HEADER = "X-API-KEY"
 _URL_KEY_NAMES = frozenset({"apikey", "api_key"})
+MCP_METADATA_CHALLENGES = web.AppKey("mcp_metadata_challenges", dict[str, str])
+_AUTH_FIELD_PART = re.compile(r'(?:[^",]+|"(?:[^"\\]|\\.)*")+')
+_AUTH_PARAM = re.compile(r"([!#$%&'*+.^_`|~0-9A-Za-z-]+)[ \t]*=")
 
 
 def _value(holder: object, name: str) -> object:
@@ -102,6 +106,45 @@ def _raise_unavailable(error: Exception) -> None:
     raise web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable") from error
 
 
+def _add_mcp_metadata_challenge(response: web.StreamResponse, metadata_url: str) -> None:
+    """Set the mount's Bearer metadata URL while preserving other challenge parameters."""
+    link = f'resource_metadata="{metadata_url}"'
+    headers = response.headers
+    updated = []
+    found_bearer = False
+    for field in headers.getall(hdrs.WWW_AUTHENTICATE, []):
+        parts: list[str] = []
+        bearer = False
+        field_has_bearer = False
+        for match in _AUTH_FIELD_PART.finditer(field):
+            part = match[0].strip()
+            param = _AUTH_PARAM.match(part)
+            if param:
+                if not (bearer and param[1].lower() == "resource_metadata"):
+                    parts.append(part)
+                continue
+
+            scheme = part.split(None, 1)
+            bearer = bool(scheme and scheme[0].lower() == "bearer")
+            if bearer:
+                field_has_bearer = True
+                parts.append(f"{scheme[0]} {link}")
+                if len(scheme) == 2:
+                    first_param = _AUTH_PARAM.match(scheme[1])
+                    if not (first_param and first_param[1].lower() == "resource_metadata"):
+                        parts.append(scheme[1])
+            else:
+                parts.append(part)
+        found_bearer = found_bearer or field_has_bearer
+        updated.append(", ".join(parts) if field_has_bearer else field)
+
+    if not found_bearer:
+        updated.append(f"Bearer {link}")
+    headers.popall(hdrs.WWW_AUTHENTICATE, None)
+    for field in updated:
+        headers.add(hdrs.WWW_AUTHENTICATE, field)
+
+
 @web.middleware
 async def guard_navigator_credentials(
     request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
@@ -110,7 +153,8 @@ async def guard_navigator_credentials(
 
     It only refuses forbidden shapes and channels: it never authenticates, creates a
     session or reads a token. Excluded routes (independent protocols that check their
-    own credentials) and ``OPTIONS`` requests pass untouched.
+    own credentials) and ``OPTIONS`` requests pass untouched. Mounted MCP
+    transport 401s advertise the metadata URL registered during setup.
 
     Install it in ``app.middlewares`` before ``AuthHandler.setup``.
 
@@ -135,15 +179,25 @@ async def guard_navigator_credentials(
     keys = request.headers.getall(_APIKEY_HEADER, [])
     if len(authorization) > 1 or len(keys) > 1:
         raise web.HTTPBadRequest(reason="Repeated authentication header")
-    if not keys:
+    if keys:
+        if not keys[0].strip():
+            raise web.HTTPBadRequest(reason="Empty API key")
+        if authorization or SESSION_NAME in request.cookies:
+            raise web.HTTPBadRequest(reason="Conflicting credentials")
+        if (request.match_info.route.name, request.method) not in TECHNICAL_APIKEY_ROUTES:
+            raise web.HTTPForbidden(reason="API keys are not allowed on this resource")
+
+    metadata_url = request.app.get(MCP_METADATA_CHALLENGES, {}).get(request.path)
+    if not metadata_url:
         return await handler(request)
-    if not keys[0].strip():
-        raise web.HTTPBadRequest(reason="Empty API key")
-    if authorization or SESSION_NAME in request.cookies:
-        raise web.HTTPBadRequest(reason="Conflicting credentials")
-    if (request.match_info.route.name, request.method) not in TECHNICAL_APIKEY_ROUTES:
-        raise web.HTTPForbidden(reason="API keys are not allowed on this resource")
-    return await handler(request)
+    try:
+        response = await handler(request)
+    except web.HTTPUnauthorized as error:
+        _add_mcp_metadata_challenge(error, metadata_url)
+        raise
+    if response.status == 401:
+        _add_mcp_metadata_challenge(response, metadata_url)
+    return response
 
 
 async def navigator_request_identity(
