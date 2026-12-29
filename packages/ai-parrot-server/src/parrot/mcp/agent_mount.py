@@ -184,6 +184,7 @@ class _AgentBoundMCPServer(StreamableHttpMCPServer):
             resolver=mount._pbac_resolver,
             audit_sink=mount._audit_sink,
             mount_config=mount._config,
+            policy_filter=mount._policy_filter,
         )
 
     async def _guard(self, request: web.Request) -> web.Response | None:
@@ -229,6 +230,22 @@ class _AgentBoundMCPServer(StreamableHttpMCPServer):
             }
         return await self._pbac_guard.tools_call(params, pctx)
 
+    async def _may_read_resources(self) -> bool:
+        """Refresh a reloaded agent and check the caller's grant on it."""
+        self._mount._ensure_current(self._agent_name)
+        pctx = _pctx_var.get()
+        return pctx is not None and await self._pbac_guard.may_read_agent(pctx)
+
+    async def handle_resources_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not await self._may_read_resources():
+            return {"resources": []}
+        return await super().handle_resources_list(params)
+
+    async def handle_resources_read(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not await self._may_read_resources():
+            raise ValueError(f"Resource not found: {params.get('uri')}")
+        return await super().handle_resources_read(params)
+
 
 class _AggregateMCPServer(StreamableHttpMCPServer):
     """Aggregate server publishing every configured agent's tools.
@@ -264,6 +281,7 @@ class _AggregateMCPServer(StreamableHttpMCPServer):
             audit_sink=mount._audit_sink,
             mount_config=mount._config,
             resource_resolver=resource_from_aggregate,
+            policy_filter=mount._policy_filter,
         )
 
     async def _guard(self, request: web.Request) -> web.Response | None:
@@ -312,10 +330,9 @@ class AgentMCPMount:
         config: The `AgentMCPMountConfig` describing which agents to mount,
             under which base path, and whether the aggregate is enabled.
         policy_filter: Optional `(agent_name, tool_name) -> bool` (or
-            awaitable) hook used to filter the per-agent tool-catalog
-            resource (TASK-2603) by the calling principal's policy — the
-            same decision path as `tools/list`. `None` (default) means
-            everything is visible.
+            awaitable) hook that narrows the PBAC grant. It applies to the
+            tool-catalog resource, `tools/list` and `tools/call` of both the
+            per-agent and aggregate endpoints. It never replaces PBAC.
         pbac_resolver: Optional `(pctx, resource, required_permissions) ->
             bool` PBAC resolver (the `PBACPermissionResolver.can_execute`
             shape) enforcing `tools/list`/`tools/call` (TASK-2605). `None`
@@ -505,55 +522,38 @@ class AgentMCPMount:
         return agent
 
     def _effective_policy_filter(self) -> ToolPolicyFilter | None:
-        """Resolve the tool-catalog resource's filter (post-review fix).
+        """Resolve the tool-catalog resource's filter.
 
-        An explicit `policy_filter` always wins. Otherwise, when a real
-        `pbac_resolver` is configured, derive one from it via
-        `_policy_filter_from_pbac` so the tool-catalog resource is
-        filtered by the *same* PBAC decision `tools/list` uses — without
-        this, following the docs' own "Minimal mount" example (which
-        wires `pbac_resolver` but never mentions `policy_filter`) left the
-        catalog listing every tool to every authenticated principal
-        regardless of PBAC scope, contradicting its own advertised
-        description ("Policy-filtered tool catalog...", `agent_resources
-        .py`). `None` only when neither is configured — matches
-        `register_agent_resources`'s own documented "everything visible"
-        stub behavior.
+        Always the PBAC grant used by `tools/list` (which includes the custom
+        `policy_filter`), so a mount without `pbac_resolver` lists nothing.
 
         Returns:
             The filter to pass to `register_agent_resources`.
         """
-        if self._policy_filter is not None:
-            return self._policy_filter
-        if self._pbac_resolver is not None:
-            return self._policy_filter_from_pbac
-        return None
+        return self._policy_filter_from_pbac
 
     async def _policy_filter_from_pbac(self, agent_name: str, tool_name: str) -> bool:
-        """Bridge the tool-catalog resource's `(agent_name, tool_name) ->
-        bool` filter to the real `pbac_resolver`.
+        """Bridge the tool-catalog resource's filter to the `tools/list` decision.
 
-        Resource reads (`resources/read`) happen within the same guarded
-        request cycle as `tools/list`/`tools/call` — `_guard()` already
-        published the caller's `PermissionContext` on `_pctx_var` before
-        any handler runs. Deny-by-default when it is somehow unset.
+        Resource reads happen within the same guarded request cycle as
+        `tools/list`/`tools/call`: `_guard()` already published the caller's
+        `PermissionContext` on `_pctx_var`. Deny-by-default when it is unset.
 
         Args:
             agent_name: Configured agent name.
             tool_name: Candidate tool name.
 
         Returns:
-            Whether the calling principal (from `_pctx_var`) may see
-            `tool_name` per `pbac_resolver`.
+            Whether the calling principal may see `tool_name`.
         """
         pctx = _pctx_var.get()
-        if pctx is None or self._pbac_resolver is None:
+        if pctx is None or tool_name in _INTERNAL_TOOL_NAMES:
             return False
-        resource = self.canonical_resource(agent_name, tool_name)
-        result = self._pbac_resolver(pctx, resource, set())
-        if hasattr(result, "__await__"):
-            return bool(await result)
-        return bool(result)
+        server = self._servers.get(agent_name)
+        if server is not None and tool_name not in server.tools:
+            return False
+        guard = PBACGuard(agent_name, server, resolver=self._pbac_resolver, policy_filter=self._policy_filter)
+        return await guard.may_list(pctx, tool_name)
 
     def _register_agent_tools(self, server: StreamableHttpMCPServer, name: str, agent: Any = None) -> None:
         """(Re)register `name`'s exposure set plus its own tools onto `server`.

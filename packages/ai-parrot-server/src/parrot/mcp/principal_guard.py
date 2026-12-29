@@ -25,7 +25,8 @@ live path — but the claim lookups are written forward-compatibly. The wire
 goal G6).** ``PBACGuard`` filters ``tools/list`` per principal and
 re-verifies every ``tools/call`` against the *same* canonical resource,
 ``mcp:agent:{name}:tool:{tool}`` — the list is never trusted as an
-authorization record. Deny-by-default throughout, consistent with
+authorization record. ``require_mount_grant`` is the single grant decision:
+execution scope (delegated credentials), agent PBAC and tool PBAC (FEAT-1089). Deny-by-default throughout, consistent with
 ``setup_pbac()``'s ``PolicyEffect.DENY``: navigator-auth's upstream access
 gate is keyed ``(user_id, client_uid)`` and cannot express a per-agent
 grant, so this is the **only** place per-agent/per-tool authorization can
@@ -299,6 +300,30 @@ def _mcp_error(message: str) -> dict[str, Any]:
 #: or an equivalent async callable.
 PBACResolver = Callable[[PermissionContext, str, "set[str]"], "bool | Awaitable[bool]"]
 
+#: `(agent_name, tool_name) -> bool` (sync or async) — optional host filter
+#: that can only narrow what PBAC grants, never widen it.
+NameFilter = Callable[[str, str], "bool | Awaitable[bool]"]
+
+#: Delegated scopes: listing needs `read` on top of the execution scope.
+_LIST_SCOPE = "read"
+_EXECUTE_SCOPE = "write"
+
+
+def _has_scope(pctx: PermissionContext, scope: str) -> bool:
+    """Check `scope` for a delegated credential; other credentials carry no scope requirement.
+
+    Args:
+        pctx: The caller's resolved `PermissionContext`.
+        scope: Required delegated scope.
+
+    Returns:
+        `False` only for a delegated (OAuth) credential that lacks `scope`.
+    """
+    extra = pctx.extra
+    delegated = extra.get("credential_type") == "oauth" or "client_id" in extra or "resource" in extra
+    return not delegated or scope in (extra.get("scopes") or ())
+
+
 #: Sink for one audited `tools/call` decision. Called with
 #: `{"principal", "tenant_id", "agent", "tool", "argument_hash",
 #: "decision", "duration"}`. Sync or async. `None` (default) only logs.
@@ -433,6 +458,8 @@ class PBACGuard:
             carry the owning agent as a `{agent}__{tool}` prefix; without
             this override an aggregate guard would double-prefix its own
             `agent_name` and never resolve to the real per-agent resource.
+        policy_filter: Optional `(agent_name, tool_name) -> bool` host
+            filter required on top of the PBAC grant (see `NameFilter`).
     """
 
     #: Fallback deadline when `mount_config` carries none — matches
@@ -447,6 +474,7 @@ class PBACGuard:
         audit_sink: AuditSink | None = None,
         mount_config: Any = None,
         resource_resolver: "Callable[[str], str] | None" = None,
+        policy_filter: NameFilter | None = None,
     ) -> None:
         self._agent_name = agent_name
         self._server = server
@@ -454,6 +482,7 @@ class PBACGuard:
         self._audit_sink = audit_sink
         self._mount_config = mount_config
         self._resource_resolver = resource_resolver
+        self._policy_filter = policy_filter
 
     def resource_for(self, tool_name: str) -> str:
         """Build the canonical PBAC resource for `tool_name`.
@@ -470,6 +499,73 @@ class PBACGuard:
         """See module-level `resource_from_aggregate` (agent-agnostic)."""
         return resource_from_aggregate(aggregate_name)
 
+    async def require_mount_grant(self, pctx: PermissionContext, resource: str) -> bool:
+        """Require the execution scope plus agent and tool PBAC (deny on any failure).
+
+        Args:
+            pctx: The caller's resolved `PermissionContext`.
+            resource: Canonical `mcp:agent:{agent}:tool:{tool}` resource.
+
+        Returns:
+            Whether the caller may execute the resource.
+        """
+        prefix, _, rest = resource.partition("mcp:agent:")
+        agent_name, _, tool_name = rest.partition(":tool:")
+        if prefix or not agent_name or not tool_name or not _has_scope(pctx, _EXECUTE_SCOPE):
+            return False
+        if not await self._resolver_allows(pctx, f"mcp:agent:{agent_name}"):
+            return False
+        if not await self._resolver_allows(pctx, resource):
+            return False
+        if self._policy_filter is None:
+            return True
+        try:
+            return await _call_hook(self._policy_filter, agent_name, tool_name) is True
+        except Exception as error:  # noqa: BLE001 - a broken filter never opens the catalog
+            logger.error("MCP policy filter failed for %s: %s", resource, type(error).__name__)
+            return False
+
+    async def _resolver_allows(self, pctx: PermissionContext, resource: str) -> bool:
+        """Ask the injected resolver about `resource`; only an explicit `True` grants.
+
+        Args:
+            pctx: The caller's resolved `PermissionContext`.
+            resource: Canonical PBAC resource.
+
+        Returns:
+            Whether the resolver explicitly allowed the resource.
+        """
+        if self._resolver is None:
+            return False
+        try:
+            return await _call_hook(self._resolver, pctx, resource, set()) is True
+        except Exception as error:  # noqa: BLE001 - fail closed
+            logger.error("PBAC resolver error for %s: %s - denying", resource, type(error).__name__)
+            return False
+
+    async def may_read_agent(self, pctx: PermissionContext) -> bool:
+        """Whether `pctx` may read this agent's metadata (`read` scope + agent PBAC).
+
+        Args:
+            pctx: The caller's resolved `PermissionContext`.
+
+        Returns:
+            Whether the agent's resources may be served to the caller.
+        """
+        return _has_scope(pctx, _LIST_SCOPE) and await self._resolver_allows(pctx, f"mcp:agent:{self._agent_name}")
+
+    async def may_list(self, pctx: PermissionContext, tool_name: str) -> bool:
+        """Whether `tool_name` may appear in a catalog shown to `pctx`.
+
+        Args:
+            pctx: The caller's resolved `PermissionContext`.
+            tool_name: Candidate tool name.
+
+        Returns:
+            Whether the caller holds `read` and may also execute the tool.
+        """
+        return _has_scope(pctx, _LIST_SCOPE) and await self._permitted(pctx, tool_name)
+
     async def _permitted(self, pctx: PermissionContext, tool_name: str) -> bool:
         """Evaluate whether `pctx` may call `tool_name` (deny-by-default).
 
@@ -480,18 +576,11 @@ class PBACGuard:
         Returns:
             Whether the call is permitted.
         """
-        if self._resolver is None:
-            return False
-        resource = self.resource_for(tool_name)
         try:
-            return bool(await _call_hook(self._resolver, pctx, resource, set()))
-        except Exception:
-            logger.exception(
-                "PBAC resolver error for agent=%s tool=%s — denying (fail closed)",
-                self._agent_name,
-                tool_name,
-            )
+            resource = self.resource_for(tool_name)
+        except ValueError:
             return False
+        return await self.require_mount_grant(pctx, resource)
 
     async def _audit(
         self,
@@ -541,8 +630,8 @@ class PBACGuard:
             `{"tools": [...]}`, restricted to permitted tools.
         """
         visible = []
-        for tool_name, adapter in self._server.tools.items():
-            if await self._permitted(pctx, tool_name):
+        for tool_name, adapter in list(self._server.tools.items()):
+            if await self.may_list(pctx, tool_name):
                 visible.append(adapter.to_mcp_tool_definition())
         return {"tools": visible}
 
@@ -598,6 +687,7 @@ __all__ = [
     "MCP_CHANNEL",
     "AuditHook",
     "AuditSink",
+    "NameFilter",
     "PBACGuard",
     "PBACResolver",
     "audit_ledger_sink",
