@@ -2,7 +2,7 @@
 # Copyright (C) 2018-present Jesus Lara
 #
 import time
-import orjson
+import meteorjson as orjson
 from typing import (
     Dict
 )

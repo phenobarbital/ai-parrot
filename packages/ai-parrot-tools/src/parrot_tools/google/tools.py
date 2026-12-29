@@ -10,7 +10,7 @@ import urllib.parse
 import string
 import tempfile
 import aiohttp
-import orjson
+import meteorjson as orjson
 from pydantic import BaseModel, Field, field_validator
 from googleapiclient.discovery import build
 from navconfig import config

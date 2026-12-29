@@ -16,7 +16,7 @@ import unicodedata
 from dataclasses import replace
 from typing import Optional
 
-import orjson
+import meteorjson as orjson
 
 from parrot.memory.abstract import ConversationTurn
 from parrot.memory.compaction.models import ToolInvocation

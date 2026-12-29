@@ -391,7 +391,7 @@ def _canonical_json_bytes_orjson(value: Any) -> bytes:
     Returns:
         The canonical encoding.
     """
-    import orjson
+    import meteorjson as orjson
 
     return orjson.dumps(value, option=orjson.OPT_SORT_KEYS)
 

@@ -415,7 +415,7 @@ async def test_combined_budget_measures_framing_and_calibration(caplog: pytest.L
     silently goes over the provider's window. Both mistakes are invisible
     whenever the budget has slack, so they are pinned here directly.
     """
-    import orjson
+    import meteorjson as orjson
 
     calibration = 2.0
     tm = await _task_memory_with_task(goal="g" * 1_900)

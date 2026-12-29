@@ -6,7 +6,7 @@ for frontend consumption. The renderer validates the block structure
 and serializes it; the frontend handles all visual rendering.
 """
 from typing import Any, Tuple, Optional
-import orjson
+import meteorjson as orjson
 from . import register_renderer
 from .base import BaseRenderer
 from ...models.outputs import OutputMode
