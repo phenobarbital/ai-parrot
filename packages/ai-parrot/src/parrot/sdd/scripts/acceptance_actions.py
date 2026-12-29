@@ -185,9 +185,7 @@ def _fingerprint(verification: HostVerification, statuses: dict[str, str], task_
                 statuses.get(task_id),
                 verdicts[task_id].verification,
                 sorted(verdicts[task_id].commits),
-                sorted(
-                    _digest(run.model_dump(exclude={"head_sha", "task_id"})) for run in verdicts[task_id].runs
-                ),
+                sorted(_digest(run.model_dump(exclude={"head_sha", "task_id"})) for run in verdicts[task_id].runs),
             ]
             for task_id in sorted(task_ids)
         ]
@@ -195,7 +193,12 @@ def _fingerprint(verification: HostVerification, statuses: dict[str, str], task_
 
 
 def _event(
-    report: ConvergenceReport, identity: dict[str, object], event: str, number: int, task_ids: list[str], **facts: object
+    report: ConvergenceReport,
+    identity: dict[str, object],
+    event: str,
+    number: int,
+    task_ids: list[str],
+    **facts: object,
 ) -> dict[str, object]:
     """Build one history event with exactly the specified keys."""
     return {
