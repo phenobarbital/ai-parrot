@@ -389,7 +389,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -399,8 +399,9 @@
       "parallelism_notes": "TASK-6838 aporta el recurso canónico, la introspección por petición en los montajes externos y los cambios previos de transports/base.py.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6839-nav-mcp-bearer.md"
+      "completed_at": "2026-12-29T19:43:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6839-nav-mcp-bearer.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6840",
