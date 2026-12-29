@@ -431,7 +431,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -441,8 +441,9 @@
       "parallelism_notes": "TASK-6839 aporta diccionario mcp_user normalizado.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6841-nav-mcp-session.md"
+      "completed_at": "2026-12-29T20:04:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6841-nav-mcp-session.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6842",
