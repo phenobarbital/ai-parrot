@@ -79,6 +79,8 @@ from pydantic import BaseModel, Field
 from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
 from parrot.flows.dev_loop.sdd_coder.fidelity import has_path_placeholder, is_declared_path, validate_path_placeholder
 from parrot.sdd.config import SddConfigError, load_sdd_config
+from parrot.sdd.scripts.check_spec_criteria import CriteriaReport, canonical_id, parse_criteria
+from parrot.sdd.scripts.check_spec_ladder import _mask_fences
 
 PARALLEL_SEMANTICS = "exclusive"
 VALIDATION_CONTRACT = "required"
@@ -89,6 +91,10 @@ _NEXT_HEADING = re.compile(r"^## ", re.M)
 _BACKTICK_PATH = re.compile(r"`([^`\s]+)`")
 _SEPARATOR_ROW = re.compile(r"^\|?[\s|:-]+\|?$")
 _CREATE = re.compile(r"\bcreate\b", re.I)
+_ACCEPTANCE_HEADING = re.compile(r"^## Acceptance Criteria[ \t]*$", re.M)
+_ACCEPTANCE_END = re.compile(r"^#{1,2}[ \t]+", re.M)
+_COVERS = re.compile(r"^Covers:[ \t]*(.*)$", re.M)
+_COMMENT = re.compile(r"<!--.*?-->", re.S)
 
 
 class Finding(BaseModel):
@@ -113,6 +119,35 @@ class GraphReport(BaseModel):
     def errors(self) -> list[Finding]:
         """Findings that fail the check."""
         return [f for f in self.findings if f.level == "error"]
+
+
+class CoverageReport(BaseModel):
+    """Acceptance policy, parsed criteria, their owners and graph findings."""
+
+    model_config = {"strict": True, "extra": "forbid"}
+
+    policy: str = Field(default="legacy", pattern=r"^(legacy|required|skipped|invalid)$")
+    criteria: CriteriaReport = Field(default_factory=CriteriaReport)
+    owners: dict[str, list[str]] = Field(default_factory=dict)
+    findings: list[Finding] = Field(default_factory=list)
+
+    @property
+    def digest(self) -> str | None:
+        """Return the fingerprint of the current valid criteria, when available."""
+        return self.criteria.digest
+
+    @property
+    def invalid(self) -> bool:
+        """Whether the mapping has a blocking defect other than staleness or absent owners."""
+        return any(
+            finding.level == "error" and finding.code not in {"criterion-uncovered", "criteria-stale"}
+            for finding in self.findings
+        )
+
+    @property
+    def stale(self) -> bool:
+        """Whether the required digest differs from the current valid criteria."""
+        return any(f.level == "error" and f.code == "criteria-stale" for f in self.findings)
 
 
 class _Task(BaseModel):
@@ -170,14 +205,35 @@ def _references(text: str, path: str) -> bool:
     return bool(module and re.search(rf"(?<![\w.]){re.escape(module)}(?![\w])", text))
 
 
-def _read_task_text(root: Path, file: str) -> str:
-    candidates = [root / file] if file else []
-    if file:
-        name = PurePosixPath(file).name
-        candidates += [root / "sdd/tasks/active" / name, root / "sdd/tasks/completed" / name]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate.read_text(encoding="utf-8")
+def _contained_path(root: Path, raw: object) -> Path:
+    """Resolve a repository-relative path without accepting traversal or escaping symlinks."""
+    if not isinstance(raw, str) or not raw.strip() or "\0" in raw or "\\" in raw or re.match(r"^[A-Za-z]:", raw):
+        raise ValueError("expected a repository-relative path")
+    path = PurePosixPath(raw)
+    if path.is_absolute() or not path.parts or ".." in path.parts:
+        raise ValueError("expected a repository-relative path without traversal")
+    resolved = (root / path).resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError("path must stay inside the worktree")
+    return resolved
+
+
+def _read_task_text(root: Path, file: object) -> str:
+    """Read task prose for graph checks, including the existing moved-task fallback."""
+    if not isinstance(file, str):
+        return ""
+    try:
+        target = _contained_path(root, file)
+    except (ValueError, OSError, RuntimeError):
+        return ""
+    name = PurePosixPath(file).name
+    for candidate in (target, f"sdd/tasks/active/{name}", f"sdd/tasks/completed/{name}"):
+        try:
+            path = candidate if isinstance(candidate, Path) else _contained_path(root, candidate)
+            if path.is_file():
+                return path.read_text(encoding="utf-8")
+        except (ValueError, OSError, RuntimeError):
+            continue
     return ""
 
 
@@ -588,6 +644,258 @@ def _check_test_contract(data: dict, root: Path, tasks: dict[str, _Task]) -> lis
     return findings
 
 
+def _read_graph_index(index_path: Path, root: Path) -> dict[str, object]:
+    """Read a contained index with unambiguous keys and finite JSON numbers."""
+
+    def unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        """Reject repeated keys at every object level."""
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("a JSON key is repeated")
+            result[key] = value
+        return result
+
+    def finite_number(raw: str) -> float:
+        """Reject non-finite constants and overflowing numeric literals."""
+        value = float(raw)
+        if not -float("inf") < value < float("inf"):
+            raise ValueError("a JSON number is not finite")
+        return value
+
+    resolved = index_path.resolve()
+    if not resolved.is_relative_to(root) or not resolved.is_file():
+        raise ValueError("index must be a file inside the worktree")
+    data = json.loads(
+        resolved.read_text(encoding="utf-8"),
+        object_pairs_hook=unique_keys,
+        parse_float=finite_number,
+        parse_constant=finite_number,
+    )
+    if not isinstance(data, dict):
+        raise ValueError("index must be a JSON object")
+    return data
+
+
+def _task_entries(entries: object) -> tuple[list[tuple[str, dict[str, object]]], list[str], list[int]]:
+    """Return unique task objects, repeated IDs and positions of malformed entries."""
+    if not isinstance(entries, list):
+        return [], [], []
+    valid = []
+    malformed = []
+    for position, entry in enumerate(entries, start=1):
+        tid = entry.get("id") if isinstance(entry, dict) else None
+        if isinstance(tid, str) and tid and tid.strip() == tid and tid.isprintable():
+            valid.append((tid, entry))
+        else:
+            malformed.append(position)
+    counts = Counter(tid for tid, _ in valid)
+    unique = [(tid, entry) for tid, entry in valid if counts[tid] == 1]
+    duplicates = sorted(tid for tid, count in counts.items() if count > 1)
+    return unique, duplicates, malformed
+
+
+def _covers_line(task_md: str) -> tuple[int, list[str]] | None:
+    """Return the physical line and tokens for the one Covers declaration in the task section."""
+    prose = _COMMENT.sub(lambda match: "\n" * match[0].count("\n"), _mask_fences(task_md))
+    headings = list(_ACCEPTANCE_HEADING.finditer(prose))
+    if len(headings) != 1:
+        return None
+    start = headings[0].end()
+    boundary = _ACCEPTANCE_END.search(prose, start)
+    lines = list(_COVERS.finditer(prose, start, boundary.start() if boundary else len(prose)))
+    if len(lines) != 1:
+        return None
+    covers = lines[0]
+    return prose.count("\n", 0, covers.start()) + 1, covers[1].split(",") if covers[1].strip() else []
+
+
+def _criterion_list(
+    raw: object, known: dict[str, list[str]], location: str, tid: str, level: str
+) -> tuple[set[str], list[Finding]]:
+    """Normalize a task's criterion references and report each invalid entry at its source."""
+    ids: set[str] = set()
+    findings: list[Finding] = []
+    if not isinstance(raw, list) or not raw:
+        findings.append(Finding(
+            level=level,
+            code="task-without-criterion",
+            tasks=[tid],
+            message=f"{location}: list at least one §5 criterion",
+        ))
+        return ids, findings
+    for position, value in enumerate(raw, start=1):
+        try:
+            if not isinstance(value, str):
+                raise ValueError("criterion identifier must be text")
+            criterion = canonical_id(value.strip())
+        except ValueError:
+            code, problem = "criterion-invalid-id", f"reference {position} must be a positive AC identifier"
+        else:
+            if criterion in ids:
+                code, problem = "criterion-duplicate-id", f"remove the repeated reference to {criterion}"
+            else:
+                ids.add(criterion)
+                if criterion in known:
+                    continue
+                code, problem = "criterion-unknown", f"{criterion} is absent from §5"
+        findings.append(Finding(level=level, code=code, tasks=[tid], message=f"{location}: {problem}"))
+    return ids, findings
+
+
+def _legacy_owners(raw: object, owners: dict[str, list[str]], tasks: set[str]) -> dict[str, list[str]]:
+    """Normalize a reverse legacy map only when every reference is unambiguous."""
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("no usable acceptance_coverage map")
+    mapped: dict[str, list[str]] = {}
+    for key, tids in raw.items():
+        criterion = canonical_id(key)
+        if criterion in mapped or criterion not in owners:
+            raise ValueError(f"acceptance_coverage has a repeated or unknown criterion {criterion}")
+        if not isinstance(tids, list) or any(not isinstance(tid, str) or tid not in tasks for tid in tids):
+            raise ValueError(f"acceptance_coverage for {criterion} must name indexed tasks")
+        if len(tids) != len(set(tids)):
+            raise ValueError(f"acceptance_coverage for {criterion} repeats a task")
+        mapped[criterion] = sorted(tids)
+    return {criterion: mapped.get(criterion, []) for criterion in owners}
+
+
+def check_acceptance(index_path: Path, root: Path) -> CoverageReport:
+    """Check read-only ownership and digest data, distinguishing invalid input from uncovered criteria.
+
+    Args:
+        index_path: Path to the per-spec index inside the worktree.
+        root: Worktree root used to resolve index references.
+
+    Returns:
+        The parsed criteria and ownership findings at the index policy's severity.
+    """
+    root = root.resolve()
+    try:
+        data = _read_graph_index(index_path, root)
+    except (ValueError, OSError, RuntimeError):
+        return CoverageReport(policy="invalid", findings=[Finding(
+            level="error", code="criteria-mismatch", message="Use a readable, valid JSON index inside the worktree."
+        )])
+    if index_path.parent.name == "briefs" or data.get("type") in ("brief", "hotfix"):
+        return CoverageReport(policy="skipped")
+
+    required = "acceptance_contract" in data
+    if required and data["acceptance_contract"] != "required":
+        return CoverageReport(policy="invalid", findings=[Finding(
+            level="error", code="criteria-mismatch", message='Unsupported acceptance_contract. Use "required".'
+        )])
+    report = CoverageReport(policy="required" if required else "legacy")
+    level = "error" if required else "warning"
+
+    def add(code: str, message: str, tasks: list[str] | None = None) -> None:
+        """Append a finding at the active policy's severity."""
+        report.findings.append(Finding(level=level, code=code, message=message, tasks=tasks or []))
+
+    # Older graph-only indexes may have no backing spec or acceptance metadata at all.
+    if not required and not any(key in data for key in ("type", "spec", "acceptance_coverage")):
+        return report
+    raw_tasks = data.get("tasks")
+    entries, duplicates, malformed = _task_entries(raw_tasks)
+    if not isinstance(raw_tasks, list):
+        add("criteria-mismatch", "Index tasks must be a list.")
+    for tid in duplicates:
+        add("criteria-mismatch", f"Remove the repeated index entry for {tid}.", [tid])
+    for position in malformed:
+        add("criteria-mismatch", f"Index task entry {position} needs a nonempty task ID.")
+
+    try:
+        spec = _contained_path(root, data.get("spec"))
+        if not spec.is_file():
+            raise ValueError("spec must be a file")
+        report.criteria = parse_criteria(spec.read_text(encoding="utf-8"))
+    except (ValueError, OSError, RuntimeError):
+        add("criteria-mismatch", "Index spec must identify a readable UTF-8 file inside the worktree.")
+    for finding in report.criteria.findings:
+        location = f"Spec line {finding.line}" if finding.line else "Spec §5"
+        identity = f" {finding.id}" if finding.id else ""
+        add(finding.code, f"{location}{identity}: {finding.message}")
+
+    if report.digest is None:
+        if not required:
+            report.findings = report.findings[:1]
+        return report
+    report.owners = {criterion.id: [] for criterion in report.criteria.criteria}
+
+    stored = data.get("acceptance_contract_sha")
+    if required or "acceptance_contract_sha" in data:
+        if not isinstance(stored, str) or not re.fullmatch(r"[0-9a-f]{64}", stored):
+            add("criteria-mismatch", "Index acceptance_contract_sha must contain the reviewed §5 digest.")
+        elif stored != report.digest:
+            add("criteria-stale", "Spec §5 changed. Review its task ownership before updating acceptance_contract_sha.")
+
+    if not required and not any("acceptance_criteria" in entry for _, entry in entries):
+        if not report.findings:
+            try:
+                owners = _legacy_owners(data.get("acceptance_coverage"), report.owners, {tid for tid, _ in entries})
+                referenced = {tid for tids in owners.values() for tid in tids}
+                for tid, entry in entries:
+                    if tid in referenced and not _contained_path(root, entry.get("file")).is_file():
+                        raise ValueError(f"{tid} has no task file")
+            except ValueError as exc:
+                add("criteria-mismatch", f"Legacy acceptance ownership is unmappable: {exc}.")
+            except (OSError, RuntimeError):
+                add("criteria-mismatch", "Legacy acceptance ownership has an unreadable task path.")
+            else:
+                report.owners = owners
+    else:
+        seen_paths: set[Path] = set()
+        for tid, entry in entries:
+            indexed, problems = _criterion_list(
+                entry.get("acceptance_criteria"), report.owners, f"{tid} index", tid, level
+            )
+            report.findings.extend(problems)
+            try:
+                task_path = _contained_path(root, entry.get("file"))
+                if not task_path.is_file():
+                    raise ValueError("task must be a file")
+                if task_path in seen_paths:
+                    add("criteria-mismatch", f"{tid} references a task file already used by another index entry.", [tid])
+                    continue
+                task_md = task_path.read_text(encoding="utf-8")
+            except (ValueError, OSError, RuntimeError):
+                add("criteria-mismatch", f"{tid} file must identify a readable UTF-8 task inside the worktree.", [tid])
+                continue
+            seen_paths.add(task_path)
+            covers = _covers_line(task_md)
+            if covers is None:
+                add(
+                    "criteria-mismatch", f"{tid} needs exactly one Covers line in its Acceptance Criteria section.", [tid]
+                )
+                continue
+            line, tokens = covers
+            declared, problems = _criterion_list(tokens, report.owners, f"{tid} line {line}", tid, level)
+            report.findings.extend(problems)
+            if indexed != declared:
+                add(
+                    "criteria-mismatch",
+                    f"{tid} line {line} Covers ({', '.join(sorted(declared))}) disagrees with index "
+                    f"acceptance_criteria ({', '.join(sorted(indexed))}).",
+                    [tid],
+                )
+            for criterion in indexed & declared & report.owners.keys():
+                report.owners[criterion].append(tid)
+
+    for owners in report.owners.values():
+        owners.sort()
+    if not required and report.findings:
+        report.findings = report.findings[:1]
+        return report
+    for criterion in report.criteria.criteria:
+        if not report.owners[criterion.id]:
+            add(
+                "criterion-uncovered",
+                f"{criterion.id} at spec line {criterion.line} has no covering task. "
+                "Declare ownership in the task and index.",
+            )
+    return report
+
+
 def check_graph(index_path: Path, root: Path) -> GraphReport:
     """Check one per-spec index against its task files.
 
@@ -598,19 +906,39 @@ def check_graph(index_path: Path, root: Path) -> GraphReport:
     Returns:
         The graph report.
     """
-    data = json.loads(index_path.read_text(encoding="utf-8"))
+    root = root.resolve()
+    try:
+        data = _read_graph_index(index_path, root)
+    except (ValueError, OSError, RuntimeError):
+        return GraphReport(index=str(index_path), task_count=0, findings=[Finding(
+            level="error", code="invalid-index", message="Use a readable, valid JSON index inside the worktree."
+        )])
     tasks: dict[str, _Task] = {}
-    for entry in data.get("tasks", []):
+    entries, _, _ = _task_entries(data.get("tasks", []))
+    projection_findings: list[Finding] = []
+    for tid, entry in entries:
         text = _read_task_text(root, entry.get("file", ""))
-        tasks[entry["id"]] = _Task(
-            id=entry["id"],
-            depends_on=list(entry.get("depends_on") or []),
+        depends_on = entry.get("depends_on") or []
+        notes = entry.get("parallelism_notes") or ""
+        if not isinstance(depends_on, list) or not all(isinstance(dep, str) for dep in depends_on):
+            projection_findings.append(Finding(
+                level="error", code="invalid-task-entry", tasks=[tid], message=f"{tid} depends_on must list task IDs."
+            ))
+            depends_on = []
+        if not isinstance(notes, str):
+            projection_findings.append(Finding(
+                level="error", code="invalid-task-entry", tasks=[tid], message=f"{tid} parallelism_notes must be text."
+            ))
+            notes = ""
+        tasks[tid] = _Task(
+            id=tid,
+            depends_on=depends_on,
             parallel=bool(entry.get("parallel", True)),
-            notes=(entry.get("parallelism_notes") or "").strip(),
+            notes=notes.strip(),
             text=text,
             files=parse_declared_files(text),
         )
-    report = GraphReport(index=str(index_path), task_count=len(tasks))
+    report = GraphReport(index=str(index_path), task_count=len(tasks), findings=projection_findings)
     add = report.findings.append
     exclusive_semantics = data.get("parallel_semantics") == PARALLEL_SEMANTICS
     if not exclusive_semantics:
@@ -774,6 +1102,7 @@ def check_graph(index_path: Path, root: Path) -> GraphReport:
         )
     )
     report.findings.extend(_check_test_contract(data, root, tasks))
+    report.findings.extend(check_acceptance(index_path, root).findings)
     return report
 
 
