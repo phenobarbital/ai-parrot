@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1093 — Acceptance and coverage for sdd-done
 **Spec**: `sdd/specs/sdd-acceptance.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6863, TASK-6864
@@ -155,4 +155,15 @@ Use the test cases and fixtures in the file blocks above. Assert that a graph re
 
 ## Completion Note
 
-Populated by task finalization from the recorded evidence.
+
+- Task: TASK-6865
+- Feature: sdd-acceptance
+- Implementation SHA: 39935e1d10ab6af44760126212e716f14e37cd7c
+- Closed at (UTC): 2026-12-29T13:06:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 263s · Tokens: n/a |
