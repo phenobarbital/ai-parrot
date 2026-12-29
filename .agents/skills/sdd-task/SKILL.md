@@ -73,11 +73,20 @@ them to the spec's base branch. This command creates no worktree (FEAT-552);
 5. Plan task decomposition:
    - one task per module, class, or distinct deliverable
    - target 1-4 hours per task
+   - Narrow creation tasks (cheap routing): creation-only work (documentation, wiki pages, templates,
+     fixtures, new directories) is its own task, scoring one point or less under the default policy:
+     `CREATE + 2×MODIFY` of at most 3 across at most two parent directories, or of at most 7 inside one
+     directory, and at most four acceptance criteria; a third parent directory scores two points and forces
+     a plain seat, so split by directory; never add code or test edits to it, and never attach a new page to
+     a code task because it is small; an edit to an existing doc line that a code task makes true stays with
+     that code task
    - Documentation task (FEAT-801): when the spec's `docs.policy` is `required`, emit exactly one
      task *Documentation — <pages>* creating/updating the listed `wiki/` pages from
      `sdd/templates/techwiki-page.md`; `depends_on` every task that creates a documented symbol
      (last in the graph); validation `parrot sdd techwiki check --spec <spec> --root .`;
-     `parallel: true`; `none`/absent policy: no task
+     `parallel: true`; its targets are only the listed `wiki/` pages and the wiki index: it is a narrow
+     creation task (above), so every other file goes to the task that owns it; when the pages span more than
+     two directories, emit one documentation task per group of at most two; `none`/absent policy: no task
    - `depends_on` is the only ordering: add an edge only for a consumed symbol,
      file, fixture or configuration created by another task, or overlapping
      modified files (serialize overlapping writers, lower ID first)

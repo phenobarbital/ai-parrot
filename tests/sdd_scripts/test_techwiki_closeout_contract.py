@@ -40,3 +40,4 @@ class TestCloseoutContract:
         ]:
             text = (REPO_ROOT / twin).read_text()
             assert "documentation task" in text.lower(), twin
+            assert "narrow creation task" in text.lower(), twin
