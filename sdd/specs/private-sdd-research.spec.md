@@ -15,7 +15,7 @@ docs:
 **Feature ID**: FEAT-1096
 **Date**: 2026-12-30
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ---
@@ -60,7 +60,7 @@ PR #2505 stopped tracking the folder and PR #2507 repaired what depended on it. 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:18b53663d6ba512c6e8e235e9ef0b022f4e91a695b506a931901d8af4c1711de evaluation_digest=sha256:415b5b7a1ab815de7a899c569a7a31bc4a8cab63387eca6540e69067d68b4468 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c1e001c1253bcd830907252c495da4ac9e652e5a64d2309517cc7cfab5b9c953 evaluation_digest=sha256:25166b4de4697dc19b7fbc155ef8148f81588fad0bc1c981d117abda0cc257ca rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -98,6 +98,10 @@ no customer data. A research path may be named as local audit information, never
 | Credentials from the operator's `env/` | `sdd/` | yes | no `env/`; GitHub push protection covers known token formats |
 | Email addresses outside the allowed domains | `sdd/`, except generated `sdd/ledger/` and `sdd/experience/` | yes | yes |
 | Private terms (customer names) | `sdd/` | yes, from `.parrot/private-terms.txt` | yes, from the `SDD_PRIVATE_TERMS` repository secret |
+
+A private term counts in running text, not inside a path or an identifier (`sdd/specs/acme-report.spec.md`,
+`acme_schema.table`): branch names, slugs and schemas would otherwise block normal work every day. In the generated
+folders a private term is a warning, not a failure, because those files are exported automatically.
 
 Only added lines count, so the text that is already in the repository does not block anyone. A finding names the file,
 the line and the kind. It never prints the matched text, because CI logs are public.
@@ -245,7 +249,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
   @dataclass(frozen=True)
   class PrivacyFinding:
-      """One blocked item: ``path``, ``line`` (0 for a path finding) and ``kind``. Never holds the matched text."""
+      """One finding: ``path``, ``line`` (0 for a path finding), ``kind`` and ``blocking``. Never holds the matched text."""
 
   def load_terms(primary: Path) -> list[str]:
       """Read private terms from ``SDD_PRIVATE_TERMS`` or, when unset, ``<primary>/.parrot/private-terms.txt``.
@@ -260,7 +264,11 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   def scan_lines(
       lines: Iterable[tuple[str, int, str]], *, terms: Sequence[str], secrets: Collection[str]
   ) -> list[PrivacyFinding]:
-      """Check added ``sdd/`` lines for credentials, emails and whole-word, case-insensitive private terms."""
+      """Check added ``sdd/`` lines for credentials, emails and private terms.
+
+      A term matches whole words in any case. It does not match when a neighbouring character makes it part of a
+      path or an identifier: a word character, ``-``, ``/``, or a dot that joins two words.
+      """
 
   def main(argv: Sequence[str] | None = None) -> int:
       """CLI: ``--staged`` or ``--base <ref>``. Exit 0 clean, 1 findings, 2 the check could not run."""
@@ -271,6 +279,8 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   - Allowed email domains: the reserved ones (`example.com`, `example.net`, `example.org` and their subdomains,
     `.example`, `.test`, `.invalid`, `.localhost`), `users.noreply.github.com`, `noreply@anthropic.com` and the SSH
     form `git@<host>`.
+  - A private term under `sdd/ledger/` or `sdd/experience/` gives a finding with `blocking=False`: it is printed as a
+    warning and does not change the exit code.
   - A missing terms list or `env/` prints one notice that names the skipped check and does not fail.
   - The CLI verb is `closeout check-privacy`, next to `check-secrets`.
 
@@ -313,7 +323,8 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     TASK-4397 need, is recorded in TASK-4375's Completion Note.
   - FEAT-815: the template with placeholder cases goes to `examples/contracts_pilot/case_matrix_template.yaml`. The
     filled dispositions and the signoff hold a customer's questions, so they default to `.parrot/research/FEAT-815/`.
-  - FEAT-704: its three deliverables move to `.parrot/research/FEAT-742/`.
+  - FEAT-704: TASK-4701 is an owner-requested manual follow-up (`manual_followups` in the index) and stays active. Its
+    three research deliverables move to `.parrot/research/FEAT-742/`; the proposal itself stays in `sdd/proposals/`.
   - `memory/dynamics/fsrs.py` points to the reference and licence that are already tracked in
     `packages/ai-parrot/tests/memory/dynamics/spikes/s1_fsrs/reference/`.
   - Other comments, docstrings and wiki pages keep the fact and drop the path. If the fact is not in the text yet, it is
@@ -335,7 +346,8 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_added_lines_numbers_and_combined_patch` | M4 | line numbers, several hunks, merge patches, text that looks like a header |
 | `test_forbidden_paths` | M4 | blocks `sdd/state/FEAT-1/x` and `.parrot/research/x`; allows both Jira folders and `sdd/tasks/e2e/` |
 | `test_email_domains` | M4 | allowed and blocked domains, SSH form, package versions such as `pkg@1.0.0.js`, generated folders |
-| `test_terms_whole_word_any_case` | M4 | matches the word in any case, not a part of another word |
+| `test_terms_whole_word_any_case` | M4 | matches the word in any case and at the end of a sentence; not a part of another word, a path, a slug or a schema name |
+| `test_term_in_generated_folder_warns` | M4 | prints a warning and exits 0; a credential in the same folder still blocks |
 | `test_finding_never_prints_the_match` | M4 | output for a term, an email and a credential contains none of them |
 | `test_rename_is_not_an_addition` | M4 | moving a file with an old match passes; adding a line with a match blocks |
 | `test_short_term_is_an_error` | M4 | exit 2, with the line number and without the term |
@@ -385,7 +397,7 @@ Synthetic names only (for example `Acme Robotics`). A real customer name must no
 - [ ] **AC5** No SDD command, skill or template writes or stages research under `sdd/state/`; the Jira intent is still staged.
 - [ ] **AC6** The spec, proposal and task templates state the self-sufficiency rule, and the packaged assets are in sync.
 - [ ] **AC7** The guard blocks an added file under `sdd/state/` outside the two Jira folders, and one under `.parrot/research/`.
-- [ ] **AC8** The guard blocks an added `sdd/` line that holds a credential from `env/`, an email outside the allowed domains or a private term.
+- [ ] **AC8** The guard blocks an added `sdd/` line that holds a credential from `env/`, an email outside the allowed domains or a private term in running text.
 - [ ] **AC9** The guard output names the file, line and kind of each finding and never the matched text.
 - [ ] **AC10** Text already in the repository and renamed files do not block a change.
 - [ ] **AC11** With the hook installed, a commit with a finding fails in the primary checkout and in a linked worktree.
@@ -490,9 +502,12 @@ The text files of Modules 3 and 7 have many occurrences each. Their work list is
 - **Commits built with git plumbing skip the hook.** Id reservations, Jira receipts and ledger delivery do this. Their
   paths are checked in CI.
 - **Generated folders carry author emails.** `sdd/ledger/` and `sdd/experience/` record who acted, so the email check
-  skips them; otherwise the first automatic export would break CI. The other checks still apply.
-- **Names in code paths.** When a private term is also part of a package or file name, documents cannot cite that path.
-  The operator chooses the terms with this in mind.
+  skips them; otherwise the first automatic export would break CI. For the same reason a private term there only warns.
+  Credentials still block.
+- **Names in slugs stay visible.** The guard accepts a customer name inside a path, a branch or a schema name. New
+  features should choose neutral slugs.
+- **Existing features named after a customer.** Their documents mention the name in running text, so new lines there are
+  blocked until they are reworded.
 - **Changing §5 of FEAT-670 changes its criteria digest.** If its index stores one, the reviewed remap in
   `/sdd-task` applies.
 - **Agent files are protected in sandboxed sessions.** `.claude/agents/` and git hooks are changed from the host.
@@ -525,7 +540,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:18b53663d6ba512c6e8e235e9ef0b022f4e91a695b506a931901d8af4c1711de evaluation_digest=sha256:415b5b7a1ab815de7a899c569a7a31bc4a8cab63387eca6540e69067d68b4468 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c1e001c1253bcd830907252c495da4ac9e652e5a64d2309517cc7cfab5b9c953 evaluation_digest=sha256:25166b4de4697dc19b7fbc155ef8148f81588fad0bc1c981d117abda0cc257ca rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -574,10 +589,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:415b5b7a1ab815de7a899c569a7a31bc4a8cab63387eca6540e69067d68b4468",
+  "evaluation_digest": "sha256:25166b4de4697dc19b7fbc155ef8148f81588fad0bc1c981d117abda0cc257ca",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:18b53663d6ba512c6e8e235e9ef0b022f4e91a695b506a931901d8af4c1711de",
+  "input_digest": "sha256:c1e001c1253bcd830907252c495da4ac9e652e5a64d2309517cc7cfab5b9c953",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -604,9 +619,9 @@ Coverage:
 
 - [x] Must research be shared between machines? — *Resolved by the user*: no; a private repository is created if it is ever needed.
 - [x] Where do E2E plans live? — *Resolved in PR #2507*: `sdd/tasks/e2e/<feature-slug>.md`.
-- [ ] Which customer names go into the private terms list and the `SDD_PRIVATE_TERMS` secret? They are set outside the repository, before Module 6 is useful. — *Owner: Jesus Lara*
-- [ ] Should the ledger and experience exports stop publishing author emails? This spec only exempts them. — *Owner: Jesus Lara*
-- [ ] FEAT-704 may be closed, but TASK-4701 is still active: move its paths, or close the task? — *Owner: Jesus Lara*
+- [x] Which customer names go into the private terms list? — *Resolved by the user*: the list was agreed and is kept in the operator's `.parrot/private-terms.txt`; it is not repeated here. The `SDD_PRIVATE_TERMS` repository secret gets the same list when Module 6 lands.
+- [x] Should the ledger and experience exports stop publishing author emails? — *Resolved by the user*: no, that is acceptable; the email check skips those folders.
+- [x] FEAT-704 is closed, but TASK-4701 is still active: move its paths, or close the task? — *Resolved by review*: it is a deliberate follow-up for FEAT-742, so it stays active and Module 7 moves its paths.
 
 ---
 
@@ -645,3 +660,4 @@ Status: skipped (no accepted exploration document; the spec was written from the
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-30 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-30 | Jesus Lara | Open questions resolved; private terms count only in running text and only warn in generated folders; approved |
