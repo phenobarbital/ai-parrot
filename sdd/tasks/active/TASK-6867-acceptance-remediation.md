@@ -96,6 +96,8 @@ Use `parrot sdd ids reserve --kind task` from the base checkout per `packages/ai
 
 ### Pattern to Follow
 
+Write `acceptance_rounds` with exactly the event schema in spec §2 (Remediation history), append-only; TASK-6866 reads it.
+
 Needs check_acceptance and check_graph for prospective ownership from TASK-6864. Needs ConvergenceReport, HostVerification and the converge.py dispatcher from TASK-6866.
 
 ### Key Constraints

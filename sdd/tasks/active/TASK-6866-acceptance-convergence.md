@@ -110,6 +110,14 @@ Decisions approved by the owner (spec §2):
 - **Freshness.** `runs[]` has no ordering: a failure in the current input wins over any pass there. A failure
   recorded in the index's `acceptance_rounds` is superseded only by a `source: host` pass whose `head_sha`
   equals the evaluated HEAD.
+- **Deferred checks.** Each run carries `check_ids[]`. A deferred check is cleared only by a `source: host` pass
+  at the evaluated HEAD that lists its `check_id`.
+- **History.** Read `acceptance_rounds` with the event schema in spec §2 (Remediation history). Reject an event
+  with other keys as invalid. Never write it.
+- **Encoding and shapes.** Follow spec §2 (Encoding and report shape) exactly: digests, row, action and
+  diagnostic keys, obligation key, file-evidence and stale rules.
+- **Task records.** Real records usually have several attempts and a selector-built argv, so they will often be
+  unevidenced. That is intended: warn, and do not loosen the matching rule.
 - **File evidence.** Use `parse_declared_files` for each task's declared CREATE and MODIFY paths.
 
 ### References in Codebase
@@ -227,17 +235,5 @@ Use the test cases and fixtures in the file blocks above. Test immutable replay,
 
 ## Completion Note
 
-**Blocked — needs an owner decision (orchestrator note, 2026-12-29, execution f0f3240c).** Nothing was
-implemented. An earlier blocker on required check identity, run freshness and a missing import was resolved by the
-owner; see Key Constraints and spec §2. Two attempts (codex gpt-6.1-terra, then gpt-6.2-sol) then stopped on:
-
-1. **Deferred check binding.** A run carries `command_sha`, `head_sha` and `source`, so a pass cannot be tied to
-   a deferred test or suite `check_id`.
-   Proposed: each host run also lists `check_ids[]`; a deferred check is cleared only by a host pass at the
-   evaluated HEAD that lists its ID.
-2. **`acceptance_rounds` schema.** Spec §2 and `sdd/WORKFLOW.md` describe the contents but name no JSON fields.
-   TASK-6866 reads it and TASK-6867 writes it.
-   Proposed: an append-only event array with `event` (assigned or rechecked), `round`, `report_id`, `index_sha`,
-   `evidence_sha`, `obligation_key`, `criterion`, `original_task_id`, `check_id` (null for a missing owner),
-   `task_ids[]`, `attempt_fingerprint`, `outcome` (failed, passed or null) and `followup_report_id`. An
-   obligation stays open until its latest event is a `rechecked` with `outcome: passed`.
+(Pending. Earlier blockers on check identity, freshness, a missing import, deferred check binding and the
+history schema were resolved by the owner on 2026-12-29; see Key Constraints and spec §2.)
