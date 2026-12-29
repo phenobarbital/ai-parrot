@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from parrot.sdd.scripts import close_task
+from parrot.sdd.scripts.check_task_graph import check_graph
 from scripts.sdd.brief_meta import BriefMeta, emit_brief_frontmatter, parse_brief, write_brief_index
 from scripts.sdd.ensure_worktree import main
 
@@ -82,3 +84,42 @@ def test_brief_scaffold_round_trip(tmp_git_repo: Path, capsys, monkeypatch) -> N
         text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_plan_scaffold_round_trip(tmp_git_repo: Path, capsys, monkeypatch) -> None:
+    """FEAT-1092 AC2: worktree → plan + one-task index → graph clean → closed in place."""
+    monkeypatch.chdir(tmp_git_repo)
+    assert main(["--slug", "demo-fix", "--brief-key", "abc123", "--base-branch", "dev", "--json"]) == 0
+    wt = Path(json.loads(capsys.readouterr().out)["path"])
+
+    text = (_ROOT / "sdd/templates/plan.md").read_text(encoding="utf-8")
+    for placeholder, value in {
+        "<slug>": "demo-fix",
+        "<key>": "abc123",
+        "<base_branch>": "dev",
+        "<source_type>": "text",
+        "<source_ref>": "demo",
+        "<source_url>": "null",
+        "<created>": '"2026-12-29"',
+        "<path/to/file>": "README.md",
+        "<path/to/test_file.py>": "tests/test_demo.py",
+    }.items():
+        text = text.replace(placeholder, value)
+    plan = wt / "sdd/briefs/demo-fix.plan.md"
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text(text, encoding="utf-8")
+
+    meta = parse_brief(plan)
+    task = {"id": "HOTFIX-abc123-1", "slug": "demo-fix", "title": "Demo fix", "file": meta.brief_path}
+    index = write_brief_index(meta, [task], wt)
+    header = json.loads(index.read_text(encoding="utf-8"))
+    assert header["spec"] == header["tasks"][0]["file"] == "sdd/briefs/demo-fix.plan.md"
+
+    report = check_graph(index, wt)
+    assert report.errors == [], report.errors
+
+    monkeypatch.chdir(wt)
+    monkeypatch.setattr(close_task, "_emit_task_closed", lambda *_args: None)
+    assert close_task.main(["HOTFIX-abc123-1", "demo-fix", "verified"]) == 0
+    assert "**Status**: done" in plan.read_text(encoding="utf-8").splitlines()
+    assert json.loads(index.read_text(encoding="utf-8"))["tasks"][0]["status"] == "done"
