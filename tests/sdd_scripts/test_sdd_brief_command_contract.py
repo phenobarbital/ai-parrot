@@ -114,7 +114,8 @@ def test_plan_lane_is_documented() -> None:
         assert token in page, token
     assert "FILL IN" not in page
     row = next(
-        line for line in (root / "docs/sdd/WORKFLOW.md").read_text(encoding="utf-8").splitlines()
+        line
+        for line in (root / "docs/sdd/WORKFLOW.md").read_text(encoding="utf-8").splitlines()
         if line.startswith("| `/sdd-brief <source>` |")
     )
     assert "--plan" in row
