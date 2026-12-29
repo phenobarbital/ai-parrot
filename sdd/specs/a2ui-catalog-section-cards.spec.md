@@ -53,7 +53,7 @@ The catalog is the contract between the design agent, Report Builder (authoring 
 - G3. `meta` (head note) on the same four components: a short template filled by the renderer from an aggregate of the
   component's rows (or of another component's rows, the `KPICard.aggregate` contract) and from row counts, so it
   follows cross-filters.
-- G4. `totalLabel` accepted on `style: "ledger"` tables, and a `TableColumn.shareOfTotal` flag whose total cell reads
+- G4. `totalLabel` accepted on `style: "ledger"` tables, and a `TableColumn.shareOf` reference whose total cell reads
   100%.
 - G5. `pointClick` on `Chart` `variant: "split"`, one event per segment.
 - G6. Each addition ships behind its own closed gate (the catalog's pattern) and all open in one export that bumps the
@@ -75,7 +75,7 @@ The catalog is the contract between the design agent, Report Builder (authoring 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:2e08db49f731ad9218fd1523a13f07ba01677bd51bfdc91474a7fe39367b3603 evaluation_digest=sha256:e7e49e51dc279d50b3c2de154c61593b3728289b8eeff605c5ce1283770e0f71 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:fec5bc7bef7100ded585720ad24d74f7c24467dc57b0f7379adce2dc9a9d2951 evaluation_digest=sha256:c2d60cc98912df816f2488646f03af1a1b9749dfcde3eebd21e6e962b89a9c0a rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
 
@@ -127,9 +127,12 @@ All five additions follow the mechanics FEAT-984/985/1091 established:
 **Ledger share total** (gate `ledger-share-total`):
 - `totalLabel` is accepted on `style: "ledger"` (still on grouped, pivot behind `dashboard-parity`). A ledger always
   draws its total row (`totalRow` keeps its default `true`); grouped/pivot behaviour is unchanged.
-- `TableColumn.shareOfTotal: boolean`: the column is a share of the whole. Its cells keep their own values and
-  `format`; the total cell shows the whole as 100% in that column's format. Other percent columns are still never
-  summed. Meaningful only with a total row; on another style it is dropped with a finding. Only numeric columns.
+- `TableColumn.shareOf: "<column>"` (Emmanuel, 2026-12-29, design research S7): the column is the share of the
+  named base column. The renderer computes each cell as `row[base] / Σ base` over the rows **after filters** and shows
+  it as a percent; the total cell reads 100%. So the shares always add to the whole, also after a cross-filter. The
+  column's own values in the data (if any) are ignored; the base must be another numeric column of the table. Other
+  percent columns are still never summed. Meaningful only with a total row; on a style other than `ledger` (and a
+  variant other than `grouped`) it is dropped with a finding.
 
 **Split click** (gate `split-click`): `Chart` `variant: "split"` emits `pointClick` (never `blankClick`, never drill).
 Payload: `category` = the segment label (the row's `x` value, or the series name when one row is split by series),
@@ -153,8 +156,8 @@ export.py ──► spec/parrot_catalog.json + version.lock (1.10.0) ──► v
 | Existing Component | Integration Type | Notes |
 |---|---|---|
 | `catalog/parrot/_interactions.py` | extends | 5 gate constants, `GATED_COMPONENTS["Section"]`, `offered_schema` strips, `ENABLED_FEATURES` at release |
-| `catalog/_conformance.py` | extends | head-prop checks, ledger `totalLabel`, `shareOfTotal` placement, split `pointClick` |
-| `catalog/parrot/chart.py`, `datatable.py`, `infocard.py` | extends | hand-added `icon`/`meta` (+ `shareOfTotal` on TableColumn), guide segments |
+| `catalog/_conformance.py` | extends | head-prop checks, ledger `totalLabel`, `shareOf` placement, split `pointClick` |
+| `catalog/parrot/chart.py`, `datatable.py`, `infocard.py` | extends | hand-added `icon`/`meta` (+ `shareOf` on TableColumn), guide segments |
 | `catalog/base.py` | modifies | `BasicNode.children` accepts id strings; `to_components` passes them through; version at release |
 | `catalog/parrot/__init__.py` | modifies | import `section` so it registers |
 | navigator-svelte / navigator-report-builder | depend on | vendor the 1.10.0 artifact (their specs) |
@@ -174,7 +177,7 @@ HEAD_META_SCHEMA = {
         },
     },
 }
-# DataTable $defs.TableColumn.properties.shareOfTotal = {"type": "boolean"}
+# DataTable $defs.TableColumn.properties.shareOf = {"type": "string", "description": "base column name"}
 ```
 
 ### New Public Interfaces
@@ -191,7 +194,7 @@ component; `HEAD_ICON_SCHEMA` / `HEAD_META_SCHEMA` (see §3).
 |---|---|---|---|---|---|
 | M1: head props | R7 | `KPICard.aggregate` fn vocabulary — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/kpicard.py:147`; icon pattern `_ICON_NAME_RE` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py:535`. Nothing shared declares head props: Does NOT Exist `HEAD_META_SCHEMA` (query: `grep -rn "HEAD_META\|\"meta\"" packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/`) | G2, G3, AC1–AC4 | `_head.py` (2 schemas, 1 check fn), 2 gates, schema wiring in 3 files | ~110 |
 | M2: Section component | R7 | `register_component(allowed_children=…)` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:120`; child checks `_child_ids` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py:529`; `GATED_COMPONENTS` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py:145`. Does NOT Exist parrot `Section` (query: `grep -rn "register_component(\"Section\"" packages/ai-parrot/src/`) | G1, AC5–AC8 | `section.py` (schema, instructions, `lower`), id passthrough in `to_components` | ~120 |
-| M3: ledger share total | R7 | `totalLabel` rule — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py:413`; hand-added TableColumn props — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/datatable.py:43`. Does NOT Exist `TableColumn.shareOfTotal` (query: `grep -rn shareOfTotal packages/ai-parrot/src/`) | G4, AC9–AC10 | allowed-variant branch + one TableColumn prop + gate. | ~35 |
+| M3: ledger share total | R7 | `totalLabel` rule — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py:413`; hand-added TableColumn props — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/datatable.py:43`. Does NOT Exist `TableColumn.shareOf` (query: `grep -rn shareOf packages/ai-parrot/src/`) | G4, AC9–AC10 | allowed-variant branch + one TableColumn prop + gate. | ~35 |
 | M4: split click | R7 | tiles exception — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py:952`. Does NOT Exist split `pointClick` (query: `grep -n split_click packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py`) | G5, AC11 | one more allowed variant + gate. | ~15 |
 | M5: guide prose | R6 | `⟦gate|…⟧` segments — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/chart.py:77` | G1–G5 | 6 segments | ~30 |
 | M6: release 1.10.0 | R6 | `ENABLED_FEATURES` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py:45`; `PARROT_CATALOG_VERSION` — verified: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py:56` | G6, AC12–AC13 | 5 gate names, version, regenerated artifact | ~10 |
@@ -281,14 +284,14 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py`, `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/datatable.py`, `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py`,
   `packages/ai-parrot/tests/outputs/a2ui/catalog/test_ledger_share_total.py` (new).
 - **Responsibility**: accept `totalLabel` on `style: "ledger"` while `ledger-share-total` is open; add
-  `TableColumn.shareOfTotal` (boolean), stripped while closed, dropped with a finding on a table whose style is not
-  `ledger` and whose variant is not `grouped`.
+  `TableColumn.shareOf` (a column name), stripped while closed; dropped with a finding when it names itself, a
+  missing or non-numeric column, or sits on a table whose style is not `ledger` and whose variant is not `grouped`.
 - **Interface Skeleton**:
   ```python
   # catalog/parrot/_interactions.py
   LEDGER_SHARE_TOTAL: Final[str] = "ledger-share-total"
   # catalog/parrot/datatable.py  (after the dateFormat line, verified: datatable.py:43)
-  DATATABLE_SCHEMA["$defs"]["TableColumn"]["properties"]["shareOfTotal"] = {"type": "boolean", "description": "..."}
+  DATATABLE_SCHEMA["$defs"]["TableColumn"]["properties"]["shareOf"] = {"type": "string", "description": "..."}
   # catalog/_conformance.py  (modifies the totalLabel branch at _conformance.py:413)
   ```
 
@@ -306,7 +309,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 ### Module 5: Guide prose
 - **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/chart.py`, `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/datatable.py`, `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/infocard.py`, `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/section.py`.
 - **Responsibility**: one `⟦gate|…⟧` segment per addition in the guide style: when to use a Section and what it may
-  hold, `icon`, `meta` with the two examples of §2, ledger `totalLabel` + `shareOfTotal`, split `pointClick`.
+  hold, `icon`, `meta` with the two examples of §2, ledger `totalLabel` + `shareOf`, split `pointClick`.
 
 ### Module 6: Release 1.10.0
 - **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py`, `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/base.py`, `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json`,
@@ -336,7 +339,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_section_strip_components` | M2 | a closed or unknown Section prop is repaired (Section in `STRIP_COMPONENTS`) |
 | `test_to_components_passes_id_strings` | M2 | a str in `children` is kept verbatim and never walked |
 | `test_ledger_total_label` | M3 | `totalLabel` accepted on `style: ledger` when open, refused when closed |
-| `test_share_of_total_placement` | M3 | `shareOfTotal` stripped while closed; dropped with a finding off ledger/grouped |
+| `test_share_of_reference` | M3 | `shareOf` stripped while closed; dropped with a finding when it names itself, a missing or non-numeric column, or sits off ledger/grouped; kept when valid |
 | `test_split_point_click` | M4 | `pointClick` accepted on `variant: split` when open; `blankClick` still refused; refused when closed |
 
 ### Integration Tests
@@ -390,8 +393,9 @@ Synthetic nodes only: a Section with a Chart, a DataTable and a Row of three KPI
 - [ ] **AC8** `Section` declares no events.
 - [ ] **AC9** With `ledger-share-total` open, `totalLabel` is accepted on `style: "ledger"`; closed, it is refused as
       today.
-- [ ] **AC10** `TableColumn.shareOfTotal` is a boolean, stripped while its gate is closed and dropped with a finding off
-      ledger/grouped tables.
+- [ ] **AC10** `TableColumn.shareOf` names another numeric column of the table; it is stripped while its gate is closed
+      and dropped with a finding when invalid or off ledger/grouped tables. The guide states that the renderer computes
+      the shares from the base column after filters and the total reads 100%.
 - [ ] **AC11** With `split-click` open, `pointClick` is accepted on `variant: "split"`; `blankClick` stays refused;
       closed, `pointClick` is refused as today.
 - [ ] **AC12** At release, the five gates are in `ENABLED_FEATURES`, `PARROT_CATALOG_VERSION == "1.10.0"`, and
@@ -474,7 +478,7 @@ class NarrativeComponent:  # :220 — SCHEMA / INSTRUCTIONS / lower(component, d
 - ~~parrot `Section` component~~ — catalog 1.9.0 lists AudioPlayer…Video, no Section (query: `grep -rn "register_component(\"Section\"" packages/ai-parrot/src/`).
 - ~~`icon` on Chart / DataTable / InfoCard~~ — only KPICard has `icon` (query: `grep -n "\"icon\"" catalog/parrot/{chart,datatable,infocard}.py`).
 - ~~`HEAD_META_SCHEMA` / a head `meta` prop~~ — none (query: `grep -rn "HEAD_META\|\"meta\"" catalog/parrot/`; Narrative's `meta` is a plain string, unrelated).
-- ~~`TableColumn.shareOfTotal`~~ — not in the model nor the hand-added TableColumn props.
+- ~~`TableColumn.shareOf`~~ — not in the model nor the hand-added TableColumn props.
 - ~~`pointClick` on `variant: "split"`~~ — refused at `_conformance.py:952`.
 - ~~`totalLabel` on ledger tables~~ — refused at `_conformance.py:413` ("needs variant 'grouped'").
 - ~~id strings in `BasicNode.children`~~ — today only `BasicNode` objects or a `ChildTemplate`.
@@ -565,7 +569,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:2e08db49f731ad9218fd1523a13f07ba01677bd51bfdc91474a7fe39367b3603 evaluation_digest=sha256:e7e49e51dc279d50b3c2de154c61593b3728289b8eeff605c5ce1283770e0f71 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:fec5bc7bef7100ded585720ad24d74f7c24467dc57b0f7379adce2dc9a9d2951 evaluation_digest=sha256:c2d60cc98912df816f2488646f03af1a1b9749dfcde3eebd21e6e962b89a9c0a rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -612,10 +616,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:e7e49e51dc279d50b3c2de154c61593b3728289b8eeff605c5ce1283770e0f71",
+  "evaluation_digest": "sha256:c2d60cc98912df816f2488646f03af1a1b9749dfcde3eebd21e6e962b89a9c0a",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:2e08db49f731ad9218fd1523a13f07ba01677bd51bfdc91474a7fe39367b3603",
+  "input_digest": "sha256:fec5bc7bef7100ded585720ad24d74f7c24467dc57b0f7379adce2dc9a9d2951",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -634,19 +638,17 @@ Coverage:
 - [x] How the title note is defined — *Resolved in brainstorm*: a template filled from the data (aggregate of a column or row counts), not a static string. (→ §2 `meta`, AC3–AC4)
 - [x] Split-bar click — *Resolved in brainstorm*: each segment emits its own `pointClick`; the duplicate Completed KPI goes. (→ M4, AC11)
 - [x] KPIs of a section on the phone — *Resolved in brainstorm*: stacked one per line; a row from `sm` up. (renderer spec; catalog allows a `Row` child)
-- [x] Ledger "100%" — *Resolved in brainstorm*: the author marks a share-of-total column; other % columns are still never summed. (→ M3 `shareOfTotal`, AC10)
+- [x] Ledger "100%" — *Resolved in brainstorm*: the author marks a share-of-total column; other % columns are still never summed. (→ M3 `shareOf`, AC10)
 - [x] Equal heights — *Resolved in brainstorm*: stretch the card to the tallest of its row; content stays at the top. (renderer spec; no catalog prop)
 - [x] Widget menus inside a section — *Resolved in brainstorm*: each inner chart/table keeps a small ⋮. (children keep their own props; AC8)
 - [x] Inner subtitles — *Resolved in brainstorm*: charts/tables keep their title as a small subtitle (with their note); KPIs show only their label. (renderer spec; children keep `title`/`meta`)
 - [x] Looks — *Resolved in brainstorm*: sections work in every look; v2 styles them like the mock. (no look-specific prop in the catalog)
 - [ ] Equal heights in the v1 look too, or v2 only? — *Owner: Emmanuel* (renderer spec)
-- [ ] Juan accepts the `Section` / `icon` / `meta` / `shareOfTotal` / split-click catalog contract — *Owner: Juan*
+- [ ] Juan accepts the `Section` / `icon` / `meta` / `shareOf` / split-click catalog contract — *Owner: Juan*
 - [ ] Release timing of ai-parrot with catalog 1.10.0 — *Owner: Juan / Jesús*
 - [ ] Merge order: svelte `fix/epson-thermometer-tiles` and RB #168 before this initiative's renderer/port work — *Owner: Juan*
-- [ ] Q-S7. Share-of-total under filters: the port's `% to Total` cells are precomputed against the unfiltered whole, so
-  after a cross-filter the cells no longer add to 100 while the total cell reads 100%. Keep `shareOfTotal` as a
-  display flag (accept the mismatch, document it), or switch to `shareOf: "<column>"` so the renderer computes each
-  share from a base column and it always follows filters? — *Owner: Emmanuel* (from design research S7)
+- [x] Q-S7. Share-of-total under filters — *Owner: Emmanuel (2026-12-29)*: `shareOf: "<column>"`; the renderer
+  computes each share from the base column after filters, so it always adds to 100%. (→ §2 Ledger share total, M3, AC10)
 
 ---
 
@@ -663,13 +665,13 @@ Coverage:
 | S4 | Centralize head props, keep icon validation (api) | CONFIRM | one `_head.py`; head icons need `<prefix>:<name>`; KPICard.icon untouched; icon carried on Card metadata in lowering | §2, M1, M2 |
 | S5 | Gate Section and add it to conformance stripping (risk) | CONFIRM | `GATED_COMPONENTS` + `STRIP_COMPONENTS` (`_conformance.py:103`) | §2, §6, §4 |
 | S6 | Extend `totalLabel` for ledger, define `totalRow` (api) | CONFIRM | ledger keeps `totalRow` default true; grouped/pivot unchanged | §2 Ledger |
-| S7 | Share-of-total units and filter behaviour (api) | ESCALATE | precomputed shares stop adding to 100 under filters; display flag vs computed `shareOf` is a product call | §8 Q-S7 |
+| S7 | Share-of-total units and filter behaviour (api) | CONFIRM (after ESCALATE) | Emmanuel chose `shareOf: "<column>"`: shares computed from a base column after filters | §2 Ledger share total, M3, §8 Q-S7 |
 | S8 | Split pointClick payload + validator + guide (api) | CONFIRM | payload, `_variant_problem`, guide sentence and interactions schema change together | §2 Split click, M4 |
 | S9 | Closed/open artifact pattern for 1.10.0 (risk) | CONFIRM | separate gates; `test_export_artifact.py` updated at M6 | §4, §6 |
 | S10 | Surface-level conformance tests (testing) | CONFIRM | root → Section → children graph tests in `test_catalog.py` + new files | §4 |
 | S11 | Reuse Infographic/Report descriptors (alternative) | REJECT | they inline descriptors and lose independent flat ids/interactions the RB surface needs | — |
 
-Summary: **9** confirmed · **1** rejected · **1** escalated.
+Summary: **10** confirmed (S7 after escalation to Emmanuel) · **1** rejected · **0** open.
 
 ---
 
