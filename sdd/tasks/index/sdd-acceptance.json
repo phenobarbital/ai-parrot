@@ -43,7 +43,7 @@
     {
       "id": "TASK-6862",
       "slug": "acceptance-criteria",
-      "title": "Parse numbered criteria and calculate the §5 digest",
+      "title": "Parse numbered criteria and calculate the \u00a75 digest",
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
@@ -100,7 +100,7 @@
         "TASK-6862"
       ],
       "parallel": true,
-      "parallelism_notes": "Needs canonical_id and parse_criteria for §5 and Covers from TASK-6862.",
+      "parallelism_notes": "Needs canonical_id and parse_criteria for \u00a75 and Covers from TASK-6862.",
       "acceptance_criteria": [
         "AC3",
         "AC4"
@@ -224,7 +224,7 @@
       "started_at": "2026-12-29T12:42:35+00:00",
       "completed_at": "2026-12-29T14:45:47+00:00",
       "file": "sdd/tasks/completed/TASK-6868-acceptance-cli.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6869",
@@ -272,7 +272,7 @@
         "TASK-6869"
       ],
       "parallel": true,
-      "parallelism_notes": "Needs test_mapping_matrix to check the authoring examples from TASK-6865. Needs registered spec criteria invocation and wheel scenarios from TASK-6868. Needs new numbered §5, Covers line and index schema from TASK-6869.",
+      "parallelism_notes": "Needs test_mapping_matrix to check the authoring examples from TASK-6865. Needs registered spec criteria invocation and wheel scenarios from TASK-6868. Needs new numbered \u00a75, Covers line and index schema from TASK-6869.",
       "acceptance_criteria": [
         "AC1",
         "AC2",
@@ -284,7 +284,7 @@
       "started_at": "2026-12-29T15:05:55+00:00",
       "completed_at": "2026-12-29T15:09:57+00:00",
       "file": "sdd/tasks/completed/TASK-6870-acceptance-authoring.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6871",
@@ -358,12 +358,12 @@
       "started_at": "2026-12-29T12:42:35+00:00",
       "completed_at": "2026-12-29T16:38:35+00:00",
       "file": "sdd/tasks/completed/TASK-6872-acceptance-workflow-tests.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6873",
       "slug": "acceptance-documentation",
-      "title": "Documentation — wiki/sdd-tooling/sdd/acceptance.md",
+      "title": "Documentation \u2014 wiki/sdd-tooling/sdd/acceptance.md",
       "feature_id": "FEAT-1093",
       "feature": "sdd-acceptance",
       "spec": "sdd/specs/sdd-acceptance.spec.md",
