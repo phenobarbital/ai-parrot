@@ -38,7 +38,7 @@ FEATURE_REACTIONS: Final[dict[str, frozenset[str]]] = {
 # shipped the overlay chain (openOverlay/back, DataTable cellClick, Map featureClick/blankClick).
 # parrot-catalog 1.8.0 opens ratio-subtotals, grouped-interactions, micro-charts (FEAT-984 TASK-6167/6168/6169),
 # map-regions (FEAT-982 TASK-6175) and drill, tabs, selection (FEAT-983 TASK-6181/6182/6183) in ONE export; the
-# first-shot measurement prerequisite was waived by Juan on 2026-12-06.
+# first-shot measurement prerequisite was waived on 2026-12-06.
 # parrot-catalog 1.9.0 opens map-parity, report-parity and dashboard-parity (FEAT-985 TASK-6201, carried out by
 # FEAT-1091 TASK-6853) plus thermometer-targets and category-tiles (FEAT-1091) in ONE export, after navigator-svelte
 # FEAT-1099, FEAT-1098 and FEAT-1171 rendered all five.
