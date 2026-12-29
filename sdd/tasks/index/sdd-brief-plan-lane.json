@@ -142,7 +142,7 @@
       "feature_id": "FEAT-1092",
       "feature": "sdd-brief-plan-lane",
       "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -154,8 +154,9 @@
       "parallelism_notes": "names sdd/templates/plan.md from TASK-6856, the .plan.md path of BriefMeta.brief_path from TASK-6855, and runs jira prepare on a plan, accepted since TASK-6858 (jira_auto.py)",
       "assigned_to": null,
       "started_at": "2026-12-29T12:40:30+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6860-sdd-brief-plan-lane-procedure.md"
+      "completed_at": "2026-12-29T12:41:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6860-sdd-brief-plan-lane-procedure.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6861",
