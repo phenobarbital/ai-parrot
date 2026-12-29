@@ -104,7 +104,7 @@
       "feature_id": "FEAT-1092",
       "feature": "sdd-brief-plan-lane",
       "spec": "sdd/specs/sdd-brief-plan-lane.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -112,8 +112,9 @@
       "parallelism_notes": "No dependency: only the suffix check in jira_auto.py changes; lane is ignored by parse_brief when absent.",
       "assigned_to": null,
       "started_at": "2026-12-29T00:23:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6858-jira-intent-plan-source.md"
+      "completed_at": "2026-12-29T00:37:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6858-jira-intent-plan-source.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6859",
