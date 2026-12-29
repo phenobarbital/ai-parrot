@@ -1,0 +1,122 @@
+"""FEAT-1089 review fixes: one regression test per major ledger issue."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiohttp import web
+from navigator_session.conf import SESSION_OBJECT, SESSION_REQUEST_KEY, SESSION_STORAGE
+
+from parrot.auth.permission import PermissionContext, UserSession
+from parrot.tools.manager import ToolManager, protected_dispatch
+
+
+class _Request(dict):
+    app: dict = {}
+
+
+def _context() -> PermissionContext:
+    return PermissionContext(session=UserSession(user_id="alice", tenant_id="org-a", roles=frozenset()))
+
+
+@pytest.mark.asyncio
+async def test_websocket_mcp_awaits_authentication():
+    """issue:0936372e2864 — an accepted request reaches the info document, not a coroutine."""
+    from parrot.mcp.transports.websocket import WebSocketMCPServer
+
+    server = MagicMock()
+    server._authenticate_request = AsyncMock(return_value=None)
+    server.tools = {}
+    server.ws_path = "/ws"
+    server.config = SimpleNamespace(name="s", version="1", description="d", base_path="/mcp")
+
+    response = await WebSocketMCPServer._handle_info(server, MagicMock())
+
+    assert isinstance(response, web.Response)
+    server._authenticate_request.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored,live", [(None, False), ({"user_id": "alice"}, True)])
+async def test_stream_turn_reloads_the_cookie_session(stored, live):
+    """issue:48980187bb63 — a logged-out session does not survive on the handshake request."""
+    from parrot.handlers.stream import StreamHandler
+
+    storage = MagicMock()
+    storage.load_session = AsyncMock(return_value=stored)
+    request = _Request({SESSION_STORAGE: storage, SESSION_OBJECT: {"user_id": "alice"}, SESSION_REQUEST_KEY: {}})
+
+    assert await StreamHandler()._reload_session(request) is live
+    assert request.get(SESSION_OBJECT) == stored
+
+
+@pytest.mark.asyncio
+async def test_stream_turn_fails_closed_when_the_session_cannot_be_read():
+    from parrot.handlers.stream import StreamHandler
+
+    storage = MagicMock()
+    storage.load_session = AsyncMock(side_effect=RuntimeError("redis down"))
+
+    assert await StreamHandler()._reload_session(_Request({SESSION_STORAGE: storage})) is False
+
+
+@pytest.mark.asyncio
+async def test_permission_is_checked_again_after_a_confirmation_wait():
+    """issue:a3e4201a0e34 — a revocation during the human wait stops the tool body."""
+    ran: list[str] = []
+    revoked = False
+
+    async def _tool() -> str:
+        ran.append("ran")
+        return "ok"
+
+    async def _confirm(**kwargs):
+        nonlocal revoked
+        revoked = True
+        return SimpleNamespace(allowed=True, parameters=None, status="confirmed", reason="")
+
+    async def _check(name: str) -> None:
+        if revoked:
+            raise PermissionError("revoked")
+
+    tools = ToolManager()
+    tools.register_tool(name="t", description="t", input_schema={"type": "object", "properties": {}}, function=_tool)
+    tools.set_confirmation_guard(SimpleNamespace(confirm=_confirm))
+
+    with protected_dispatch(_context(), _check), pytest.raises((PermissionError, ValueError)):
+        await tools.execute_tool("t", {})
+
+    assert ran == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "evaluator,status",
+    [
+        (None, 503),
+        (SimpleNamespace(check_access=MagicMock(side_effect=RuntimeError("down"))), 503),
+        (SimpleNamespace(check_access=MagicMock(return_value=SimpleNamespace())), 503),
+        (SimpleNamespace(check_access=MagicMock(return_value=SimpleNamespace(allowed=False))), 403),
+        (SimpleNamespace(check_access=MagicMock(return_value=SimpleNamespace(allowed=True))), None),
+    ],
+)
+async def test_studio_gate_fails_closed(evaluator, status):
+    """issue:a88e74a3460c — only an explicit allow opens a Studio mutation."""
+    from parrot.handlers.studio._base._pbac import _StudioPbacMixin
+
+    view = _StudioPbacMixin()
+    view.logger = MagicMock()
+    view._get_pbac_evaluator = lambda: evaluator
+    view._build_eval_context = AsyncMock(return_value=object())
+    view.json_response = lambda body, status=200: status
+
+    assert await view._pbac_gate("agents", "astudio:agents:create") == status
+
+
+def test_infographic_service_resource_is_one_the_pbac_helper_accepts():
+    """issue:4ea4d2a4aa46 — the helper refuses "*"."""
+    from parrot.handlers.infographic import _SERVICE_RESOURCE
+
+    assert _SERVICE_RESOURCE not in ("", "*")

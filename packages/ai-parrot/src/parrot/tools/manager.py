@@ -2273,8 +2273,11 @@ class ToolManager(MCPToolManagerMixin):
             # FEAT-1089: a protected turn is checked before anything else can have an
             # effect (guardrails, grants, confirmation, the tool body).
             binding = _protected_dispatch.get()
+            # The policy may name the tool or the registry alias used to call it: check both.
+            checked_names = tuple(dict.fromkeys((getattr(tool, "name", tool_name), tool_name)))
             if binding is not None:
-                permission_context = await binding.authorize(getattr(tool, "name", tool_name), permission_context)
+                for checked_name in checked_names:
+                    permission_context = await binding.authorize(checked_name, permission_context)
 
             # === TOOL_CALL guardrail pipeline (FEAT-406) ===
             # Policy-based pre-execution denial (e.g. PBAC). Runs FIRST —
@@ -2365,6 +2368,10 @@ class ToolManager(MCPToolManagerMixin):
                     if confirm_decision.parameters is not None:
                         # Use the (possibly edited and re-validated) parameters
                         parameters = confirm_decision.parameters
+                    # The human wait may outlast the grant: check again before the body runs.
+                    if binding is not None:
+                        for checked_name in checked_names:
+                            await binding.authorize(checked_name, permission_context)
                 # === End confirmation guard ===
 
                 # === Manager-level Layer 2 resolver check (FEAT-474 G1/G3) ===
@@ -2531,6 +2538,11 @@ class ToolManager(MCPToolManagerMixin):
                 if refusal is not None:
                     return refusal
                 # === End confirmation guard ===
+
+                # A grant or confirmation wait may outlast the permission: check again before the body runs.
+                if binding is not None and (self._grant_guard is not None or self._confirmation_guard is not None):
+                    for checked_name in checked_names:
+                        await binding.authorize(checked_name, permission_context)
 
                 # FEAT-1036: authorized success reuse. The lookup runs only after the grant and
                 # confirmation guards above, and only when the Layer 2 resolver and the TOOL_OUTPUT

@@ -97,7 +97,7 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
 
     async def _handle_info(self, request: web.Request) -> web.Response:
         """Return server info endpoint."""
-        auth_response = self._authenticate_request(request)
+        auth_response = await self._authenticate_request(request)
         if auth_response:
             return auth_response
 
@@ -124,7 +124,7 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
     async def _handle_websocket(self, request: web.Request) -> web.WebSocketResponse:
         """Handle WebSocket connection upgrade and message loop."""
         # OAuth authentication check
-        auth_response = self._authenticate_request(request)
+        auth_response = await self._authenticate_request(request)
         if auth_response:
             return auth_response
 

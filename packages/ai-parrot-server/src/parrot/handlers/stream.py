@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator, Dict, Optional, Set, TYPE_CHECKING
 from aiohttp import web
 from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable=E0611 # noqa
 from navigator_session import get_session
-from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_REQUEST_KEY
+from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_REQUEST_KEY, SESSION_STORAGE
 from navigator.views import BaseHandler
 from navigator_auth.conf import AUTH_MECHANISM_KEY
 from parrot.auth.session_identity import resolve_user_id
@@ -258,6 +258,35 @@ class StreamHandler(BaseHandler):
         scope = await get_scope_resolver(request.app).resolve(request)
         tenant = (scope.tenant or None) if has_installed_resolver(request.app) else None
         return identity, scope.is_superuser, tenant
+
+    async def _reload_session(self, request: web.Request) -> bool:
+        """Read a cookie session again from storage before a WebSocket turn.
+
+        ``get_session`` returns the object cached on the handshake request, so a logout
+        after the handshake is only visible by loading the stored session again.
+
+        Args:
+            request: The handshake request.
+
+        Returns:
+            False when the stored session is gone or cannot be read; True otherwise, also
+            when no session storage is installed (nothing is cached from it then).
+        """
+        storage = request.get(SESSION_STORAGE)
+        if storage is None:
+            return True
+        try:
+            session = await storage.load_session(request=request, new=False, ignore_cookie=True)
+        except Exception as exc:  # noqa: BLE001 - an unreadable session never grants a turn
+            self.logger.warning("Unable to reload the WebSocket session: %s", type(exc).__name__)
+            session = None
+        if session is None:
+            request.pop(SESSION_OBJECT, None)
+            request.pop(SESSION_REQUEST_KEY, None)
+            return False
+        request[SESSION_OBJECT] = session
+        request[SESSION_REQUEST_KEY] = session
+        return True
 
     async def _revalidate_turn(self, request: web.Request, connection: _StreamConnection) -> _StreamConnection:
         """Authorize one WebSocket turn again, never reading identity from the message.
@@ -1035,6 +1064,12 @@ class StreamHandler(BaseHandler):
                 session_id = self._client_id(data.get("session_id") or session_id, "session_id")
                 turn_id = self._client_id(data.get("message_id") or data.get("turn_id") or turn_id, "turn_id")
                 if connection.token is not None and await self._decode_token_context(request, connection.token) is None:
+                    await ws.send_json(
+                        {"type": "error", "message": "Access denied", "session_id": session_id, "turn_id": turn_id}
+                    )
+                    await ws.close(code=1008)
+                    return
+                if connection.token is None and not await self._reload_session(request):
                     await ws.send_json(
                         {"type": "error", "message": "Access denied", "session_id": session_id, "turn_id": turn_id}
                     )
