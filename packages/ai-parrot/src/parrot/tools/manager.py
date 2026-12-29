@@ -98,8 +98,7 @@ class _DispatchBinding:
         if not self.active:
             raise PermissionError("Protected turn has ended; tool dispatch denied")
         if permission_context is not None and (
-            permission_context.user_id != self.context.user_id
-            or permission_context.tenant_id != self.context.tenant_id
+            permission_context.user_id != self.context.user_id or permission_context.tenant_id != self.context.tenant_id
         ):
             raise PermissionError("Permission context does not match the protected turn identity")
         await self.check(tool_name)
