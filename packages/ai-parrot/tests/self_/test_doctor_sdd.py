@@ -27,6 +27,12 @@ def _git(root: Path, *args: str) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _host_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests describe the host path even when they run inside Claude Code's sandbox."""
+    monkeypatch.delenv("SANDBOX_RUNTIME", raising=False)
+
+
 @pytest.fixture
 def ready_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A repo satisfying EVERY C15 + rev 0.5 C23 prerequisite: bare origin with 'dev', tracked ledger, ignored
@@ -95,6 +101,18 @@ def test_ruff_check_reports_missing_ruff_with_fix(ready_repo: Path, monkeypatch:
     monkeypatch.setattr(lint, "resolve_bin", lambda name: "/opt/venv/bin/ruff")
     check = doctor._check_ruff()
     assert check.ok and "/opt/venv/bin/ruff" in check.detail
+
+
+def test_ruff_check_without_sdd_coder_is_informational(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lazy import can be absent without failing doctor."""
+    monkeypatch.setitem(sys.modules, "parrot.flows.dev_loop.sdd_coder.lint", None)
+
+    check = doctor._check_ruff()
+
+    assert check.name == "sdd: ruff"
+    assert check.ok and check.informational
+    assert check.detail == "sdd-coder modules unavailable in this build"
+    assert not check.fix
 
 
 def test_project_conventions_check_is_informational(tmp_path: Path) -> None:
@@ -468,6 +486,39 @@ def test_doctor_custom_root_scope(ready_repo: Path, tmp_path: Path, monkeypatch:
 
 
 # --- bwrap sandbox checks (OS-level, tested with mocks) ---------------------------------------------------
+
+
+def test_doctor_inside_claude_sandbox_skips_host_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip the bwrap probe and failed gh auth while still checking tool availability."""
+    monkeypatch.setenv("SANDBOX_RUNTIME", "1")
+    monkeypatch.setattr(doctor.sys, "platform", "linux")
+    executables = {"bwrap": "/usr/bin/bwrap", "gh": "/usr/bin/gh"}
+    monkeypatch.setattr(doctor.shutil, "which", executables.get)
+    auth_returncodes = iter((1, 0))
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert cmd == ["gh", "auth", "status"], "bwrap probes must not run inside the sandbox"
+        return subprocess.CompletedProcess(cmd, next(auth_returncodes), "", "")
+
+    monkeypatch.setattr(doctor.subprocess, "run", fake_run)
+
+    present, nested = doctor.check_bwrap_sandbox()
+    assert present.name == "sdd: bwrap" and present.ok
+    assert nested.name == "sdd: bwrap nested userns"
+    assert nested.ok and nested.informational and nested.detail.startswith("skipped:")
+    assert not nested.fix
+
+    unauthenticated = doctor._check_gh()
+    assert unauthenticated.name == "sdd: gh"
+    assert unauthenticated.ok and unauthenticated.informational and unauthenticated.detail.startswith("skipped:")
+    assert not unauthenticated.fix
+
+    authenticated = doctor._check_gh()
+    assert authenticated.ok and not authenticated.informational and authenticated.detail == "gh authenticated"
+
+    del executables["bwrap"]
+    (missing,) = doctor.check_bwrap_sandbox()
+    assert missing.name == "sdd: bwrap" and not missing.ok and not missing.informational
 
 
 def _proc_flag_count(argv: list[str]) -> int:

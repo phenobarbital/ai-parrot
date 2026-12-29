@@ -54,6 +54,18 @@ def test_render_welcome_all_ok() -> None:
     assert "Sandbox mode: native (Claude Code sandbox, `required`)" in markdown
 
 
+def test_render_welcome_skipped_check() -> None:
+    """A skipped nested probe shows its detail without success or OS fixes."""
+    detail = "skipped: inside Claude Code's sandbox, run doctor from a host terminal"
+    skipped = DoctorCheck(name="sdd: bwrap nested userns", ok=True, informational=True, detail=detail)
+
+    markdown = welcome.build_welcome_markdown([], [OK[0], skipped], "native")
+
+    assert f"sdd: bwrap nested userns: {detail}" in markdown
+    assert "nested Bubblewrap works" not in markdown
+    assert "```bash" not in markdown
+
+
 def test_render_welcome_bwrap_fails() -> None:
     """Failed checks render all copyable operating-system fix commands."""
     markdown = welcome.build_welcome_markdown([], FAIL, "legacy")

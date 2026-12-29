@@ -55,7 +55,10 @@ def build_welcome_markdown(actions: list[str], bwrap_checks: list[DoctorCheck], 
     if bwrap_checks:
         lines.extend(["## Sandbox Status", ""])
         failures = [check for check in bwrap_checks if not check.ok]
-        if not failures:
+        skipped = [check for check in bwrap_checks if check.ok and check.informational]
+        if not failures and skipped:
+            lines.extend([*(f"- {check.name}: {check.detail}" for check in skipped), ""])
+        elif not failures:
             lines.extend(["✅ nested Bubblewrap works", ""])
         else:
             lines.append("Nested Bubblewrap needs OS setup:")
