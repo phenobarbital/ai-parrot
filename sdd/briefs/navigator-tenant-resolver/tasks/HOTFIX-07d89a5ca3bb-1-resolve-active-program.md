@@ -117,3 +117,5 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 ## Post-review (2026-12-30)
 
 Independent code-reviewer pass over a99d87a738..de03016e65. CRITICAL fixed in d843429460: WebSocket turns no longer keep a pinned program selection. Deferred: issue:af8d90580ed8, issue:9dc5b4384b19, issue:d4388a6d5e05, issue:5f4de2dff2f8, issue:d0fa9e58c936, issue:0bcbc0b4e6c1. The fix was not re-reviewed. Final run: 153 passed, 1 failed (sandbox prerequisite, see HOTFIX-07d89a5ca3bb-2).
+
+Owner decision (2026-12-30): the broader superuser rule is limited to Studio views (0af37befa4, issue:0e252c41ca36). The adapter honours only userinfo superuser=True.
