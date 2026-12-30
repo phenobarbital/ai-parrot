@@ -19,7 +19,7 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from parrot.knowledge.wiki.ledger.events import (
     IssueKind,
@@ -33,6 +33,7 @@ from parrot.knowledge.wiki.ledger.events import (
 from parrot.knowledge.wiki.ledger.index import LedgerIndex, _decode_issue_body
 from parrot.knowledge.wiki.ledger.listing import enrich_issue_listing
 from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
+from parrot.knowledge.wiki.ledger.resolution_models import GuardedMutationResult, IssueExpectation
 from parrot.knowledge.wiki.ledger.store import LedgerCursorInvalid, LedgerStore
 from parrot.knowledge.wiki.project import (
     find_shared_root,
@@ -549,6 +550,32 @@ class LedgerService:
             async with conn.execute("SELECT body FROM pages WHERE concept_id = ?", (issue_id,)) as cur:
                 row = await cur.fetchone()
         return _decode_issue_body(row[0]) if row else None
+
+    async def issue_expectation(self, issue_id: str) -> IssueExpectation:
+        """Strictly sync and expose the last effective lifecycle revision (:meth:`LedgerIndex.issue_expectation`)."""
+        return await self.index.issue_expectation(issue_id)
+
+    async def apply_guarded_resolution(
+        self,
+        issue_id: str,
+        *,
+        expected: IssueExpectation,
+        operation_id: str,
+        action: Literal["close", "unclaim"],
+        actor: str,
+        reason: str,
+        resolved_by: str | None = None,
+    ) -> GuardedMutationResult:
+        """Compare and apply one transition atomically (:meth:`LedgerIndex.apply_guarded_resolution`)."""
+        return await self.index.apply_guarded_resolution(
+            issue_id,
+            expected=expected,
+            operation_id=operation_id,
+            action=action,
+            actor=actor,
+            reason=reason,
+            resolved_by=resolved_by,
+        )
 
     async def close_issue(
         self, issue_id: str, reason: str, actor: str, resolved_by: str | None = None, force: bool = False
