@@ -32,7 +32,7 @@ A suffix match accepts unrelated directories. An invalid daily invocation can al
 
 ### Verified Imports
 
-`from parrot.sdd.scripts.worktree_environment import repository_paths, research_root` (resolver from prerequisite). Existing Path and pytest, stdlib subprocess. Tests use the scripts.sdd.prune_intake forwarding module.
+`from parrot.sdd.scripts.worktree_environment import repository_paths, research_root` (resolver from prerequisite). `_directory_components_valid` from the same module (the M1 component check required by spec M2; verified at worktree_environment.py:332). Existing Path and pytest, stdlib subprocess. Tests use the scripts.sdd.prune_intake forwarding module.
 
 ### Existing Signatures to Use
 
