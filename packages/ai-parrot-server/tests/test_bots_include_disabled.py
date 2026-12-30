@@ -23,6 +23,8 @@ import pytest
 from aiohttp import web
 from parrot.handlers.bots import ChatbotHandler
 
+from .conftest import navigator_middleware, navigator_pdp
+
 
 def _bot(name: str, *, enabled: bool) -> SimpleNamespace:
     """Minimal BotModel-shaped stand-in for list/dict conversion.
@@ -111,30 +113,10 @@ def app_with_bots(monkeypatch, db_agents):
     monkeypatch.setattr(
         ChatbotHandler, "_registry", property(lambda self: None)
     )
-    # No app['abac'] -> _get_pbac_evaluator() naturally returns None
-    # (fail-open branch is skipped without needing a monkeypatch).
-
-    # `ChatbotHandler.get()` starts with `await self.session()`; on
-    # `AbstractModel` (navigator/views/abstract.py) that delegates to
-    # `navigator_session.get_session` — which requires a real session-storage
-    # backend wired into the app. No test in this suite exercises session
-    # contents, so stub it with a truthy stand-in (mirrors the `get_session`
-    # monkeypatch pattern in test_admin_status.py, applied at the
-    # `navigator.views.abstract` import site `AbstractModel.session()`
-    # actually uses).
-    async def _fake_get_session(request, *args, **kwargs):
-        return {"session": {}}
-
-    monkeypatch.setattr(
-        "navigator.views.abstract.get_session", _fake_get_session
-    )
-
-    @web.middleware
-    async def _mark_authenticated(request: web.Request, handler):
-        request["authenticated"] = True
-        return await handler(request)
-
-    app = web.Application(middlewares=[_mark_authenticated])
+    # A validated cookie session and a PDP granting ``agent:list`` on every agent;
+    # ``BaseView.session()`` reads the same session from the request.
+    app = web.Application(middlewares=[navigator_middleware("admin-user")])
+    app["abac"] = navigator_pdp()
     ChatbotHandler.configure(app, "/api/v1/bots")
     return app
 

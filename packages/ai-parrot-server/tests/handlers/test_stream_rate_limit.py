@@ -15,7 +15,10 @@ from aiohttp.test_utils import make_mocked_request
 from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_REQUEST_KEY
 
 from parrot.handlers.agent_rate_limit import install_agent_talk_rate_limit, resolve_agent_talk_principal
+from parrot.auth.permission import PermissionContext, UserSession
 from parrot.handlers.stream import StreamHandler, _StreamConnection
+
+from ..conftest import identify, navigator_pdp
 
 
 class _StreamingBot:
@@ -73,12 +76,19 @@ class _FakeWebSocket:
 
 def _connection(bot: _StreamingBot) -> _StreamConnection:
     """Return the trusted connection ``stream_websocket`` would resolve at the handshake."""
-    return _StreamConnection(bot=bot, user_id="alice", is_superuser=False, tenant=None)
+    identity = PermissionContext(session=UserSession(user_id="alice", tenant_id="server-tenant", roles=frozenset()))
+    return _StreamConnection(bot=bot, user_id="alice", is_superuser=False, tenant=None, identity=identity)
 
 
 def _ws_request(app: web.Application) -> web.Request:
     """Build a WebSocket route request for the fixture bot."""
     return make_mocked_request("GET", "/bots/agent/stream/ws", app=app, match_info={"bot_id": "agent"})
+
+
+def _authorized_ws_request(app: web.Application) -> web.Request:
+    """A WebSocket request whose caller may chat with the fixture bot, re-checked on every turn."""
+    app["abac"] = navigator_pdp()
+    return identify(_ws_request(app), "alice")
 
 
 def _token_auth(tokens: dict[str, tuple[str | None, dict[str, Any]]]) -> Mock:
@@ -95,7 +105,7 @@ def _token_auth(tokens: dict[str, tuple[str | None, dict[str, Any]]]) -> Mock:
 async def test_ws_rate_errors_keep_control_frames_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     """A denied stream sends one 429/503 frame, no stream work; ping and retry remain usable."""
     handler = StreamHandler()
-    request = _ws_request(web.Application())
+    request = _authorized_ws_request(web.Application())
     bot = _StreamingBot()
     connection = _connection(bot)
     guard = AsyncMock()
@@ -322,7 +332,7 @@ async def test_ws_invalid_and_control_frames_are_free(monkeypatch: pytest.Monkey
     ]
     socket = _FakeWebSocket(messages)
     monkeypatch.setattr("parrot.handlers.stream.web.WebSocketResponse", lambda **kwargs: socket)
-    request = _ws_request(app)
+    request = _authorized_ws_request(app)
 
     result = await handler.stream_websocket(request)
 

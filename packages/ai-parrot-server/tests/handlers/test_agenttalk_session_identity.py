@@ -21,6 +21,7 @@ from parrot.auth.permission import PermissionContext, UserSession
 from parrot.bots.abstract import AbstractBot
 from parrot.handlers.chat import ChatHandler
 
+from ..conftest import identify, navigator_pdp
 from .test_agenttalk_sse_stream import _post_handler, agent_module
 from .test_request_tenant_binding import _chat_handler, _unwrap
 
@@ -67,6 +68,16 @@ def _payload(stream: bool) -> dict:
     if stream:
         payload["stream"] = True
     return payload
+
+
+def _authorized_chat_handler(method_name: str):
+    """``_chat_handler`` behind the real chat gate: a validated session and a granting PDP."""
+    handler, bot, request = _chat_handler(method_name=method_name)
+    del handler._check_pbac_chatbot_access
+    identify(request, "u-test")
+    request.session = request[SESSION_OBJECT]
+    request.app["abac"] = navigator_pdp()
+    return handler, bot, request
 
 
 STREAMING = pytest.mark.parametrize("stream", [False, True], ids=["sync", "stream"])
@@ -133,7 +144,7 @@ def _stream_bot_session_setup(identity: Any):
     bot = MagicMock()
     bot.session = session
     context = SimpleNamespace(
-        connection=SimpleNamespace(bot=bot),
+        connection=SimpleNamespace(bot=bot, identity=_identity()),
         ask_kwargs={"user_id": "u1"},
         session_id="s1",
     )
@@ -236,40 +247,53 @@ async def test_testing_handler_override_identity_reaches_session(monkeypatch):
     assert calls[0]["authorized_identity"] is pc
 
 
-@pytest.mark.parametrize("hook", [True, False], ids=["hook", "no-hook"])
-async def test_agenttalk_identity_reaches_real_pdp(monkeypatch, tmp_path, hook):
-    """The join: the host identity (not the HTTP session) is what the real PDP evaluates."""
+@pytest.mark.parametrize(
+    ("session_groups", "hook_groups", "expected"),
+    [
+        (["rb_editors"], None, "runs"),
+        (["rb_editors"], ("viewers",), "bot_session_denies"),
+        (["viewers"], ("rb_editors",), "route_denies"),
+    ],
+    ids=["no-hook", "host-identity-denied", "host-identity-cannot-override-route"],
+)
+async def test_agenttalk_identity_reaches_real_pdp(monkeypatch, tmp_path, session_groups, hook_groups, expected):
+    """The join: ``bot.session`` evaluates the host identity on the real PDP, after the route's own gate."""
     (tmp_path / "agent.yaml").write_text(POLICY, encoding="utf-8")
     monkeypatch.setattr(pdp_module, "AuditLog", MagicMock)
     app = web.Application()
     pdp, _, _ = setup_pbac(app, policy_dir=str(tmp_path))
     assert pdp is not None
 
-    pc = _identity()
-
     class HostTalk(AgentTalk):
         async def _session_identity(self):
-            return pc
+            return _identity(hook_groups)
 
     handler, bot = _post_handler(monkeypatch, {"query": "q"})
     bot.name = "alpha"
     bot.logger = logging.getLogger("test-real-session")
     bot._semaphore = asyncio.Semaphore(1)
     bot.session = AbstractBot.session.__get__(bot, type(bot))
-    request = make_mocked_request("POST", "/api/v1/agents/chat/alpha", app=app, headers={"Accept": ""})
-    request["authenticated"] = True
-    request[SESSION_OBJECT] = {AUTH_SESSION_OBJECT: {"username": "sess", "user_id": 1, "groups": ["viewers"]}}
+    request = make_mocked_request(
+        "POST", "/api/v1/agents/chat/alpha", app=app, headers={"Accept": ""}, match_info={"agent_id": "alpha"}
+    )
+    identify(request, "sess", groups=session_groups)
     handler._request = request
-    if hook:
+    # The real route gate, not the offline one installed by ``_post_handler``.
+    del handler._check_pbac_agent_access
+    if hook_groups:
         handler.__class__ = HostTalk
 
-    if hook:
-        await handler.post()
-        bot.ask.assert_awaited()
-    else:
+    if expected == "bot_session_denies":
         with pytest.raises(web.HTTPUnauthorized):
             await handler.post()
         bot.ask.assert_not_awaited()
+        return
+    response = await handler.post()
+    if expected == "route_denies":
+        assert response.status == 403
+        bot.ask.assert_not_awaited()
+    else:
+        bot.ask.assert_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -313,7 +337,7 @@ async def test_dispatch_refuses_session(monkeypatch, handler_kind):
             assert set(calls[0]) <= SESSION_KWARGS and calls[0]["authorized_identity"] is None
             assert "x" not in calls[0]
     else:
-        handler, bot, request = _chat_handler(method_name="session")
+        handler, bot, request = _authorized_chat_handler("session")
         calls = _record_session(bot)
         request.json = AsyncMock(return_value=body)
         with contextlib.suppress(web.HTTPException):  # status is not part of the contract here
@@ -347,7 +371,7 @@ async def test_dispatch_strips_authorized_identity(monkeypatch, caplog, handler_
         warnings = [call.args[0] % call.args[1:] for call in handler.logger.warning.call_args_list]
         assert any("authorized_identity" in w for w in warnings)
     else:
-        handler, bot, request = _chat_handler(method_name="record")
+        handler, bot, request = _authorized_chat_handler("record")
         bot.record = record
         request.json = AsyncMock(return_value={"query": "q", **body})
         with caplog.at_level(logging.WARNING):
@@ -372,7 +396,7 @@ async def test_dispatch_strips_authorized_identity_attachment(monkeypatch, caplo
         warnings = [call.args[0] % call.args[1:] for call in handler.logger.warning.call_args_list]
         assert any(f"'{key}'" in w for w in warnings)
     else:
-        handler, bot, request = _chat_handler(method_name="record")
+        handler, bot, request = _authorized_chat_handler("record")
         bot.record = record
         handler.handle_upload = AsyncMock(return_value=(attachments, {"query": "q"}))
         with caplog.at_level(logging.WARNING):

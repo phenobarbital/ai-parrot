@@ -7,10 +7,19 @@ rest of the handler.
 """
 from __future__ import annotations
 
+import types
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_auth.abac.policies.abstract import PolicyEffect
+from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+from navigator_auth.conf import AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
+from navigator_session.conf import SESSION_OBJECT
 
 from parrot.mcp.registry import UserMCPServerConfig
 
@@ -46,10 +55,43 @@ except Exception as _import_err:
 
 
 def _make_self() -> MagicMock:
-    """Mock the AgentTalk instance (self) for method calls."""
+    """Mock the AgentTalk instance (self) for method calls.
+
+    The MCP server filter is the real one, run against a validated Navigator session
+    and a real PDP granting ``tool:execute`` on every MCP server.
+    """
+    from parrot.handlers.agent import AgentTalk
+
     handler = MagicMock()
     handler.logger = MagicMock()
+    handler.request = _authorized_request()
+    for name in ("_filter_mcp_servers_for_user", "_build_eval_context"):
+        setattr(handler, name, types.MethodType(getattr(AgentTalk, name), handler))
     return handler
+
+
+def _authorized_request():
+    """Build the request whose caller may connect to any MCP server."""
+    app = web.Application()
+    evaluator = PolicyEvaluator()
+    evaluator.load_policies(
+        [
+            ResourcePolicy(
+                name="allow_staff_mcp",
+                effect=PolicyEffect.ALLOW,
+                resources=["mcp:*"],
+                actions=["tool:execute"],
+                subjects={"groups": ["staff"]},
+            )
+        ]
+    )
+    app["abac"] = SimpleNamespace(evaluator=evaluator)
+    request = make_mocked_request("PATCH", "/api/v1/agents/chat/a", app=app)
+    request["authenticated"] = True
+    request[AUTH_MECHANISM_KEY] = "cookie"
+    userinfo = {"user_id": "user-42", "username": "user-42", "programs": ["acme"], "groups": ["staff"]}
+    request[SESSION_OBJECT] = {"user_id": "user-42", AUTH_SESSION_OBJECT: userinfo}
+    return request
 
 
 def _make_session(user_id: str | None = "user-42") -> MagicMock:

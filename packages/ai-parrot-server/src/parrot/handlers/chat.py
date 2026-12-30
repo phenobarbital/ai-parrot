@@ -408,13 +408,16 @@ class ChatHandler(SafeUploadMixin, BaseView):
             self.logger.warning(
                 "Ignoring client-supplied 'tenant' for chatbot %s (FEAT-707)", getattr(chatbot, "name", chatbot)
             )
-        if "persist_turn" in data:
-            data.pop("persist_turn")
-            self.logger.warning(
-                "Ignoring client-supplied 'persist_turn' for chatbot %s (FEAT-975)", getattr(chatbot, "name", chatbot)
-            )
+        for server_only in ("authorized_identity", "persist_turn"):
+            if server_only in data or server_only in attachments:
+                data.pop(server_only, None)
+                attachments.pop(server_only, None)
+                self.logger.warning(
+                    "Ignoring client-supplied '%s' for chatbot %s (FEAT-975)",
+                    server_only,
+                    getattr(chatbot, "name", chatbot),
+                )
         for key in (
-            "authorized_identity",
             "permission_context",
             "ctx",
             "request",
@@ -425,7 +428,6 @@ class ChatHandler(SafeUploadMixin, BaseView):
             data.pop(key, None)
             attachments.pop(key, None)
         attachments.pop("tenant", None)
-        attachments.pop("persist_turn", None)
         sanitize_search_params(data)
 
         dispatch_denial: web.HTTPException | None = None

@@ -9,10 +9,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from navigator_session.conf import SESSION_OBJECT
 
 from parrot.handlers.agents.abstract import AgentHandler
 from parrot.handlers.chat import ChatHandler
 from parrot.handlers.scope import RequestScope, resolve_request_tenant
+
+from ..conftest import identify, navigator_pdp
 
 
 class _Resolver:
@@ -108,6 +111,16 @@ def _chat_handler(*, resolver: object | None = None, method_name: str | None = N
     return handler, bot, request
 
 
+def _authorized_handler(**kwargs):
+    """``_chat_handler`` behind the real chat gate: a validated session and a granting PDP."""
+    handler, bot, request = _chat_handler(**kwargs)
+    del handler._check_pbac_chatbot_access
+    identify(request, "u-test")
+    request.session = request[SESSION_OBJECT]
+    request.app["abac"] = navigator_pdp()
+    return handler, bot, request
+
+
 async def test_resolve_request_tenant_no_resolver() -> None:
     """A host without a resolver has no trusted tenant."""
     assert await resolve_request_tenant({}, MagicMock()) is None
@@ -136,7 +149,7 @@ async def test_resolve_request_tenant_empty_string_is_no_tenant() -> None:
 
 async def test_chat_handler_drops_client_tenant(caplog) -> None:
     """Client JSON cannot override the server-resolved chat tenant."""
-    handler, bot, request = _chat_handler(resolver=_Resolver())
+    handler, bot, request = _authorized_handler(resolver=_Resolver())
     request.json = AsyncMock(return_value={"query": "hello", "tenant": "epson"})
     with caplog.at_level(logging.WARNING):
         response = await _unwrap(ChatHandler.post)(handler)
@@ -147,7 +160,7 @@ async def test_chat_handler_drops_client_tenant(caplog) -> None:
 
 async def test_chat_handler_passes_server_tenant_stream_and_sync(monkeypatch) -> None:
     """Both chat paths receive the same trusted server-side tenant."""
-    sync_handler, bot, sync_request = _chat_handler(resolver=_Resolver())
+    sync_handler, bot, sync_request = _authorized_handler(resolver=_Resolver())
     sync_request.json = AsyncMock(return_value={"query": "sync"})
     sync_response = await _unwrap(ChatHandler.post)(sync_handler)
 
@@ -167,7 +180,7 @@ async def test_chat_handler_passes_server_tenant_stream_and_sync(monkeypatch) ->
             return None
 
     monkeypatch.setattr("parrot.handlers.chat.web.StreamResponse", _StreamResponse)
-    stream_handler, stream_bot, stream_request = _chat_handler(resolver=_Resolver())
+    stream_handler, stream_bot, stream_request = _authorized_handler(resolver=_Resolver())
     stream_request.json = AsyncMock(return_value={"query": "stream", "stream": True})
     stream_response = await _unwrap(ChatHandler.post)(stream_handler)
     assert sync_response.status == stream_response.status == 200
@@ -177,7 +190,7 @@ async def test_chat_handler_passes_server_tenant_stream_and_sync(monkeypatch) ->
 
 async def test_chat_handler_custom_method_never_sees_tenant() -> None:
     """Tenant is removed before custom-method parameters are assembled."""
-    handler, bot, request = _chat_handler(resolver=_Resolver(), method_name="custom")
+    handler, bot, request = _authorized_handler(resolver=_Resolver(), method_name="custom")
     request.json = AsyncMock(return_value={"query": "ignored", "tenant": "epson"})
     response = await _unwrap(ChatHandler.post)(handler)
     assert response.status == 200

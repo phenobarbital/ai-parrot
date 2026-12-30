@@ -15,6 +15,8 @@ from parrot.handlers.bots import ToolList
 from parrot.manager.manager import BotManager
 from parrot.tools.resolver import ToolkitEntry
 
+from .conftest import navigator_middleware, navigator_pdp
+
 
 def _manager() -> BotManager:
     """A ``BotManager`` instance bypassing ``__init__`` (no live services)."""
@@ -73,19 +75,9 @@ async def test_tools_list_get_route_reachable(aiohttp_client, monkeypatch):
         "parrot.tools.resolver.ToolkitResolver.entries",
         lambda self: [ToolkitEntry(slug="echo", dotted_path="parrot.tools.echo.EchoTool", source="parrot_tools")],
     )
-    # ToolList is decorated with @user_session(), which calls
-    # navigator_auth.decorators.get_session — that needs a real
-    # session-storage backend wired into the app. Stub it (same pattern
-    # as test_admin_status.py's authenticated_app fixture).
-
-    async def _fake_get_session(request, new=False):
-        return {}
-
-    monkeypatch.setattr(
-        "navigator_auth.decorators.get_session", _fake_get_session
-    )
-
-    app = web.Application()
+    # A validated cookie session (also read by ``@user_session()``) and a PDP granting ``tool:list``.
+    app = web.Application(middlewares=[navigator_middleware("tools-user")])
+    app["abac"] = navigator_pdp()
     app.router.add_view('/api/v1/agent_tools', ToolList, name='tools_list')
 
     client = await aiohttp_client(app)
