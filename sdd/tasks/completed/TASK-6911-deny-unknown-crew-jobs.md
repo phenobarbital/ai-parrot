@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1098 — Crew Execution Handler Fixes
 **Spec**: `sdd/specs/crew-execution-handler-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -114,7 +114,7 @@ def _plant_job(app: web.Application, *, job_id: str, tenant: str, status=None): 
 **Why**: the fixtures of this class already plant a job and its cached crew.
 
 ### FILL IN checklist
-- [ ] the three tests of spec §4; bounded by AC1, AC2, AC3
+- [x] the three tests of spec §4; bounded by AC1, AC2, AC3
 
 ---
 
@@ -122,8 +122,8 @@ def _plant_job(app: web.Application, *, job_id: str, tenant: str, status=None): 
 
 Covers: AC1, AC2, AC3, AC4
 
-- [ ] The unknown-job tests fail before the change and pass after it
-- [ ] The existing tests of both files still pass
+- [x] The unknown-job tests fail before the change and pass after it
+- [x] The existing tests of both files still pass
 
 ---
 
@@ -149,4 +149,12 @@ task with the close script and fill in the Completion Note.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: agent:sdd-fix:fd70d50b
+**Date**: 2026-12-30
+**Notes**: `get` (per-job branch) and `put` now use the `patch` condition, so an unknown job answers 404. The four
+unknown-job test cases failed before the change and pass after it. Results on the final HEAD:
+`test_crew_storage_errors.py` 5 passed; `test_saas_auth_hardening.py` 40 passed, 1 failed. The failure,
+`TestWsSubprotocolPreauth::test_valid_subprotocol_token_no_longer_401`, is pre-existing: it fails the same way on
+a clean `origin/dev` baseline (0e733c5275) and is addressed by brief `07d89a5ca3bb`.
+
+**Deviations from spec**: none
