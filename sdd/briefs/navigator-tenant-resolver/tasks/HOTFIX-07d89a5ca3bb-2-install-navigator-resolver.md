@@ -1,0 +1,106 @@
+# HOTFIX-07d89a5ca3bb-2: Conectar el selector del despliegue y verificar la autorización de Navigator
+
+**Feature**: BRIEF-07d89a5ca3bb
+**Spec**: `sdd/briefs/navigator-tenant-resolver.brief.md`
+**Status**: pending
+**Priority**: high
+**Estimated effort**: M
+**Depends-on**: HOTFIX-07d89a5ca3bb-1
+**Assigned-to**: unassigned
+
+## Context
+
+En dev, `packages/ai-parrot-server/src/parrot/handlers/scope.py:155` solo elige tenant si hay un programa. El punto de extensión existe en `packages/ai-parrot-server/src/parrot/handlers/scope.py:181`. La aplicación configura la autenticación en `app.py:299` sin instalar un selector de programa activo. En FEAT-1089 (f8a0908fbd), `packages/ai-parrot-server/src/parrot/handlers/navigator_access.py:278` consume ese resolver y la línea 306 rechaza la ambigüedad. La denegación es correcta.
+
+## Scope
+
+Conectar el selector del despliegue y verificar la autorización de Navigator. Mantener los límites del brief y dejar fuera la autenticación MCP autónoma y cualquier cambio en el otro seguimiento de FEAT-1089.
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `app.py` | MODIFY | Instalación optativa durante la configuración de Navigator. |
+| `packages/ai-parrot-server/src/parrot/handlers/scope.py` | MODIFY | Función de instalación idempotente para hosts aiohttp. |
+| `packages/ai-parrot-server/tests/integration/test_navigator_tenant_scope.py` | CREATE | Ejercitar el resolver real y la comprobación de identidad. |
+
+## Codebase Contract (Anti-Hallucination)
+
+### Verified Imports
+
+```python
+from parrot.handlers.scope import get_scope_resolver, has_installed_resolver
+```
+
+### Existing Signatures to Use
+
+Referencias verificadas en dev (9a59494a18), salvo las indicadas en FEAT-1089 (f8a0908fbd). Comprobar las firmas tras integrar la rama de origen.
+
+- `Main.configure` en `app.py:115`.
+- `has_installed_resolver` en `packages/ai-parrot-server/src/parrot/handlers/scope.py:176`.
+- `get_scope_resolver` en `packages/ai-parrot-server/src/parrot/handlers/scope.py:181`.
+- `navigator_request_identity` en `packages/ai-parrot-server/src/parrot/handlers/navigator_access.py:203` (FEAT-1089).
+
+### Does NOT Exist
+
+El dev de referencia carece de una selección de programa activo estándar en SessionScopeResolver. No asumir un campo de sesión.
+
+## Complexity Contract
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    {
+      "path": "app.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/scope.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/integration/test_navigator_tenant_scope.py",
+      "action": "CREATE"
+    }
+  ],
+  "contract_symbols": [
+    "sym:app.py#Main.configure",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/scope.py#has_installed_resolver",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/scope.py#get_scope_resolver",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/navigator_access.py#navigator_request_identity"
+  ]
+}
+```
+
+## Implementation Blueprint
+
+1. Tras integrar FEAT-1089 verificar navigator_request_identity y sus pruebas. Añadir un instalador que acepte el selector del host en la configuración de la aplicación antes de servir tráfico. Documentar en su docstring la clave de configuración y un ejemplo con estado de sesión validado.
+2. Invocarlo en Main.configure junto al montaje de AuthHandler. Conservar resolvers existentes bajo las claves actual y heredada, respetar su precedencia y hacer la operación idempotente. Sin selector dejar el resolver por defecto y el estado de has_installed_resolver intactos.
+3. Probar el flujo con el guard real, una sesión y un proveedor de selección controlados. No sustituir get_scope_resolver por un mock. Mantener la validación del sujeto y del token en el guard existente.
+
+## Acceptance Criteria
+
+- [ ] En una app con el selector instalado, A y B con B activo hacen que el contexto autorizado contenga B. Otro usuario no puede heredar B.
+- [ ] Sin selección, sin pertenencia o con selección revocada el guard deniega con 403. Una caída produce 503. Una identidad ausente sigue la ruta 401.
+- [ ] El resolver personalizado, el heredado y el comportamiento sin configuración permanecen intactos. Probar dos instalaciones seguidas y una petición con tenant manipulado.
+- [ ] Pasan los comandos indicados y la revisión de lint de los archivos afectados.
+
+## Validation Commands
+
+- `pytest packages/ai-parrot-server/tests/integration/test_navigator_tenant_scope.py -q`
+- `pytest packages/ai-parrot-server/tests/handlers/test_navigator_tenant_resolver.py -q`
+- `pytest packages/ai-parrot-server/tests/handlers/test_request_scope.py -q`
+- `pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py -q`
+
+## Test Specification
+
+Probar a través de los handlers reales. Sustituir solo las dependencias externas necesarias. Verificar los resultados observables y el estado después de cada petición.
+
+## Agent Instructions
+
+Trabajar en la rama del brief tras integrar FEAT-1089 en dev y actualizar la base del worktree. Revisar dependencias en `sdd/briefs/navigator-tenant-resolver.index.json`. Verificar rutas y firmas antes de implementar. Usar el entorno compartido con PYTHONPATH del worktree, registrar resultados en `artifacts/logs/` y cerrar con el flujo SDD del repositorio.
+
+## Completion Note
+
+Pendiente de implementación y verificación.
