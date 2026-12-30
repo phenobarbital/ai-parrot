@@ -182,9 +182,10 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
    on any other launch failure keep the brief (or the filed tasks) and the claim, print the exact
    `parrot sdd launch worker … --host google --tmux --detach` command for the owner to run, and report `launch pending`. Never
    retry the launch in a loop and never start a second worker for the same key.
-   Once the owner's worker is up, bind it (`handed_off`) as in `/sdd-brief` step 12. Until then the claim reads
-   `handoff_pending`, cannot be withdrawn while this session is alive, and must not be released as an orphan
-   while that worker's tmux session exists.
+   Only the original launching session can change `launch_pending` to `handed_off`. A worker started from the
+   owner's shell can keep running after that session ends. The audit still shows `handoff_pending` and cannot
+   see the manual worker. Check `tmux ls` on the launch host before starting a worker or considering
+   `--reviewed-orphan`. Keep the claim if the worker is running or you cannot verify that it has stopped.
    **Network refusal (agy)**: If the launcher refuses with `network domain restrictions are not supported with --host google`, no agy worker was started:
    run the same command once without `--host google`. That starts a Claude worker, whose sandbox enforces the configured
    domains; report that a Claude worker is building, and treat a failure of that launch like any other launch failure.

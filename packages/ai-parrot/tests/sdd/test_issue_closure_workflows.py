@@ -17,7 +17,7 @@ import pytest
 from parrot.sdd.scripts.close_resolved_issues import _ACTIONS, main
 from parrot.sdd.scripts.worktree_signing import SIGNING_DEFERRED_KEY
 
-from .test_issue_closure import _ACTOR, _Case, _case, _git, _validation, _write
+from .test_issue_closure import _ACTOR, _Case, _case, _git, _resolve_excluded_too, _validation, _write
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 ASSETS = REPO_ROOT / "packages/ai-parrot/src/parrot/sdd/_assets"
@@ -29,7 +29,15 @@ LANES: dict[str, tuple[str, ...]] = {
 }
 WORKERS = (".claude/agents/sdd-worker.md", ".codex/agents/sdd-worker.toml")
 LANE_TOKENS: dict[str, tuple[str, ...]] = {
-    "done": ("--action plan", "--action record-resolution", "--action prepare", "--action confirm", "--action retry"),
+    "done": (
+        "--action plan",
+        "--action record-resolution",
+        "--action prepare",
+        "--action confirm",
+        "--action retry",
+        "unowned_claims",
+        "no_eligible_issues",
+    ),
     "fix": (
         "--action bind-claim",
         "--action record-resolution",
@@ -37,6 +45,8 @@ LANE_TOKENS: dict[str, tuple[str, ...]] = {
         "--action confirm",
         "--action release-claim",
         "--owner-binding",
+        "handoff_pending",
+        "tmux ls",
     ),
     "brief": ("--action bind-claim", "--action record-resolution", "--action release-claim", "--owner-binding"),
 }
@@ -211,6 +221,38 @@ class TestClosureWorkflowContract:
         assert _cli(capsys, "confirm", root=case.repo, operation=operation)[0] == 0
         assert len(case.close_events()) == 1
         assert _status(case, case.excluded) == "open"
+
+    @pytest.mark.parametrize("ownership", ["all", "some", "none"])
+    def test_prepare_rerun_returns_the_existing_receipt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], ownership: str
+    ) -> None:
+        """A dry run cannot predict ownership, and repeating prepare preserves the phase reached by confirm."""
+        case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=None if ownership == "none" else "FEAT-900"))
+        eligible = {case.issue}
+        if ownership == "some":
+            asyncio.run(_resolve_excluded_too(case))
+            eligible.add(case.excluded)
+        code, preview = _prepare(capsys, tmp_path, case, dry_run=True)
+        assert code == 0
+        assert {row["issue_id"] for row in preview["plan"]["candidates"] if row["eligible"]} == eligible
+        code, prepared = _prepare(capsys, tmp_path, case)
+        assert (code, prepared["phase"]) == (0 if ownership == "all" else 3, "prepared")
+        if ownership != "all":
+            excluded = case.excluded if ownership == "some" else case.issue
+            assert prepared["unowned_claims"] == {excluded: "claim_owner_unverified"}
+        operation = prepared["operation_id"]
+        code, confirmed = _cli(capsys, "confirm", root=case.repo, operation=operation)
+        if ownership == "none":
+            assert (code, confirmed["phase"]) == (3, "blocked")
+            assert confirmed["error_code"] == "no_eligible_issues"
+        else:
+            assert (code, confirmed["phase"]) == (4, "pending_merge")
+        code, rerun = _prepare(capsys, tmp_path, case)
+        assert code == (4 if ownership == "all" else 3)
+        assert rerun["phase"] == confirmed["phase"]
+        assert rerun.get("unowned_claims") == prepared.get("unowned_claims")
+        assert rerun["operation_id"] == operation
+        assert _status(case, case.issue) == "claimed" and not case.close_events()
 
     def test_signed_head_before_prepare(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

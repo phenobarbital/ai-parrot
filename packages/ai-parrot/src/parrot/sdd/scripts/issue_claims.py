@@ -288,6 +288,9 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
     audits: list[ClaimAudit] = []
     for row in claims:
         issue_id = row["issue_id"]
+        observations = {"host": socket.gethostname()}
+        if closure_error is not None:
+            observations["closure_storage_error"] = closure_error
         try:
             expectation = await service.issue_expectation(issue_id)
         except ValueError as exc:
@@ -299,7 +302,7 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                     binding=None,
                     state="unknown",
                     observed_at=observed_at,
-                    observations={"host": socket.gethostname(), "error": str(exc)},
+                    observations={**observations, "error": str(exc)},
                     release_eligible=False,
                 )
             )
@@ -310,24 +313,9 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
         except FileNotFoundError:
             binding = None
         except (OSError, ValueError) as exc:
-            audits.append(
-                ClaimAudit(
-                    issue_id=issue_id,
-                    expectation=expectation,
-                    binding=None,
-                    state="unknown",
-                    observed_at=observed_at,
-                    observations={"host": socket.gethostname(), "error": str(exc)},
-                    release_eligible=False,
-                )
-            )
-            continue
-        recovery = (
-            "parrot sdd closeout resolve-issues --action release-claim "
-            f"--root {repo_root} --issue {issue_id} --expected-revision {expectation.lifecycle_event_id} "
-            "--reason '<reason>'"
-        )
-        observations: dict[str, str] = {"host": socket.gethostname(), "recovery": recovery}
+            # A closure holds the revision independently of the current binding file.
+            binding = None
+            observations["error"] = str(exc)
         operation_id = pending.get((issue_id, expectation.lifecycle_event_id))
         if operation_id is not None:
             audits.append(
@@ -341,7 +329,10 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                         **observations,
                         "closure": "pending",
                         "operation": operation_id,
-                        "recovery": f"parrot sdd closeout resolve-issues --action retry --root {repo_root}",
+                        "recovery": (
+                            f"parrot sdd closeout resolve-issues --action retry --root {repo_root} "
+                            f"--operation {operation_id}"
+                        ),
                         **(
                             {
                                 "if_it_will_never_merge": (
@@ -357,7 +348,15 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                 )
             )
             continue
+        recovery = (
+            "parrot sdd closeout resolve-issues --action release-claim "
+            f"--root {repo_root} --issue {issue_id} --expected-revision {expectation.lifecycle_event_id} "
+            "--reason '<reason>'"
+        )
+        if closure_error is None and "error" not in observations:
+            observations["recovery"] = recovery
         if binding is None or binding.expectation != expectation:
+            observations["binding"] = "unreadable" if "error" in observations else "missing_or_stale"
             audits.append(
                 ClaimAudit(
                     issue_id=issue_id,
@@ -365,7 +364,7 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                     binding=binding,
                     state="unknown",
                     observed_at=observed_at,
-                    observations={**observations, "binding": "missing_or_stale"},
+                    observations=observations,
                     release_eligible=False,
                 )
             )
@@ -374,12 +373,16 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
             state: Literal["active", "inactive", "unknown", "handoff_pending", "closure_pending"] = "handoff_pending"
             release_eligible = False
             observations["binding"] = binding.phase
-            observations["if_the_launch_failed"] = f"{recovery} --reviewed-orphan"
-            observations["before_releasing"] = "check `tmux ls`: a worker started by hand is not recorded here"
+            if closure_error is None:
+                observations["if_the_launch_failed"] = f"{recovery} --reviewed-orphan"
+            observations["before_releasing"] = (
+                "Check `tmux ls` on the launch host. A manual worker can outlive the launcher. "
+                "Keep the claim if the worker is running or its status is uncertain."
+            )
         else:
             probe = await asyncio.to_thread(_probe_binding, binding)
             state = probe
-            release_eligible = probe == "inactive"
+            release_eligible = closure_error is None and probe == "inactive"
             observations["identity"] = probe
         audits.append(
             ClaimAudit(
@@ -392,16 +395,6 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                 release_eligible=release_eligible,
             )
         )
-    if closure_error is not None:
-        return [
-            audit.model_copy(
-                update={
-                    "release_eligible": False,
-                    "observations": {**audit.observations, "closure_storage_error": closure_error},
-                }
-            )
-            for audit in audits
-        ]
     return audits
 
 

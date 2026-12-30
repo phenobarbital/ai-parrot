@@ -21,7 +21,7 @@ from parrot.knowledge.wiki.ledger.resolution_models import (
     ClosureValidation,
 )
 from parrot.knowledge.wiki.ledger.service import LedgerService
-from parrot.sdd.scripts import close_resolved_issues, issue_closure
+from parrot.sdd.scripts import close_resolved_issues, issue_claims, issue_closure
 from parrot.sdd.scripts.issue_claims import audit_claims
 from parrot.sdd.scripts.issue_closure import confirm_closure, prepare_closure, retry_closures, supersede_closure
 
@@ -665,17 +665,30 @@ def _claim_file(case: _Case, issue_id: str) -> Path:
     return case.store._claim_path(issue_id, expected.lifecycle_event_id)
 
 
-@pytest.mark.parametrize(("corrupt", "reason"), [(False, "claim_owner_unverified"), (True, "claim_unverifiable")])
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [("missing", "claim_owner_unverified"), ("corrupt", "claim_unverifiable"), ("denied", "claim_unverifiable")],
+)
 def test_cli_prepare_keeps_owned_work_and_reports_the_unowned_claim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, corrupt: bool, reason: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str, reason: str
 ) -> None:
     """Exit 3 still leaves a durable operation for the owned issue, and names the claim left out."""
     case = asyncio.run(_case(tmp_path, monkeypatch))
     asyncio.run(_resolve_excluded_too(case))
-    if corrupt:
-        path = _claim_file(case, case.excluded)
+    path = _claim_file(case, case.excluded)
+    if failure == "corrupt":
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}", encoding="utf-8")
+    elif failure == "denied":
+        read_binding = ClosureStore._read_binding
+
+        def deny_one(store: ClosureStore, candidate: Path) -> tuple[ClaimBinding, str]:
+            """Simulate a permission failure even when pytest runs as root."""
+            if candidate == path:
+                raise PermissionError("binding access denied")
+            return read_binding(store, candidate)
+
+        monkeypatch.setattr(ClosureStore, "_read_binding", deny_one)
     validation = _write(tmp_path, "validation.json", case.validation.model_dump_json())
     capsys.readouterr()
     code = close_resolved_issues.main(
@@ -689,6 +702,22 @@ def test_cli_prepare_keeps_owned_work_and_reports_the_unowned_claim(
     assert list(intent.expectations) == [case.issue]
 
 
+def test_audit_prefers_a_pending_closure_despite_a_corrupt_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the binding error visible alongside the operation that holds this exact claim."""
+    case = asyncio.run(_case(tmp_path, monkeypatch))
+    prepared = asyncio.run(case.prepare())
+    _claim_file(case, case.issue).write_text("{}", encoding="utf-8")
+    [audit] = asyncio.run(audit_claims(repo_root=case.repo))
+    assert audit.state == "closure_pending" and not audit.release_eligible
+    assert audit.binding is None and audit.observations["error"]
+    assert audit.observations["operation"] == prepared.operation_id
+    assert "--action retry" in audit.observations["recovery"]
+    assert f"--operation {prepared.operation_id}" in audit.observations["recovery"]
+    assert prepared.operation_id in audit.observations["if_it_will_never_merge"]
+
+
 def test_audit_and_binding_survive_a_corrupt_binding_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One unreadable binding is reported for its own claim; other claims stay auditable and bindable."""
     case = asyncio.run(_case(tmp_path, monkeypatch))
@@ -699,7 +728,11 @@ def test_audit_and_binding_survive_a_corrupt_binding_file(tmp_path: Path, monkey
     audits = {row.issue_id: row for row in asyncio.run(audit_claims(repo_root=case.repo))}
     assert audits[case.excluded].state == "unknown" and not audits[case.excluded].release_eligible
     assert "error" in audits[case.excluded].observations
-    assert audits[case.issue].binding is not None
+    assert "recovery" not in audits[case.excluded].observations
+    binding = audits[case.issue].binding
+    assert binding is not None
+    monkeypatch.setattr(issue_claims, "_probe_process", lambda candidate: "active")
+    assert asyncio.run(issue_claims.bind_claim(repo_root=case.repo, binding=binding)) == binding
 
 
 def test_audit_offers_no_release_when_an_operation_is_unreadable(
@@ -707,6 +740,9 @@ def test_audit_offers_no_release_when_an_operation_is_unreadable(
 ) -> None:
     """A corrupt closure operation may own any claim, so claims are listed but none is releasable."""
     case = asyncio.run(_case(tmp_path, monkeypatch))
+    monkeypatch.setattr(issue_claims, "_probe_binding", lambda binding: "inactive")
+    [before] = asyncio.run(audit_claims(repo_root=case.repo))
+    assert before.release_eligible
 
     async def broken(self: ClosureStore) -> list[str]:
         raise ValueError("malformed closure operation")
@@ -715,4 +751,5 @@ def test_audit_offers_no_release_when_an_operation_is_unreadable(
     audits = asyncio.run(audit_claims(repo_root=case.repo))
     assert [row.issue_id for row in audits] == [case.issue]
     assert not audits[0].release_eligible
+    assert "recovery" not in audits[0].observations
     assert audits[0].observations["closure_storage_error"] == "malformed closure operation"

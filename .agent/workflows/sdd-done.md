@@ -813,12 +813,20 @@ parrot sdd closeout resolve-issues --action prepare --worktree "$PWD" --index <i
     --base "origin/$BASE_BRANCH" --validation-file "$EVIDENCE/validation.json"
 ```
 
-Run `prepare` with `--dry-run` first: when its plan has no `eligible: true` row, do not prepare; report each row's
-`reason_codes`. Then read the report: `phase: prepared` with no `error_code` means the operation is durable. Keep its
-`operation_id`, push, open the PR and confirm it (Step 9.4). That holds at exit 0 and at exit 3 with `unowned_claims`;
-in the second case the listed issues are left out and stay claimed, so keep the worktree and report each one. Any other
-exit 2, 3 or 4 means nothing usable was prepared: keep the worktree, report the error and the exact retry, and do not
-claim the issue is handled.
+Run `prepare` with `--dry-run` first. If no row is eligible, report the `reason_codes` and skip preparation.
+The dry run skips ownership checks. Read the actual receipt even on a nonzero exit and save its `operation_id`.
+If `unowned_claims` is present, keep the worktree and report each excluded issue and reason.
+
+- `prepared` without an `error_code` is durable, including exit 3 with `unowned_claims`. Compare the dry run's
+  eligible IDs with the exclusions in `issue_results`. If any remain, push the branch and confirm the operation
+  after opening the PR or pushing the merge. If all were excluded, skip confirmation and report that nothing
+  will close. Confirming or retrying an empty operation returns `blocked` with `no_eligible_issues`.
+- A rerun can return an existing receipt, including `pending_merge` at exit 4 or exit 3 with `unowned_claims`.
+  Resume confirmation with the same operation and PR if applicable.
+  For `confirmed`, `applied` or `pending_delivery`, use `--action retry --operation <operation_id> --root <root>`.
+  Report `complete` from the receipt. Never reopen a `blocked` or `superseded` operation.
+- On a blocked or superseded receipt, failed preparation or missing receipt, keep the worktree and report
+  the error, details and any applicable retry command.
 
 #### 8.2. Push
 
@@ -1046,7 +1054,7 @@ The Jira transition is now the opt-in `jira.transition` builtin in `.parrot/sdd_
 
 ### 9.4. Confirm Ledger Closures (FEAT-1031)
 
-For each operation prepared in Step 8.1, after the PR is opened or `--merge` has pushed `BASE_BRANCH`:
+For each operation with issues awaiting confirmation in Step 8.1, after the PR is opened or `--merge` has pushed `BASE_BRANCH`:
 
 ```bash
 parrot sdd closeout resolve-issues --action confirm --root "$MAIN_ROOT" --operation <operation> --pr <number>
@@ -1189,7 +1197,7 @@ fi
 ### 11. Cleanup the Worktree
 
 A PR-only finish may reap a clean, pushed, idle worktree only when every closure it owes is durably prepared
-(Step 8.1 exit 0) or there is none. A failed preparation keeps the worktree: the evidence still lives only there.
+or there is none. Keep the worktree for failed preparation, blocked or superseded receipts, or any `unowned_claims`.
 
 First run one more delivery pass to capture closures recorded after Step 9.1, including post-merge closures:
 ```bash

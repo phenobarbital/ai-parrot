@@ -267,9 +267,20 @@ do not run task closure again on base_branch and do not clean worktrees with unk
    - write the closeout review, run the test selector for the required tier with `--verdict --fresh`, stop if HEAD
      or a tracked file changed, and build the validation file under `sdd/state/.closure/<key>/`; never synthesize a verdict
    - `parrot sdd closeout resolve-issues --action prepare --worktree <worktree> --index <index> --base origin/<base_branch> --validation-file <validation.json>`
-     (`--dry-run` first; skip when no row is eligible). `phase: prepared` with no `error_code` is durable: keep its
-     `operation_id`, push and confirm it, also at exit 3 with `unowned_claims` (those issues stay claimed: keep the
-     worktree and report them). Any other nonzero exit keeps the worktree and is reported
+     Run `prepare` with `--dry-run` first. If no row is eligible, report the `reason_codes` and skip preparation.
+     The dry run skips ownership checks. Read the actual receipt even on a nonzero exit and save its `operation_id`.
+     If `unowned_claims` is present, keep the worktree and report each excluded issue and reason.
+
+     - `prepared` without an `error_code` is durable, including exit 3 with `unowned_claims`. Compare the dry run's
+       eligible IDs with the exclusions in `issue_results`. If any remain, push the branch and confirm the operation
+       after opening the PR or pushing the merge. If all were excluded, skip confirmation and report that nothing
+       will close. Confirming or retrying an empty operation returns `blocked` with `no_eligible_issues`.
+     - A rerun can return an existing receipt, including `pending_merge` at exit 4 or exit 3 with `unowned_claims`.
+       Resume confirmation with the same operation and PR if applicable.
+       For `confirmed`, `applied` or `pending_delivery`, use `--action retry --operation <operation_id> --root <root>`.
+       Report `complete` from the receipt. Never reopen a `blocked` or `superseded` operation.
+     - On a blocked or superseded receipt, failed preparation or missing receipt, keep the worktree and report
+       the error, details and any applicable retry command.
    - compare HEAD again, stop on drift, then `git -C <worktree> push origin <branch>`; if stopping unpushed, restore a
      previously enabled guard with `push-protection enable <worktree>`
 10. Check merge blockers (feature flows only):
@@ -316,7 +327,8 @@ do not run task closure again on base_branch and do not clean worktrees with unk
     - the Jira transition is now the opt-in `jira.transition` builtin in `.parrot/sdd_hooks.toml`
       (a `post_pr` hook); it skips with a note when the spec has no Jira key
 12.2. Confirm closures (FEAT-1031; full Step 9.4), feature, brief and inline alike:
-    - `parrot sdd closeout resolve-issues --action confirm --root <MAIN_ROOT> --operation <operation> --pr <number>`
+    - for operations with issues awaiting confirmation, run
+      `parrot sdd closeout resolve-issues --action confirm --root <MAIN_ROOT> --operation <operation> --pr <number>`
       (`--merge`: no `--pr`); exit 4 `pending_merge` is expected for a PR-only finish, so report pending
     - account for every excluded claim: active handoff, explicit `release-claim` of a positively inactive owner, or a
       reported blocker; never `ledger unclaim`, `--force` or `--reviewed-orphan` as an automatic fallback
@@ -328,6 +340,7 @@ do not run task closure again on base_branch and do not clean worktrees with unk
     - merge into the `base_branch` (integration), abort cleanly on conflict
     - leave user on the `hotfix_base`
 15. Cleanup:
+    - retain the worktree for failed preparation, blocked or superseded receipts, or any `unowned_claims`
     - first run one more `wikitoolkit ledger outbox prepare` + `integrate` pass (captures closures recorded
       after step 11); remove the worktree ONLY when both passes exited 0 and `LEDGER_DELIVERY_PENDING` is
       unset, otherwise retain it and report "closeout incomplete: ledger delivery pending"

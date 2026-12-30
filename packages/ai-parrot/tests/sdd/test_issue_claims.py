@@ -169,14 +169,16 @@ async def test_dead_delegated_claim_can_be_released(fake_runtime: tuple[_Service
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["running", "launch_pending"])
+@pytest.mark.parametrize(
+    ("phase", "owner"), [("running", "active"), ("launch_pending", "active"), ("launch_pending", "inactive")]
+)
 async def test_possibly_live_owner_is_not_taken_over_by_a_phase_change(
-    fake_runtime: tuple[_Service, _Store, Path], monkeypatch: pytest.MonkeyPatch, phase: str
+    fake_runtime: tuple[_Service, _Store, Path], monkeypatch: pytest.MonkeyPatch, phase: str, owner: str
 ) -> None:
-    """A stranger cannot advance another owner's binding to a phase it can later release."""
+    """Even a dead launcher may have a live worker that a stranger cannot take over."""
     _service, store, root = fake_runtime
     store.binding = _binding(phase=phase)
-    monkeypatch.setattr(issue_claims, "_probe_process", lambda _binding: "active")
+    monkeypatch.setattr(issue_claims, "_probe_process", lambda binding: owner if binding == store.binding else "active")
     monkeypatch.setattr(issue_claims, "_supervisor_owns", lambda _binding: False)
     with pytest.raises(ValueError, match="may be live"):
         await bind_claim(repo_root=root, binding=_binding(phase="handed_off", pid=4321))
@@ -370,6 +372,10 @@ async def test_failed_launch_needs_a_reviewed_release(
     _service, store, root = fake_runtime
     store.binding = _binding(phase="launch_pending")
     monkeypatch.setattr(issue_claims, "_probe_process", lambda _binding: probe)
+    [audit] = await audit_claims(repo_root=root)
+    assert audit.state == "handoff_pending" and not audit.release_eligible
+    assert "tmux ls" in audit.observations["before_releasing"]
+    assert "--reviewed-orphan" in audit.observations["if_the_launch_failed"]
     arguments = {"repo_root": root, "issue_id": ISSUE, "expected_revision": REVISION, "reason": "launch failed"}
     assert (await release_claim(**arguments)).detail == "handoff_pending"
     assert (await release_claim(**arguments, reviewed_orphan=True)).outcome == outcome
@@ -386,8 +392,14 @@ async def test_only_the_supervisor_renames_the_execution_of_a_running_claim(
     renamed = store.binding.model_copy(update={"execution_key": "FEAT-900"})
     monkeypatch.setattr(issue_claims, "_probe_process", lambda _binding: "active")
     monkeypatch.setattr(issue_claims, "_supervisor_owns", lambda _binding: owns)
+    # Isolate the same-phase guard from the later check for a possibly live owner.
+    monkeypatch.setattr(issue_claims, "_probe_binding", lambda _binding: "inactive")
     if owns:
         assert (await bind_claim(repo_root=root, binding=renamed)).execution_key == "FEAT-900"
+        assert store.writes == [renamed]
+        with pytest.raises(ValueError, match="same phase"):
+            await bind_claim(repo_root=root, binding=renamed.model_copy(update={"pid": 4321}))
     else:
-        with pytest.raises(ValueError, match="another owner"):
+        with pytest.raises(ValueError, match="same phase"):
             await bind_claim(repo_root=root, binding=renamed)
+        assert not store.writes

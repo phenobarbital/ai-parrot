@@ -19,14 +19,17 @@ Claims are bound to an issue lifecycle revision and execution key, with host, bo
 pane identity. `launch_pending` protects an attempted handoff; after successful handoff the claim stays with the
 worker. The execution key is the index `feature_id`: `BRIEF-<KEY>`, `inline:<run_id>`, or `FEAT-<NNN>` for an
 SDD-lane group (bound under the session actor first, then renamed by the same supervisor). Closeout refuses a claim
-bound to any other key. After a failed launch, `release-claim --reviewed-orphan` frees a `launch_pending` claim
-whose supervisor is not seen alive. Outside the host's initial PID namespace no owner is reported inactive, so a flow run wholly in a container
-always needs a reviewed release.
+bound to any other key. Outside the host's initial PID namespace the audit cannot establish inactivity.
 
-A worker started by hand after a failed launch is not recorded until it is bound `handed_off`: check `tmux ls`
-before releasing a `launch_pending` claim. While the launching session is alive that claim cannot be released.
-An unreadable claim record is reported for its own claim; an unreadable closure operation makes the audit
-offer no release.
+Only the original launching session can change `launch_pending` to `handed_off`. If the owner starts a worker
+from another shell after a failed launch, the audit still reports `handoff_pending`. Once the launcher is gone,
+`release-claim --reviewed-orphan` can release the claim even while that worker runs. Check `tmux ls` on the
+launch host before starting a replacement or considering release. Keep the claim if the worker is running or
+its status is uncertain.
+
+An unreadable binding leaves the claim ineligible for release. If a pending closure covers that revision,
+the audit reports `closure_pending` with the binding error and the operation ID. An unreadable closure operation
+blocks release across all claims.
 Feature, brief and inline flows use the same explicit assertion, evidence, integration and guarded release
 rules. An actor string alone is not release authority.
 
@@ -57,9 +60,9 @@ parrot sdd closeout resolve-issues --action audit-claims --root "$MAIN_ROOT"
 ```
 
 For separate recovery, omit `--owner-binding` only after audit positively identifies an inactive owner. Unknown
-activity does not establish inactivity. `--reviewed-orphan` is an explicit reviewed recovery mode, not an automatic
-fallback; it cannot be combined with `--owner-binding`. A foreign binding, changed revision, pending launch,
-active handoff or pending closure refuses release. For example, a prepared closure causes `closure_pending` (exit 3):
+activity does not establish inactivity. Only a human operator may request `--reviewed-orphan` after checking
+the worker. It cannot be combined with `--owner-binding` or override an observed active owner, changed revision
+or pending closure. For example, a prepared closure causes `closure_pending` (exit 3):
 resolve or review/supersede that operation first, then audit and retry with the current revision.
 
 ## How it works
