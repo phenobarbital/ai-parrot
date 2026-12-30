@@ -609,3 +609,58 @@ class TestExecutionHandlerTenantIsolation:
         )
 
         assert resp.status == 404
+
+    async def test_put_interact_same_tenant_allowed(self, aiohttp_client, authenticated_execution_app):
+        job = _plant_job(authenticated_execution_app, job_id="job-6", tenant="acme")
+        crew = CrewExecutionHandler._active_crews[job.job_id]
+        crew.ask = AsyncMock(return_value="fine")
+        _set_session(authenticated_execution_app, {"tenant_id": "acme"})
+        client = await aiohttp_client(authenticated_execution_app)
+
+        resp = await client.put(
+            f"/api/v1/crews/{job.job_id}/some-crew/ask",
+            json={"question": "how are you"},
+        )
+
+        assert resp.status == 200
+        assert await resp.json() == {"response": "fine"}
+
+    @pytest.mark.parametrize("action", ["ask", "summary"])
+    async def test_put_interact_unknown_job_hidden(
+        self, aiohttp_client, authenticated_execution_app, _job_manager, action
+    ):
+        """The JobManager drops finished jobs while the crew stays cached: no owner on record, so deny."""
+        job = _plant_job(authenticated_execution_app, job_id="job-7", tenant="acme")
+        crew = CrewExecutionHandler._active_crews[job.job_id]
+        crew.ask = AsyncMock(return_value="secret")
+        crew.summary = AsyncMock(return_value="secret")
+        del _job_manager.jobs[job.job_id]
+        _set_session(authenticated_execution_app, {"tenant_id": "beta"})
+        client = await aiohttp_client(authenticated_execution_app)
+
+        resp = await client.put(
+            f"/api/v1/crews/{job.job_id}/some-crew/{action}",
+            json={"question": "how are you"},
+        )
+
+        assert resp.status == 404
+        crew.ask.assert_not_awaited()
+        crew.summary.assert_not_awaited()
+
+    @pytest.mark.parametrize("suffix", ["", "/agent-1"])
+    async def test_get_detail_unknown_job_hidden(
+        self, aiohttp_client, authenticated_execution_app, _job_manager, suffix
+    ):
+        """Per-job status and per-agent results are denied once the job is gone."""
+        job = _plant_job(authenticated_execution_app, job_id="job-8", tenant="acme")
+        crew = CrewExecutionHandler._active_crews[job.job_id]
+        crew.get_agent_result = MagicMock(return_value=None)
+        del _job_manager.jobs[job.job_id]
+        _set_session(authenticated_execution_app, {"tenant_id": "beta"})
+        client = await aiohttp_client(authenticated_execution_app)
+
+        resp = await client.get(f"/api/v1/crews/{job.job_id}/some-crew{suffix}")
+
+        assert resp.status == 404
+        crew.get_agent_statuses.assert_not_called()
+        crew.get_agent_result.assert_not_called()
