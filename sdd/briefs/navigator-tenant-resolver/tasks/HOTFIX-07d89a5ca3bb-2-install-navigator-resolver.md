@@ -118,3 +118,7 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 | Reuse Assessment | Optional Navigator configuration at 0a833c2ef5. Preserve resolver precedence and unconfigured Studio behavior. |
 | Review | Verified real chat and OAuth guard paths using the installed resolver, current Navigator session, request-local identity and real permission context. Deployment startup preserves current and legacy resolvers. No configuration leaves the default implicit. Unverified client tenant hints do not select a program. No changes to token or MCP authentication. |
 | Validation | All four brief pytest suites passed together (153 tests). New integration suite passed independently (12 tests). Diff-scoped lint completed with no changes or tool errors. Existing app.py F841 on tasker is the sole residual. |
+
+## Host verification pending
+
+test_navigator_auth_1.py::test_no_own_route_enables_key_or_entra_transports :: command=pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py -q :: prerequisite=readable source tree (sandbox placeholder files under parrot/flows/dev_loop raise PermissionError). A git grep of tracked sources found none of the markers.
