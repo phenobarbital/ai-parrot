@@ -2,7 +2,9 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Any, Final, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from parrot.knowledge.wiki.ledger.resolution_models import IssueExpectation
 
 LedgerEventKind = Literal[
     "issue.opened",
@@ -42,6 +44,18 @@ class IssueOpenedPayload(BaseModel):
     jira_auto_eligible: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+def _check_guard_pair(operation_id: str | None, expected: IssueExpectation | None) -> None:
+    """Reject a half-specified guard or a non-canonical operation identity (FEAT-1031).
+
+    Raises:
+        ValueError: Only one of the pair is given, or ``operation_id`` is not a SHA-256 hex digest.
+    """
+    if (operation_id is None) != (expected is None):
+        raise ValueError("operation_id and expected must be given together")
+    if operation_id is not None and (len(operation_id) != 64 or any(c not in "0123456789abcdef" for c in operation_id)):
+        raise ValueError("operation_id must be 64 lowercase hexadecimal characters")
+
+
 class IssueClaimedPayload(BaseModel):
     claimed_by: str = Field(description="Agent or task claiming work, e.g. task:TASK-3205")
 
@@ -55,6 +69,15 @@ class IssueUnclaimedPayload(BaseModel):
 
     unclaimed_by: str = Field(description="Actor releasing the claim, e.g. agent:sdd-fix")
     reason: str
+    operation_id: str | None = None
+    expected: IssueExpectation | None = None
+
+    @model_validator(mode="after")
+    def _guard(self) -> "IssueUnclaimedPayload":
+        _check_guard_pair(self.operation_id, self.expected)
+        if self.expected is not None and self.expected.status != "claimed":
+            raise ValueError("a guarded unclaim must expect a claimed issue")
+        return self
 
 
 class IssueAcknowledgedPayload(BaseModel):
@@ -71,6 +94,13 @@ class IssueClosedPayload(BaseModel):
     reason: str
     closed_by: str
     resolved_by: str | None = None  # e.g. task:TASK-3205
+    operation_id: str | None = None
+    expected: IssueExpectation | None = None
+
+    @model_validator(mode="after")
+    def _guard(self) -> "IssueClosedPayload":
+        _check_guard_pair(self.operation_id, self.expected)
+        return self
 
 
 class IssueLinkedPayload(BaseModel):
