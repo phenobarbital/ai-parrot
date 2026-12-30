@@ -124,3 +124,5 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 test_navigator_auth_1.py::test_no_own_route_enables_key_or_entra_transports :: command=pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py -q :: prerequisite=readable source tree (sandbox placeholder files under parrot/flows/dev_loop raise PermissionError). A git grep of tracked sources found none of the markers.
 
 Host verification (reported by the user, 2026-12-30): test_navigator_auth_1.py 14 passed; the pending check is cleared. test_saas_auth_hardening.py: 75 passed, 1 failed (TestWsSubprotocolPreauth::test_valid_subprotocol_token_no_longer_401), cause not yet confirmed.
+
+The WS subprotocol failure above was a test setup problem (no stored user for the test token), fixed in bfc715d342. Host run reported by the user: test_saas_auth_hardening.py 76 passed (issue:59407de1ead9).
