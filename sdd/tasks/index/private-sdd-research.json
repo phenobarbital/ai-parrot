@@ -380,7 +380,7 @@
       "started_at": "2026-12-30T00:33:33+00:00",
       "completed_at": "2026-12-30T02:30:25+00:00",
       "file": "sdd/tasks/completed/TASK-6900-register-privacy-cli.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6901",
@@ -406,7 +406,7 @@
       "started_at": "2026-12-30T00:33:33+00:00",
       "completed_at": "2026-12-30T02:40:55+00:00",
       "file": "sdd/tasks/completed/TASK-6901-install-privacy-hook.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6902",
@@ -505,7 +505,7 @@
       "started_at": "2026-12-30T00:33:33+00:00",
       "completed_at": "2026-12-30T03:05:17+00:00",
       "file": "sdd/tasks/completed/TASK-6905-inline-source-evidence.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6906",
