@@ -61,7 +61,7 @@ corrupt records), `issue:d6029c95ba10` (contradictory receipts and verdicts acce
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:db5319729eb37c7bf325df2b39fa2677f6cf49a2a99fa58671f10a64ede2a996 evaluation_digest=sha256:2e97269dd63fe15ae4a847f4ab076ec68c3ff7394ca11ce9999e19897ce547b3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:7f900fe080a6e9213e908bead127737c1d20fedf46a70e25ef7a9194083945ed evaluation_digest=sha256:706d12bfedf31c00d0d0ec82b6f1cda049abba3d087cb493fd9b80c3b3e115d7 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -272,9 +272,12 @@ tests:
 - packages/ai-parrot/tests/sdd/test_close_resolved_issues.py
 - packages/ai-parrot/tests/sdd/test_issue_resolution_plan.py
 - packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py
+- packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py
+- packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py
+- tests/sdd/test_ledger_workflow_twins.py
+- tests/sdd/test_sdd_fix_docs.py
+- tests/sdd_scripts/test_sdd_brief_command_contract.py
 markers: none
-
----
 
 ## 5. Acceptance Criteria
 
@@ -406,7 +409,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:db5319729eb37c7bf325df2b39fa2677f6cf49a2a99fa58671f10a64ede2a996 evaluation_digest=sha256:2e97269dd63fe15ae4a847f4ab076ec68c3ff7394ca11ce9999e19897ce547b3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:7f900fe080a6e9213e908bead127737c1d20fedf46a70e25ef7a9194083945ed evaluation_digest=sha256:706d12bfedf31c00d0d0ec82b6f1cda049abba3d087cb493fd9b80c3b3e115d7 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -455,10 +458,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:2e97269dd63fe15ae4a847f4ab076ec68c3ff7394ca11ce9999e19897ce547b3",
+  "evaluation_digest": "sha256:706d12bfedf31c00d0d0ec82b6f1cda049abba3d087cb493fd9b80c3b3e115d7",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:db5319729eb37c7bf325df2b39fa2677f6cf49a2a99fa58671f10a64ede2a996",
+  "input_digest": "sha256:7f900fe080a6e9213e908bead127737c1d20fedf46a70e25ef7a9194083945ed",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
