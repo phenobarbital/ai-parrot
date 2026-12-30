@@ -21,6 +21,8 @@ from parrot.auth.permission import PermissionContext, UserSession
 from parrot.auth.session_identity import resolve_user_id
 from parrot.handlers.navigator_access import guard_navigator_credentials, navigator_request_identity
 from parrot.handlers.scope import RequestScope
+from parrot.mcp.config import AuthMethod, MCPServerConfig
+from parrot.mcp.transports.base import RemoteMCPServerBase
 
 
 class _Request(dict):
@@ -446,3 +448,173 @@ async def test_sso_identity_uses_the_local_user_id(
             await navigator_request_identity(request, resource=audience, channel="http")
 
     assert resolve_user_id(SimpleNamespace(user=SimpleNamespace(id="provider-guid"))) == "provider-guid"
+
+
+_AGENT_RESOURCE = "https://agents.example/resource"
+
+
+def _device_request(
+    harness: dict[str, object],
+    *,
+    client_id: str = "device-cli",
+    audience: object = "user",
+    scopes: tuple[str, ...] = ("default", "read"),
+) -> _Request:
+    """Create the bearer request a device-flow token produces: no resource in the audience."""
+    request = _oauth_request(harness, client_id=client_id, scopes=scopes)
+    request["userdata"]["aud"] = audience
+    return request
+
+
+def _configure_agent_http(
+    harness: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    device_clients: str | None,
+    allowed: bool = True,
+) -> list[str]:
+    """Set the host configuration and a PDP, returning the actions the PDP was asked about."""
+    settings = {"PARROT_AUTH_RESOURCE_URL": _AGENT_RESOURCE}
+    if device_clients is not None:
+        settings["PARROT_AUTH_DEVICE_CLIENTS"] = device_clients
+    monkeypatch.setattr(access, "config", settings)
+    decisions: list[str] = []
+
+    def check_access(context: object, kind: object, name: str, action: str) -> SimpleNamespace:
+        """Record the decision request and answer it."""
+        decisions.append(action)
+        return SimpleNamespace(allowed=allowed)
+
+    async def build_eval(request: _Request) -> SimpleNamespace:
+        """Return an evaluation context with a subject."""
+        return SimpleNamespace(userinfo={"username": "alice"})
+
+    harness["app"]["abac"] = SimpleNamespace(evaluator=SimpleNamespace(check_access=check_access))
+    monkeypatch.setattr(access, "build_eval_context", build_eval)
+    return decisions
+
+
+@pytest.mark.asyncio
+async def test_device_token_needs_a_listed_client(
+    auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resource-less token passes only for a client the host listed."""
+    _configure_agent_http(auth_harness, monkeypatch, device_clients=" other-cli , device-cli ,")
+    context = await access.authorize_protected_action(
+        _device_request(auth_harness), action="agent:list", resource_name="bot"
+    )
+    assert context.user_id == "alice"
+    assert context.extra["client_id"] == "device-cli"
+
+    for device_clients in (None, "", " , ", "other-cli", "device", "device-cli-2", "DEVICE-CLI"):
+        decisions = _configure_agent_http(auth_harness, monkeypatch, device_clients=device_clients)
+        with pytest.raises(web.HTTPUnauthorized):
+            await access.authorize_protected_action(
+                _device_request(auth_harness), action="agent:list", resource_name="bot"
+            )
+        assert decisions == []
+
+
+@pytest.mark.parametrize(
+    "audience",
+    ["app", ["user"], "https://other.example/resource", ["user", "https://other.example/resource"], None],
+)
+@pytest.mark.asyncio
+async def test_listed_client_needs_the_exact_user_audience(
+    auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch, audience: object
+) -> None:
+    """The exception covers only the exact string ``user``, never another audience."""
+    _configure_agent_http(auth_harness, monkeypatch, device_clients="device-cli")
+    with pytest.raises(web.HTTPUnauthorized):
+        await access.authorize_protected_action(
+            _device_request(auth_harness, audience=audience), action="agent:list", resource_name="bot"
+        )
+
+
+@pytest.mark.asyncio
+async def test_listed_client_keeps_identity_and_membership_checks(
+    auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Listing a client relaxes the audience only."""
+    _configure_agent_http(auth_harness, monkeypatch, device_clients="device-cli")
+
+    async def refused(request: _Request, error: type[web.HTTPException]) -> None:
+        with pytest.raises(error):
+            await access.authorize_protected_action(request, action="agent:list", resource_name="bot")
+
+    impostor = _device_request(auth_harness)
+    impostor["auth_bearer_context"]["client_id"] = "other-cli"
+    await refused(impostor, web.HTTPUnauthorized)
+    await refused(_device_request(auth_harness, scopes=()), web.HTTPForbidden)
+    other_subject = _device_request(auth_harness)
+    other_subject["userdata"]["user_id"] = "bob"
+    await refused(other_subject, web.HTTPUnauthorized)
+    auth_harness["state"]["scope"] = RequestScope("alice", None, frozenset({"org-a", "org-b"}))
+    await refused(_device_request(auth_harness), web.HTTPForbidden)
+
+
+@pytest.mark.asyncio
+async def test_device_token_chat_needs_write(
+    auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``default read`` lists but cannot chat; ``write`` reaches the policy decision."""
+    decisions = _configure_agent_http(auth_harness, monkeypatch, device_clients="device-cli")
+    await access.authorize_protected_action(_device_request(auth_harness), action="agent:list", resource_name="bot")
+
+    with pytest.raises(web.HTTPForbidden) as refusal:
+        await access.authorize_protected_action(_device_request(auth_harness), action="agent:chat", resource_name="bot")
+    assert refusal.value.reason == "insufficient_scope"
+    assert 'scope="default write"' in refusal.value.headers["WWW-Authenticate"]
+    assert decisions == ["agent:list"]
+
+    writer = ("default", "read", "write")
+    await access.authorize_protected_action(
+        _device_request(auth_harness, scopes=writer), action="agent:chat", resource_name="bot"
+    )
+    assert decisions == ["agent:list", "agent:chat"]
+
+    _configure_agent_http(auth_harness, monkeypatch, device_clients="device-cli", allowed=False)
+    with pytest.raises(web.HTTPForbidden) as denied:
+        await access.authorize_protected_action(
+            _device_request(auth_harness, scopes=writer), action="agent:chat", resource_name="bot"
+        )
+    assert denied.value.reason == "Access denied"
+
+
+class _McpServer(RemoteMCPServerBase):
+    """Remote MCP server that only authenticates."""
+
+    async def start(self) -> None:
+        """Not served in these tests."""
+
+    async def stop(self) -> None:
+        """Not served in these tests."""
+
+
+@pytest.mark.parametrize("mounted", [True, False], ids=["agent_mount", "standalone"])
+@pytest.mark.asyncio
+async def test_mcp_never_admits_a_listed_device_client(
+    auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch, mounted: bool
+) -> None:
+    """Neither MCP identity path inherits the host's device list; the resource token still works."""
+    _configure_agent_http(auth_harness, monkeypatch, device_clients="device-cli")
+    server = _McpServer(MCPServerConfig(auth_method=AuthMethod.BEARER, oauth2_resource_server_url=_AGENT_RESOURCE))
+    if mounted:
+        server._mount_metadata_url = f"{_AGENT_RESOURCE}/.well-known/oauth-protected-resource"
+        server._mount = SimpleNamespace(_config=SimpleNamespace(default_tenant_id=None), _audit_sink=None)
+    assert server.navigator_delegation is mounted
+
+    def transport_request(audience: object) -> _Request:
+        request = _device_request(auth_harness, audience=audience)
+        request.headers = {"Authorization": "Bearer synthetic"}
+        request.scheme, request.host = "https", "agents.example"
+        return request
+
+    device = transport_request("user")
+    response = await server._authenticate_bearer(device)
+    assert response is not None and response.status == 401
+    assert "mcp_user" not in device
+
+    bound = transport_request(["user", _AGENT_RESOURCE])
+    assert await server._authenticate_bearer(bound) is None
+    assert bound["mcp_user"]["client_id"] == "device-cli"
