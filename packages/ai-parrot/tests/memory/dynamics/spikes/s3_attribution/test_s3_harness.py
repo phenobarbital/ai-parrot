@@ -192,14 +192,12 @@ def test_corpus_evaluation_writes_report() -> None:
         "::test_corpus_evaluation_writes_report -q"
     ]
     limitations = [
-        "No coder-review/coder-feedback ledger data or episodic-store dumps were available in "
-        "this worktree to mine real traces (no sdd/state ledger sqlite plane, no episodic backend "
-        "snapshot committed); the corpus is 100% synthetic (0 real, 50 synthetic), each item hand "
-        "-constructed to exercise one grade-table branch (again/easy/hard/good/no_review) and one "
+        "No coder-review or coder-feedback records or episodic-store snapshots were available for the "
+        "evaluation. The corpus is 100% synthetic (0 real, 50 synthetic). Each item was constructed "
+        "to exercise one grade-table branch (again/easy/hard/good/no_review) and one "
         "attribution edge case (cross-scope citation, prose-equivalent-but-unlinked recovery, "
-        "token-overlap collision). This is a declared gate limitation per spec §3 G3 "
-        "'Insufficient real trace coverage is a gate limitation' — numbers below characterize the "
-        "candidate strategies' behavior on controlled scenarios, not empirical field precision.",
+        "token-overlap collision). Under spec §3 G3, the lack of real traces limits these measurements "
+        "to candidate strategy behavior on controlled scenarios. Field precision remains unmeasured.",
         "Overlap-token threshold (0.3) and candidate caps (1/3/5/unbounded) are experiment inputs "
         "per spec §2, not frozen defaults; see amendment.md for the proposed freeze.",
     ]

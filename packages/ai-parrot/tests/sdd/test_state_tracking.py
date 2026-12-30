@@ -68,9 +68,71 @@ def test_e2e_plan_path_keeps_dots_in_the_slug() -> None:
     assert e2e_plan_path(Path("/wt"), "sdd/specs/catalog-1.10.spec.md").name == "catalog-1.10.md"
 
 
+def test_source_references_are_self_contained() -> None:
+    """Check the affected source paths without reading ignored files."""
+    source_paths = (
+        "packages/ai-parrot/src/parrot/memory/dynamics/fsrs.py",
+        "packages/ai-parrot/src/parrot/auth/token_exchange.py",
+        "packages/ai-parrot/src/parrot/bots/flows/plan/delegate/needle.py",
+        "packages/ai-parrot/src/parrot/observability/examples/grafana-dashboards/parrot-usage-cost.json",
+        "packages/ai-parrot-client-google/src/parrot/clients/google/budget.py",
+        "packages/ai-parrot-client-google/src/parrot/clients/google/reel/profiles.py",
+        "packages/ai-parrot-embeddings/src/parrot/stores/lancedb_concurrency.py",
+        "packages/ai-parrot-embeddings/src/parrot/stores/lancedb_models.py",
+        "packages/ai-parrot-embeddings/tests/test_lancedb_sdk_contract.py",
+        "packages/ai-parrot-integrations/tests/integrations/msteams/test_msteams_auth_lane.py",
+        "packages/ai-parrot/tests/memory/dynamics/spikes/s2_storage/__init__.py",
+        "packages/ai-parrot/tests/memory/dynamics/spikes/s3_attribution/REPORT.md",
+        "packages/ai-parrot/tests/memory/dynamics/spikes/s3_attribution/amendment.md",
+        "packages/ai-parrot/tests/memory/dynamics/spikes/s3_attribution/test_s3_harness.py",
+        "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_filterbar.py",
+        "packages/ai-parrot/tests/repl_worker/test_cold_start.py",
+        "packages/ai-parrot/tests/unit/bots/conftest.py",
+        "packages/ai-parrot/tests/unit/observability/test_dashboard_contract.py",
+        "packages/parrot-formdesigner/scripts/calibrate_voice_postprocessors.py",
+        "examples/agents/a2ui/flex_synthetic_data.py",
+        "examples/agents/a2ui/linked_e2e/README.md",
+        "packages/ai-parrot/tests/sdd/test_state_tracking.py",
+    )
+    state_root = "sdd/" + "state"
+    private_roots = (".parrot/" + "research/", "artifacts/" + "private/")
+    allowed_state_paths = ("/e2e/", "/jira-auto/", "/jira-auto-deferred/")
+    offenders = []
+    for relative_path in source_paths:
+        path = ROOT / relative_path
+        try:
+            if path.resolve() != path:
+                offenders.append(relative_path)
+                continue
+            source = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            offenders.append(relative_path)
+            continue
+
+        if path == Path(__file__).resolve():
+            for fixture in ("FEAT-1/source.md", ".intake/x/intake.json"):
+                source = source.replace(f'"{state_root}/{fixture}"', "")
+
+        if any(root in source for root in private_roots):
+            offenders.append(relative_path)
+            continue
+
+        for reference in source.split(state_root)[1:]:
+            feature, _, subpath = reference.removeprefix("/").partition("/")
+            if reference.startswith(allowed_state_paths) or (
+                reference.startswith("/FEAT-") and feature[5:].isdigit() and subpath.startswith("e2e/")
+            ):
+                continue
+            offenders.append(relative_path)
+            break
+
+    if offenders:
+        pytest.fail("\n".join(offenders), pytrace=False)
+
+
 def test_active_tasks_do_not_cite_state() -> None:
     """Active tasks must be readable from a fresh clone."""
-    prefix = "sdd/state/" + "FEAT-"
+    prefix = "sdd/" + "state/FEAT-"
     offenders = [
         path.relative_to(ROOT).as_posix()
         for path in sorted((ROOT / "sdd" / "tasks" / "active").rglob("*.md"))

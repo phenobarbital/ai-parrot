@@ -25,8 +25,8 @@ ApiSurface = Literal["gemini_developer", "vertex"]
 
 _VEO_DOCS_SOURCE = "https://ai.google.dev/gemini-api/docs/veo"
 _OMNI_SDK_SOURCE = (
-    "google-genai 2.23.0 offline introspection (sdd/state/FEAT-564/findings/F006-sdk.md); "
-    "Omni output duration/MIME are otherwise unverified pending spec §8 Q3"
+    "google-genai 2.23.0 offline introspection. "
+    "Omni output duration/MIME are unverified pending spec §8 Q3"
 )
 _CHECKED_ON = date(2026, 9, 17)
 

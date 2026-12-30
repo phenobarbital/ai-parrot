@@ -1,8 +1,7 @@
 """Cold-start regression tests for FEAT-500 (spec G6/AC7, Module 6).
 
 This module is the permanent home of the proposal's **Probe B** — the
-deterministic reproduction of the cold-start death spiral
-(`sdd/state/FEAT-518/findings/F016-probe-death-spiral-under-load.md`):
+deterministic reproduction of the cold-start failure under load:
 
 1. `WorkerHandle.start()` returned right after `Popen`, so the pool counted a
    still-booting worker as a ready spare;

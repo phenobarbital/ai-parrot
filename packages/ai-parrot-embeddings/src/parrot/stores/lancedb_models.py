@@ -177,11 +177,8 @@ class LanceDBHybridHit(BaseModel):
     score: float
     score_kind: Literal["rrf"] = "rrf"
     higher_is_better: Literal[True] = True
-    # NOTE: spec §8 Q6 (design research S2) is now RESOLVED — see
-    # TASK-3057's gate evidence (sdd/state/FEAT-542/lancedb-sdk-contract.md):
-    # the pinned SDK's default hybrid query exposes only the fused
-    # ``_relevance_score``, no pre-fusion component columns. v1 ships the
-    # single fused score; do not add component fields.
+    # TASK-3057 resolved spec §8 Q6: the pinned SDK's default hybrid query
+    # exposes only the fused ``_relevance_score``. v1 uses that single score.
 
 
 def embedding_fingerprint(settings: dict[str, Any]) -> str:
