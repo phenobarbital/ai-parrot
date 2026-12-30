@@ -255,6 +255,9 @@ This section overrides the "no changes to the signal policy" line under Scope. R
 
 ## Pending Host Verification
 
+v0.2 implemented: attempt `c80c088cd11b451c841a60d9922bb0b9` (codex gpt-6.2-sol), merge `7640058526`, merge tier 157 passed,
+reviewed with no fixes. Dry run 2 is the open item.
+
 Code merged and merge-tier green (150 passed); attempt `8567eefd0c38491ebabef9442c31ead9` (codex gpt-6.2-sol).
 Open: blueprint step 5 (host dry run, AC24), then step 6 (set `_HOST_SUSPEND_ENABLED = True`).
 Do not close this task before the dry run evidence is recorded here.
