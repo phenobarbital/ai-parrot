@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shlex
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from parrot.knowledge.wiki.ledger.closure_store import ClosureScan
 from parrot.knowledge.wiki.ledger.resolution_models import ClaimBinding, GuardedMutationResult, IssueExpectation
 from parrot.sdd.scripts import issue_claims
 from parrot.sdd.scripts.close_resolved_issues import main
@@ -58,7 +61,9 @@ class _Store:
     def __init__(self, binding: ClaimBinding | None = None, pending: list[str] | None = None) -> None:
         self.binding = binding
         self.pending_ids = pending or []
+        self.unreadable: dict[str, str] = {}
         self.writes: list[ClaimBinding] = []
+        self.expected_hashes: list[str | None] = []
 
     def _binding_lock(self, _issue_id: str, _revision: str) -> _Lock:
         return _Lock()
@@ -73,6 +78,14 @@ class _Store:
 
     def _write_binding(self, _path: Path, data: bytes, _expected_hash: str | None) -> None:
         self.writes.append(ClaimBinding.model_validate_json(data, strict=True))
+        self.expected_hashes.append(_expected_hash)
+
+    async def scan(self) -> ClosureScan:
+        """Return the readable entries separately from corrupt entries."""
+        return ClosureScan(
+            operations={operation_id: await self.load(operation_id) for operation_id in self.pending_ids},
+            unreadable=self.unreadable,
+        )
 
     async def pending(self) -> list[str]:
         return self.pending_ids
@@ -145,6 +158,156 @@ def test_tmux_probe_treats_an_unreachable_server_as_unknown(
     assert issue_claims._probe_tmux(binding) == expected
 
 
+@pytest.mark.parametrize(
+    ("pane", "stdout"),
+    [
+        ("%bogus", "%4 0 worker\n"),
+        ("%3", "not a pane\n"),
+        ("%3", "%3 0 worker\n%4 2 unrelated\n"),
+        ("%3", "%4 0 \n"),
+    ],
+)
+def test_malformed_tmux_data_is_unknown(monkeypatch: pytest.MonkeyPatch, pane: str, stdout: str) -> None:
+    """Malformed input invalidates the pane observation, even after a matching line."""
+    binding = _binding().model_copy(update={"tmux_session": "worker", "tmux_pane": pane})
+    result = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+    monkeypatch.setattr(issue_claims.subprocess, "run", lambda *_args, **_kwargs: result)
+    assert issue_claims._probe_tmux(binding) == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, "write", "read"])
+async def test_claim_and_bind_records_the_caller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str | None
+) -> None:
+    """The real ledger and binding agree on the revision, including after a write failure."""
+    monkeypatch.setattr(issue_claims, "in_sandbox", lambda: False)
+    service = issue_claims.LedgerService.from_root(tmp_path)
+    issue = await service.open_issue("synthetic claim", "body", discovered_from="spec:FEAT-10", actor=ACTOR)
+    _, _, store = issue_claims._storage(tmp_path)
+    pid = os.getpid()
+    args = dict(repo_root=tmp_path, issue_id=issue, actor=ACTOR, execution_key="FEAT-10", supervisor_pid=pid)
+    read_expectation = issue_claims.LedgerService.issue_expectation
+    if failure == "write":
+
+        def fail_write(*_args: object) -> None:
+            raise OSError("binding write failed")
+
+        monkeypatch.setattr(type(store), "_write_binding", fail_write)
+    elif failure == "read":
+
+        async def fail_read(*_args: object) -> IssueExpectation:
+            raise OSError("ledger index read failed")
+
+        monkeypatch.setattr(issue_claims.LedgerService, "issue_expectation", fail_read)
+    if failure is not None:
+        with pytest.raises(RuntimeError, match="unbound") as error:
+            await issue_claims.claim_and_bind(**args)
+        expectation = await read_expectation(service, issue)
+        assert expectation.claimed_by == ACTOR
+        assert expectation.lifecycle_event_id in str(error.value)
+        assert not store._claim_path(issue, expectation.lifecycle_event_id).exists()
+    else:
+        binding = await issue_claims.claim_and_bind(**args)
+        assert binding is not None
+        assert binding.expectation == await service.issue_expectation(issue)
+        assert binding.expectation.claimed_by == ACTOR
+        assert binding.pid == pid
+        assert binding.process_start == issue_claims._process_start(pid)
+        assert binding.phase == "running"
+        path = store._claim_path(issue, binding.expectation.lifecycle_event_id)
+        assert store._read_binding(path)[0] == binding
+        assert await issue_claims.claim_and_bind(**args) is None
+
+
+@pytest.mark.asyncio
+async def test_foreign_supervisor_claims_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A positively live child PID does not authorize a claim by its parent."""
+    monkeypatch.setattr(issue_claims, "in_sandbox", lambda: False)
+    service = issue_claims.LedgerService.from_root(tmp_path)
+    issue = await service.open_issue("synthetic claim", "body", discovered_from="spec:FEAT-10", actor=ACTOR)
+    before = await service.issue_expectation(issue)
+    with subprocess.Popen(["sleep", "30"]) as foreign:
+        try:
+            with pytest.raises(ValueError, match="supervisor"):
+                await issue_claims.claim_and_bind(
+                    repo_root=tmp_path, issue_id=issue, actor=ACTOR, execution_key="FEAT-10", supervisor_pid=foreign.pid
+                )
+        finally:
+            foreign.terminate()
+    assert await service.issue_expectation(issue) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("execution_key", "directory", "refusal"),
+    [
+        ("FEAT-10", "feat-FEAT-10-own", None),
+        ("BRIEF-NAV-10", "fix-NAV-10-own", None),
+        ("BRIEF-NAV-10", "hotfix-NAV-10-own", None),
+        ("FEAT-10", "feat-FEAT-10-own", "active supervisor owns claim"),
+        ("FEAT-10", "feat-FEAT-101-foreign", "execution"),
+        ("BRIEF-NAV-10", "fix-NAV-101-foreign", "execution"),
+        ("FEAT-10", "feat-FEAT-10-unregistered", "registered"),
+        ("FEAT-10", "feat-FEAT-10-own", "live worker session"),
+        ("FEAT-10", "feat-FEAT-10-own", "revision"),
+        ("FEAT-10", "feat-FEAT-10-own", "phase"),
+        ("FEAT-10", "feat-FEAT-10-own", "active launcher"),
+        ("FEAT-10", "feat-FEAT-10-own", "live pane"),
+        ("FEAT-10", "feat-FEAT-10-own", "worktree changed"),
+    ],
+)
+async def test_adopt_worker_accepts_only_its_own_live_worktree(
+    fake_runtime: tuple[_Service, _Store, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    execution_key: str,
+    directory: str,
+    refusal: str | None,
+) -> None:
+    """Only a live pane within the named execution's registered worktree can take the handoff."""
+    from parrot.flows.dev_loop import feature_launcher
+
+    service, store, root = fake_runtime
+    store.binding = _binding(phase="running" if refusal == "phase" else "launch_pending").model_copy(
+        update={"execution_key": execution_key}
+    )
+    if refusal == "revision":
+        service.expectation_value = _expectation().model_copy(update={"lifecycle_event_id": "c" * 12})
+    active_owner = refusal == "active supervisor owns claim"
+    launcher_probe = "active" if refusal == "active launcher" or active_owner else "inactive"
+    monkeypatch.setattr(issue_claims, "_probe_process", lambda _binding: launcher_probe)
+    monkeypatch.setattr(issue_claims, "_supervisor_owns", lambda _binding: active_owner)
+    worker = root / directory
+    worker.mkdir()
+    monkeypatch.setattr(feature_launcher, "resolve_primary_checkout", lambda path: path)
+    sessions = [] if refusal == "live worker session" else ["sdd-worker"]
+    monkeypatch.setattr(feature_launcher, "live_worker_sessions", lambda _primary: sessions)
+    monkeypatch.setattr(feature_launcher, "_session_path", lambda _session: worker)
+    worktrees = [root] if refusal == "registered" else [root, worker]
+    monkeypatch.setattr(feature_launcher, "_worktree_paths", lambda _primary: worktrees)
+    monkeypatch.setattr(issue_claims, "_process_start", lambda _pid: "worker-start")
+    monkeypatch.setattr(issue_claims, "_local_boot_id", lambda: "worker-boot")
+    pane_dead = 1 if refusal == "live pane" else 0
+    pane_worktree = root if refusal == "worktree changed" else worker
+    result = subprocess.CompletedProcess([], 0, stdout=f"%3 {pane_dead} 4321 sdd-worker\n{pane_worktree}\n", stderr="")
+    monkeypatch.setattr(issue_claims.subprocess, "run", lambda *_args, **_kwargs: result)
+    args = dict(
+        repo_root=root, issue_id=ISSUE, expected_revision=REVISION, tmux_session="sdd-worker", reason="reviewed"
+    )
+    if refusal is not None and not active_owner:
+        with pytest.raises(ValueError, match=f"conflict.*{refusal}"):
+            await issue_claims.adopt_worker(**args)
+        assert not store.writes
+    else:
+        binding = await issue_claims.adopt_worker(**args)
+        assert store.writes == [binding]
+        assert store.expected_hashes == ["hash"]
+        assert binding.expectation == _expectation()
+        assert binding.execution_key == execution_key
+        assert (binding.phase, binding.tmux_session, binding.tmux_pane) == ("handed_off", "sdd-worker", "%3")
+        assert (binding.pid, binding.process_start, binding.boot_id) == (4321, "worker-start", "worker-boot")
+
+
 @pytest.mark.asyncio
 async def test_live_owner_binding_is_not_replaced(
     fake_runtime: tuple[_Service, _Store, Path], monkeypatch: pytest.MonkeyPatch
@@ -195,7 +358,15 @@ async def test_sandbox_cannot_bind_or_release(
     monkeypatch.setattr(issue_claims, "in_sandbox", lambda: True)
     assert issue_claims._probe_binding(store.binding) == "unknown"
     with pytest.raises(PermissionError):
+        await issue_claims.claim_and_bind(
+            repo_root=root, issue_id=ISSUE, actor=ACTOR, execution_key="FEAT-10", supervisor_pid=os.getpid()
+        )
+    with pytest.raises(PermissionError):
         await bind_claim(repo_root=root, binding=store.binding)
+    with pytest.raises(PermissionError):
+        await issue_claims.adopt_worker(
+            repo_root=root, issue_id=ISSUE, expected_revision=REVISION, tmux_session="sdd-worker", reason="reviewed"
+        )
     with pytest.raises(PermissionError):
         await release_claim(repo_root=root, issue_id=ISSUE, expected_revision=REVISION, reason="x")
     assert not service.calls
@@ -349,6 +520,62 @@ def test_only_an_operation_for_this_claim_revision_blocks(
     [audit] = asyncio.run(issue_claims.audit_claims(repo_root=root))
     assert (audit.state == "closure_pending") is blocks
     assert asyncio.run(issue_claims._pending_closure(store, ISSUE, REVISION)) == (["a" * 64] if blocks else [])
+
+
+@pytest.mark.asyncio
+async def test_unreadable_operation_stays_visible_and_blocks_release(
+    fake_runtime: tuple[_Service, _Store, Path],
+) -> None:
+    """One corrupt record cannot hide a valid closure or permit a release."""
+    service, store, root = fake_runtime
+    root = root / "repo's worktree"
+    store.binding = _binding()
+    operation_id = "a" * 64
+    store.pending_ids = [operation_id]
+    store.unreadable = {"operations/corrupt": "malformed manifest"}
+
+    async def load(_operation_id: str) -> tuple[Any, Any]:
+        return SimpleNamespace(expectations={ISSUE: _expectation()}), SimpleNamespace(phase="pending_merge")
+
+    store.load = load
+    [audit] = await audit_claims(repo_root=root)
+    assert audit.state == "closure_pending"
+    assert audit.observations["operation"] == operation_id
+    assert "operations/corrupt" in audit.observations["closure_storage_error"]
+    for action in ("recovery", "if_it_will_never_merge"):
+        command = shlex.split(audit.observations[action])
+        assert command[command.index("--root") + 1] == str(root)
+
+    store.pending_ids = []
+    with pytest.raises(ValueError, match="operations/corrupt"):
+        await release_claim(repo_root=root, issue_id=ISSUE, expected_revision=REVISION, reason="reviewed")
+    assert not service.calls
+
+    store.unreadable = {}
+    [audit] = await audit_claims(repo_root=root)
+    command = shlex.split(audit.observations["recovery"])
+    assert command[command.index("--root") + 1] == str(root)
+
+
+def test_audit_reports_an_unreadable_operation_in_real_storage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The existing audit command reports pending when the real scan finds a corrupt operation."""
+    monkeypatch.setattr(issue_claims, "in_sandbox", lambda: False)
+    monkeypatch.setattr(issue_claims, "_probe_binding", lambda _binding: "inactive")
+    service = issue_claims.LedgerService.from_root(tmp_path)
+    issue = asyncio.run(service.open_issue("synthetic claim", "body", discovered_from="spec:FEAT-10", actor=ACTOR))
+    asyncio.run(
+        issue_claims.claim_and_bind(
+            repo_root=tmp_path, issue_id=issue, actor=ACTOR, execution_key="FEAT-10", supervisor_pid=os.getpid()
+        )
+    )
+    _, directory, _ = issue_claims._storage(tmp_path)
+    (directory / "closure" / "operations" / "corrupt").mkdir(parents=True)
+    assert main(["--action", "audit-claims", "--root", str(tmp_path)]) == 4
+    [audit] = json.loads(capsys.readouterr().out)["audits"]
+    assert not audit["release_eligible"]
+    assert "operations/corrupt" in audit["observations"]["closure_storage_error"]
 
 
 @pytest.mark.asyncio

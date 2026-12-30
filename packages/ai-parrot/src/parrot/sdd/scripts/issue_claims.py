@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
+import logging
 import os
+import re
+import shlex
 import socket
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from parrot.knowledge.wiki.ledger.closure_store import _MANIFEST_LIMIT, ClosureStore
+from parrot.knowledge.wiki.ledger.closure_store import _MANIFEST_LIMIT, ClosureStore, _json_bytes
 from parrot.knowledge.wiki.ledger.resolution_models import ClaimAudit, ClaimBinding, GuardedMutationResult
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.sdd.scripts.worktree_sync import in_sandbox
+
+logger = logging.getLogger(__name__)
 
 _Probe = Literal["active", "inactive", "unknown"]
 _MAX_ANCESTORS = 32
@@ -32,14 +36,9 @@ def _storage(repo_root: Path) -> tuple[Path, Path, ClosureStore]:
     return resolve_storage(repo_root)
 
 
-def _canonical_json(value: object) -> bytes:
-    """Encode a claim record in the same canonical form as ClosureStore."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
-
-
 def _binding_bytes(binding: ClaimBinding) -> bytes:
     """Return canonical bytes for a validated binding."""
-    return _canonical_json(binding.model_dump(mode="json"))
+    return _json_bytes(binding.model_dump(mode="json"))
 
 
 def _local_boot_id() -> str | None:
@@ -111,32 +110,41 @@ def _in_initial_pid_namespace() -> bool:
         return False
 
 
+def _tmux_output(*args: str) -> str | None:
+    """Return the output of a bounded tmux observation, or None on failure."""
+    try:
+        result = subprocess.run(
+            ["tmux", *args],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=_TMUX_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+    # A failed listing (denied socket, other TMUX_TMPDIR, no server) observes nothing.
+    return result.stdout if result.returncode == 0 else None
+
+
 def _probe_tmux(binding: ClaimBinding) -> _Probe | None:
     """Probe an explicitly bound tmux pane with a bounded argument-array call."""
     if binding.tmux_session is None and binding.tmux_pane is None:
         return None
     if binding.tmux_session is None or binding.tmux_pane is None:
         return "unknown"
-    if not binding.tmux_pane.startswith("%"):
+    if not re.fullmatch(r"%[0-9]+", binding.tmux_pane):
         return "unknown"
-    try:
-        result = subprocess.run(
-            ["tmux", "list-panes", "-a", "-F", "#{pane_id} #{pane_dead} #{session_name}"],
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=_TMUX_TIMEOUT,
-        )
-    except (OSError, subprocess.SubprocessError):
+    listing = _tmux_output("list-panes", "-a", "-F", "#{pane_id} #{pane_dead} #{session_name}")
+    if listing is None:
         return "unknown"
-    # A failed listing (denied socket, other TMUX_TMPDIR, no server) observes nothing.
-    if result.returncode != 0:
-        return "unknown"
-    for line in result.stdout.splitlines():
-        fields = line.split(" ", 2)
-        if len(fields) == 3 and fields[0] == binding.tmux_pane and fields[2] == binding.tmux_session:
-            return {"0": "active", "1": "inactive"}.get(fields[1], "unknown")
-    return "inactive"
+    state: _Probe = "inactive"
+    for line in listing.splitlines():
+        pane = re.fullmatch(r"(%[0-9]+) ([01]) (.+)", line)
+        if pane is None or not pane[3].strip():
+            return "unknown"
+        if (pane[1], pane[3]) == (binding.tmux_pane, binding.tmux_session) and pane[2] == "0":
+            state = "active"
+    return state
 
 
 def _probe_binding(binding: ClaimBinding) -> _Probe:
@@ -193,15 +201,174 @@ async def _service_and_store(repo_root: Path) -> tuple[LedgerService, Path, Clos
 
 async def _pending_closure(store: ClosureStore, issue_id: str, revision: str) -> list[str]:
     """Return pending closure operations that can still apply to this exact claim revision."""
+    scan = await store.scan()
+    closure_error = _unreadable_operations(scan.unreadable)
+    if closure_error is not None:
+        raise ValueError(f"pending closure storage is unreadable: {closure_error}")
     result: list[str] = []
-    for operation_id in await store.pending():
-        intent, receipt = await store.load(operation_id)
+    for operation_id, (intent, receipt) in scan.operations.items():
         if receipt.phase in {"complete", "blocked", "superseded"}:
             continue
         expected = intent.expectations.get(issue_id)
         if expected is not None and expected.lifecycle_event_id == revision:
             result.append(operation_id)
     return result
+
+
+def _unreadable_operations(unreadable: dict[str, str]) -> str | None:
+    """Describe unreadable operations, any of which may hold any claim."""
+    operations = {path: error for path, error in unreadable.items() if path.startswith("operations/")}
+    return _json_bytes(operations).decode("utf-8") if operations else None
+
+
+async def claim_and_bind(
+    *, repo_root: Path, issue_id: str, actor: str, execution_key: str, supervisor_pid: int
+) -> ClaimBinding | None:
+    """Claim an open issue for a verified ancestor process and write its first binding.
+
+    Returns ``None`` when the issue is not open. Nothing is claimed for a process that is not an ancestor.
+    """
+    if in_sandbox():
+        raise PermissionError("Claiming with a binding requires the host.")
+    # Validate all caller input before the ledger write. Only a real claim revision is ever persisted.
+    binding = ClaimBinding.model_validate(
+        {
+            "issue_id": issue_id,
+            "expectation": {"status": "claimed", "lifecycle_event_id": "0" * 12, "claimed_by": actor},
+            "execution_key": execution_key,
+            "host_id": socket.gethostname(),
+            "boot_id": await asyncio.to_thread(_local_boot_id),
+            "pid": supervisor_pid,
+            "process_start": await asyncio.to_thread(_process_start, supervisor_pid),
+            "tmux_session": None,
+            "tmux_pane": None,
+            "phase": "running",
+        },
+        strict=True,
+    )
+    if not await asyncio.to_thread(_supervisor_owns, binding):
+        raise ValueError("claim binding conflict: supervisor is not the caller or a live ancestor")
+    service, _, store = await _service_and_store(repo_root)
+    if not await service.claim(issue_id, actor):
+        return None
+
+    revision = None
+    try:
+        expectation = await service.issue_expectation(issue_id)
+        if expectation.status != "claimed" or expectation.claimed_by != actor:
+            raise ValueError("claim binding conflict: claimant changed")
+        revision = expectation.lifecycle_event_id
+        binding = binding.model_copy(update={"expectation": expectation})
+        data = _binding_bytes(binding)
+        if len(data) > _MANIFEST_LIMIT:
+            raise ValueError("claim binding exceeds size limit")
+        async with store._binding_lock(issue_id, revision):
+            if await service.issue_expectation(issue_id) != expectation:
+                raise ValueError("claim binding conflict: claim revision changed")
+            path = store._claim_path(issue_id, revision)
+            await asyncio.to_thread(store._write_binding, path, data, None)
+    except Exception as exc:
+        if revision is None:
+            # The durable log can identify this run's claim even when the index cannot be read.
+            try:
+                history = await service.issue_history(issue_id)
+                revision = next(
+                    (
+                        event["event_id"]
+                        for event in reversed(history)
+                        if event["kind"] == "issue.claimed" and event["actor"] == actor
+                    ),
+                    None,
+                )
+            except Exception:
+                logger.warning("Could not look up the unbound claim revision for %s", issue_id, exc_info=True)
+        raise RuntimeError(f"claim {issue_id} exists but is unbound (revision {revision or 'unknown'}): {exc}") from exc
+    return binding
+
+
+def _worker_binding(repo_root: Path, binding: ClaimBinding, session: str) -> ClaimBinding:
+    """Verify a local worker's registered worktree and read its exact process and pane identity."""
+    from parrot.flows.dev_loop import feature_launcher
+
+    primary = feature_launcher.resolve_primary_checkout(repo_root)
+    if session not in feature_launcher.live_worker_sessions(primary):
+        raise ValueError("worker adoption conflict: not a live worker session of this repository")
+    start_dir = feature_launcher._session_path(session)
+    worktree = start_dir.resolve() if start_dir is not None else None
+    if worktree is None or not any(worktree == path.resolve() for path in feature_launcher._worktree_paths(primary)):
+        raise ValueError("worker adoption conflict: session did not start in a registered worktree")
+    key = binding.execution_key
+    brief_key = key.removeprefix("BRIEF-")
+    prefixes: tuple[str, ...] = ()
+    if re.fullmatch(r"FEAT-[0-9]+", key):
+        prefixes = (f"feat-{key}-",)
+    elif brief_key and brief_key != key:
+        prefixes = (f"fix-{brief_key}-", f"hotfix-{brief_key}-")
+    if not worktree.name.startswith(prefixes):
+        raise ValueError("worker adoption conflict: worktree belongs to another execution")
+
+    output = _tmux_output(
+        "display-message",
+        "-p",
+        "-t",
+        f"={session}:",
+        "#{pane_id} #{pane_dead} #{pane_pid} #{session_name}\n#{session_path}",
+    )
+    pane = re.fullmatch(r"(%[0-9]+) 0 ([1-9][0-9]*) (.+)\n(.+)\n?", output or "")
+    if pane is None or pane[3] != session:
+        raise ValueError("worker adoption conflict: session has no positively live pane")
+    if Path(pane[4]).resolve() != worktree:
+        raise ValueError("worker adoption conflict: session worktree changed during verification")
+    pid = int(pane[2])
+    start = _process_start(pid)
+    boot = _local_boot_id()
+    if start in (None, "__absent__") or boot is None:
+        raise ValueError("worker adoption conflict: live pane process identity is unknown")
+    return binding.model_copy(
+        update={
+            "host_id": socket.gethostname(),
+            "boot_id": boot,
+            "pid": pid,
+            "process_start": start,
+            "tmux_session": session,
+            "tmux_pane": pane[1],
+            "phase": "handed_off",
+        }
+    )
+
+
+async def adopt_worker(
+    *, repo_root: Path, issue_id: str, expected_revision: str, tmux_session: str, reason: str
+) -> ClaimBinding:
+    """Record the live worker of the binding's own execution after a failed or interrupted launch."""
+    if in_sandbox():
+        raise PermissionError("Worker adoption requires the host.")
+    reason = _validate_reason(reason)
+    service, _, store = await _service_and_store(repo_root)
+    async with store._binding_lock(issue_id, expected_revision):
+        expectation = await service.issue_expectation(issue_id)
+        if expectation.status != "claimed" or expectation.lifecycle_event_id != expected_revision:
+            raise ValueError("worker adoption conflict: claim revision or status changed")
+        path = store._claim_path(issue_id, expected_revision)
+        try:
+            previous, previous_hash = await asyncio.to_thread(store._read_binding, path)
+        except FileNotFoundError as exc:
+            raise ValueError("worker adoption conflict: claim binding is missing") from exc
+        if previous.expectation != expectation or previous.phase != "launch_pending":
+            raise ValueError("worker adoption conflict: binding revision or phase changed")
+        if await asyncio.to_thread(_probe_binding, previous) == "active" and not await asyncio.to_thread(
+            _supervisor_owns, previous
+        ):
+            raise ValueError("worker adoption conflict: active launcher still owns the claim")
+        binding = await asyncio.to_thread(_worker_binding, repo_root, previous, tmux_session)
+        data = _binding_bytes(binding)
+        if len(data) > _MANIFEST_LIMIT:
+            raise ValueError("claim binding exceeds size limit")
+        if await service.issue_expectation(issue_id) != expectation:
+            raise ValueError("worker adoption conflict: claim revision changed")
+        await asyncio.to_thread(store._write_binding, path, data, previous_hash)
+    logger.info("Adopted worker session %r for %s at %s: %r", tmux_session, issue_id, expected_revision, reason)
+    return binding
 
 
 async def bind_claim(*, repo_root: Path, binding: ClaimBinding) -> ClaimBinding:
@@ -278,8 +445,9 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
     retirable: set[str] = set()
     closure_error: str | None = None
     try:
-        for operation_id in await store.pending():
-            intent, receipt = await store.load(operation_id)
+        scan = await store.scan()
+        closure_error = _unreadable_operations(scan.unreadable)
+        for operation_id, (intent, receipt) in scan.operations.items():
             if receipt.phase in {"prepared", "pending_merge"}:
                 retirable.add(operation_id)
             if receipt.phase not in {"complete", "blocked", "superseded"}:
@@ -289,6 +457,7 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
         # Unreadable operations may own any claim: keep listing them, but offer no release.
         closure_error = str(exc)
     observed_at = datetime.now(timezone.utc)
+    recovery_root = shlex.quote(str(repo_root))
     audits: list[ClaimAudit] = []
     for row in claims:
         issue_id = row["issue_id"]
@@ -334,14 +503,14 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                         "closure": "pending",
                         "operation": operation_id,
                         "recovery": (
-                            f"parrot sdd closeout resolve-issues --action retry --root {repo_root} "
+                            f"parrot sdd closeout resolve-issues --action retry --root {recovery_root} "
                             f"--operation {operation_id}"
                         ),
                         **(
                             {
                                 "if_it_will_never_merge": (
                                     "parrot sdd closeout resolve-issues --action supersede "
-                                    f"--root {repo_root} --operation {operation_id} --reason '<reason>'"
+                                    f"--root {recovery_root} --operation {operation_id} --reason '<reason>'"
                                 )
                             }
                             if operation_id in retirable
@@ -354,7 +523,7 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
             continue
         recovery = (
             "parrot sdd closeout resolve-issues --action release-claim "
-            f"--root {repo_root} --issue {issue_id} --expected-revision {expectation.lifecycle_event_id} "
+            f"--root {recovery_root} --issue {issue_id} --expected-revision {expectation.lifecycle_event_id} "
             "--reason '<reason>'"
         )
         if closure_error is None and "error" not in observations:
