@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
@@ -92,6 +93,35 @@ async def test_websocket_turns_read_the_current_selection() -> None:
     assert (await resolver.resolve(request)).tenant is None
     with pytest.raises(web.HTTPForbidden):
         await resolver.resolve(request)
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ({"superuser": True}, True),
+        ({"is_superuser": True}, True),
+        ({"groups": ["superuser"]}, True),
+        ({"groups": "superuser"}, False),
+        ({"superuser": "true", "is_superuser": 1, "groups": ["superusers"]}, False),
+    ],
+)
+async def test_superuser_status_matches_studio(flags: dict, expected: bool) -> None:
+    """Installing the adapter keeps every superuser source Studio accepts."""
+    request = make_mocked_request("GET", "/")
+    info = {"user_id": "alice", "programs": ["A"], **flags}
+    request["NAV_SESSION"] = SessionData(data={AUTH_SESSION_OBJECT: info})
+    scope = await NavigatorTenantResolver(AsyncMock(return_value=None)).resolve(request)
+    assert scope.is_superuser is expected
+
+
+async def test_superuser_from_session_user_groups() -> None:
+    """The decoded session user's groups count, as they do in Studio."""
+    request = _request(["A"])
+    request["NAV_SESSION"][AUTH_SESSION_OBJECT]["superuser"] = False
+    user = SimpleNamespace(groups=[SimpleNamespace(group="superuser")])
+    with patch.object(SessionData, "decode", return_value=user):
+        scope = await NavigatorTenantResolver(AsyncMock(return_value=None)).resolve(request)
+    assert scope.is_superuser is True
 
 
 async def test_missing_user_skips_selection() -> None:
