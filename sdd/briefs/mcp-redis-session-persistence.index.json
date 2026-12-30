@@ -89,6 +89,25 @@
       "assigned_to": "sdd-worker",
       "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-4-bind-session-servers-tenant.md",
       "completed_at": "2026-12-30T11:15:15Z"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-5",
+      "slug": "authenticate-mcp-post-delete",
+      "title": "POST y DELETE de mcp-servers deben identificar al usuario autenticado",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-4"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Corrige issue:43a50dd8292c.",
+      "assigned_to": "sdd-worker",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-5-authenticate-mcp-post-delete.md",
+      "completed_at": null
     }
   ]
 }
