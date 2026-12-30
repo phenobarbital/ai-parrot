@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-07d89a5ca3bb
 **Spec**: `sdd/briefs/navigator-tenant-resolver.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -98,4 +98,18 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 
 ## Completion Note
 
-Pendiente de implementación y verificación.
+- Task: HOTFIX-07d89a5ca3bb-1
+- Feature: navigator-tenant-resolver
+- Implementation SHA: fa6dcb870b961c9b1a33668ff4cdadbd8e0f83f0
+- Closed at (UTC): 2026-12-30T00:47:13+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 6 |
+| fix_commits | 0 |
+| Close | No omitted task criteria. Deployment provides current server-side state keyed by user and session. |
+| Decision | R2 and R6. Share SessionScopeResolver parsing (scope.py:117 at base) using the existing ScopeResolver contract consumed by navigator_access.py:278. No server handler selected an active program. Validate before RequestScope.__post_init__ can add the proposed tenant. |
+| Reuse Assessment | Navigator session membership at a99d87a738. Preserve existing behavior for Studio, surfaces and default resolver callers. |
+| Review | Checked the resolver against the original session programs before constructing RequestScope. The default retains raw list semantics. Only authenticated identities reach the server callback. Explicit nonmembers cannot trigger fallback and dependency errors return 503. Repeated dispatch checks use a request-local decision and revalidate current membership. Covered concurrent subjects, sessions, revocation and non-mutation. |
+| Validation | pytest packages/ai-parrot-server/tests/handlers/test_navigator_tenant_resolver.py -q (19 passed), pytest packages/ai-parrot-server/tests/handlers/test_request_scope.py -q (108 passed), Ruff and Black clean. |
