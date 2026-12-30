@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from parrot.sdd.scripts import run_closeout_hooks
-from parrot.sdd.scripts.check_secret_leaks import load_secrets, main
+from parrot.sdd.scripts.check_secret_leaks import added_lines, load_secrets, main, published_patches
 
 VALUE = "fake-jira-value-0001"
 DB_PASSWORD = "fake-db-pw-0002"
@@ -79,6 +79,47 @@ def test_leak_removed_by_a_later_commit_still_blocks(repo: Path) -> None:
     _commit(repo, "a.log", VALUE)
     _commit(repo, "a.log", "clean")
     assert _run(repo) == 1
+
+
+def test_added_lines_numbers_and_combined_patch() -> None:
+    """Track result coordinates across files and multi-parent hunks."""
+    patch = (
+        'diff --git "a/old\\040name" "b/new\\040name"\n'
+        '--- "a/old\\040name"\n+++ "b/new\\040name"\n'
+        '@@ -1,2 +1,3 @@\n old\n-removed\n+++ header text\n+last\n'
+        '@@ -8,0 +10,1 @@\n+later\n\\ No newline at end of file\n'
+        'diff --git a/old b/renamed\nsimilarity index 100%\nrename from old\nrename to renamed\n'
+        'diff --cc merge.txt\n--- a/merge.txt\n+++ b/merge.txt\n'
+        '@@@ -1,2 -1,3 +1,3 @@@\n  context\n- old one\n -old two\n+ inherited\n++resolution\n'
+    )
+    assert list(added_lines(patch)) == [
+        ("new name", 2, "++ header text"),
+        ("new name", 3, "last"),
+        ("new name", 10, "later"),
+        ("merge.txt", 3, "resolution"),
+    ]
+
+
+def test_published_patches_visits_empty_and_reverted_commits(repo: Path) -> None:
+    """Traversal visits every commit, including one with no patch."""
+    _commit(repo, "temporary.txt", "transient\n")
+    _git(repo, "rm", "temporary.txt")
+    _git(repo, "commit", "-m", "remove")
+    _git(repo, "commit", "--allow-empty", "-m", "empty")
+    patches = list(published_patches(repo, "origin/dev"))
+    assert len(patches) == 3
+    assert patches[0][1] == ""
+    assert any(("temporary.txt", 1, "transient") in list(added_lines(patch)) for _, patch in patches)
+    with pytest.raises(RuntimeError):
+        list(published_patches(repo, "origin/missing"))
+
+
+def test_published_patches_rejects_shallow_history(repo: Path, tmp_path: Path) -> None:
+    """Incomplete history must not be reported as a clean scan."""
+    shallow = tmp_path / "shallow"
+    _git(repo, "clone", "--depth=1", f"file://{repo}", str(shallow))
+    with pytest.raises(RuntimeError, match="shallow"):
+        list(published_patches(shallow, "HEAD"))
 
 
 def test_leak_in_commit_message_blocks(repo: Path) -> None:
