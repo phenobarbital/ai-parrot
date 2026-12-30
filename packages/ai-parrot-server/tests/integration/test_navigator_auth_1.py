@@ -16,7 +16,9 @@ from navigator_session.conf import SESSION_NAME
 from yarl import URL
 
 import parrot.handlers.navigator_access as access
+import parrot.handlers.scope as scope_module
 from parrot.auth.permission import PermissionContext, UserSession
+from parrot.auth.session_identity import resolve_user_id
 from parrot.handlers.navigator_access import guard_navigator_credentials, navigator_request_identity
 from parrot.handlers.scope import RequestScope
 
@@ -409,3 +411,38 @@ async def test_system_bot_name_survives_a_failing_user_bot_lookup():
 
     assert status == 404
     manager.get_bot.assert_awaited_once_with("system_bot")
+
+
+@pytest.mark.asyncio
+async def test_sso_identity_uses_the_local_user_id(
+    auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An external account id on user.id never replaces the local Navigator user id."""
+    resource = "https://agents.example/resource"
+    session = {"user_id": "alice", "session": {"user_id": "alice", "programs": ["org-a"]}}
+
+    async def read_session(request: _Request) -> dict[str, object]:
+        """Return the local session navigator-auth keeps for the SSO user."""
+        return session
+
+    # The real resolver, so the request scope is derived through resolve_user_id.
+    monkeypatch.setattr(access, "get_session", read_session)
+    monkeypatch.setattr(scope_module, "get_session", read_session)
+    monkeypatch.setattr(access, "get_scope_resolver", lambda _: scope_module.SessionScopeResolver())
+
+    requests = (
+        (_session_request(auth_harness), None),
+        (_oauth_request(auth_harness, resource=resource), resource),
+    )
+    for request, audience in requests:
+        request.user = SimpleNamespace(id="provider-guid", user_id="alice")
+        context = await navigator_request_identity(request, resource=audience, channel="http")
+        assert context.user_id == "alice"
+        assert resolve_user_id(request) == "alice"
+
+        # A contradicting local id is rejected even though the provider id matches the session.
+        request.user = SimpleNamespace(id="alice", user_id="bob")
+        with pytest.raises(web.HTTPUnauthorized):
+            await navigator_request_identity(request, resource=audience, channel="http")
+
+    assert resolve_user_id(SimpleNamespace(user=SimpleNamespace(id="provider-guid"))) == "provider-guid"
