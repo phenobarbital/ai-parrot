@@ -126,3 +126,12 @@ test_navigator_auth_1.py::test_no_own_route_enables_key_or_entra_transports :: c
 Host verification (reported by the user, 2026-12-30): test_navigator_auth_1.py 14 passed; the pending check is cleared. test_saas_auth_hardening.py: 75 passed, 1 failed (TestWsSubprotocolPreauth::test_valid_subprotocol_token_no_longer_401), cause not yet confirmed.
 
 The WS subprotocol failure above was a test setup problem (no stored user for the test token), fixed in bfc715d342. Host run reported by the user: test_saas_auth_hardening.py 76 passed (issue:59407de1ead9).
+
+### Retest after FEAT-1089 reached `dev`
+
+Commits replayed on `fix-07d89a5ca3bb-navigator-tenant-resolver` after merging `dev` at `0951107fba`; code HEAD `853e185316`.
+The earlier WebSocket test fix (`bfc715d342`) was dropped: `dev` already has a stronger version of that test.
+
+- Host: `test_saas_auth_hardening.py` and `test_navigator_auth_1.py`, 129 passed (reported by the owner).
+- Sandbox: 53 focused files, 711 passed, 20 failed, 18 skipped; Studio, 665 passed, 22 failed, 487 skipped.
+  The same tests fail with the `dev` source files in place of the changed ones.
