@@ -251,7 +251,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -267,8 +267,9 @@
       "parallelism_notes": "TASK-6888 fixes the shared path returned by research_root. TASK-6892 sets the .intake directory and pruning contract used in intake instructions.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6896-inline-research-evidence.md"
+      "completed_at": "2026-12-30T02:30:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6896-inline-research-evidence.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6897",

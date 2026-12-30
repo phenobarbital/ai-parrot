@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6888, TASK-6892
@@ -280,4 +280,14 @@ Validate synthetic old and new records without consulting ignored data. Check pr
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6896
+- Feature: private-sdd-research
+- Implementation SHA: 79b2c0f13911ade8c4d11706e6c3dae912785e77
+- Closed at (UTC): 2026-12-30T02:30:23+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 511s · Tokens: n/a |
