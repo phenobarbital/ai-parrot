@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1095 — A2UI catalog — section cards, head icon and note, ledger share total, split click
 **Spec**: `sdd/specs/a2ui-catalog-section-cards.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -338,10 +338,14 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6880
+- Feature: a2ui-catalog-section-cards
+- Implementation SHA: d9b9c9fd05697b800194c38ca36f71159b282c57
+- Closed at (UTC): 2026-12-29T21:20:06+00:00
+- Fix commits: none
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gemini-neon · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 177s · Tokens: 121968/12594 |

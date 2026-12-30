@@ -22,6 +22,7 @@ from parrot.models.outputs import StructuredTableConfig
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
 from parrot.outputs.a2ui.catalog.parrot._derive import derive_schema
+from parrot.outputs.a2ui.catalog.parrot._head import head_props_schema
 from parrot.outputs.a2ui.catalog.parrot._interactions import (
     DATE_RECIPE_SCHEMA,
     TONE_THRESHOLDS_SCHEMA,
@@ -41,12 +42,23 @@ DATATABLE_SCHEMA: dict[str, Any] = derive_schema(
 # mirror `parrot.models.infographic.TableStyle`.
 # FEAT-967 (FEAT-1078 R3): column date display/search recipe; offered only with `filterbar-v2` (offered_schema).
 DATATABLE_SCHEMA["$defs"]["TableColumn"]["properties"]["dateFormat"] = DATE_RECIPE_SCHEMA
+# FEAT-1095: share-of-total column — the renderer computes row[base] / Σ base after filters; the total reads 100%.
+DATATABLE_SCHEMA["$defs"]["TableColumn"]["properties"]["shareOf"] = {
+    "type": "string",
+    "description": (
+        "Base column name: this column shows each row's share of that column's total (after filters); "
+        "its total reads 100%."
+    ),
+}
 
 DATATABLE_SCHEMA["properties"]["style"] = {
     "type": "string",
     "enum": ["default", "striped", "bordered", "compact", "comparison", "ledger"],
     "description": "Visual style variant (FEAT-527); `ledger` = navy-header ledger table.",
 }
+
+# FEAT-1095: head icon chip + data-driven head note (presentation-only, hand-added; gated in offered_schema).
+DATATABLE_SCHEMA["properties"].update(head_props_schema())
 
 # FEAT-980: client-side paging + row count, presentation-only (hand-added like `style`, D3-D5, D7: no default).
 DATATABLE_SCHEMA["properties"]["pageSize"] = {
@@ -262,6 +274,11 @@ DATATABLE_INSTRUCTIONS = (
     "[{field, aggregate, label?}] for subtotals), pivot (with `pivot` {rows, column, measure, aggregate?}) "
     "or formatted (with `formats`: column -> {kind: badge|bar|threshold|heat}; threshold takes "
     "{goodAt, warnAt, direction})."
+    "⟦head-icon|`icon` ('prefix:name', e.g. 'tabler:table'): icon chip next to the title.⟧"
+    "⟦head-meta|`meta` {template, aggregate?}: note next to the title, e.g. 'Top {shown} of {value}', with "
+    "aggregate {column, fn: 'sum'}.⟧"
+    "⟦ledger-share-total|With `style: 'ledger'`: `totalLabel` names the total row; a column with `shareOf: '<base>'` "
+    "shows each row's share of the base column (after filters) and its total reads 100%.⟧"
     "⟦cross-filter+!overlays| `interactions` takes `rowClick` only; it is emitted by the flat grid "
     "and by `variant` formatted; ⟧"
     "⟦cross-filter+overlays| `interactions` takes `rowClick` and `cellClick` (/$event {row, column, value}: the "

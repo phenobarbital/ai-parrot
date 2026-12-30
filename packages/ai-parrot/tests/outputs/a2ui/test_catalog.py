@@ -25,6 +25,37 @@ from parrot.outputs.a2ui.catalog.viz_core import VIZ_CORE_CATALOG_ID
 from parrot.outputs.a2ui.models import Component, CreateSurface
 
 
+def test_section_surface_graph(monkeypatch):
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+
+    clear_model_cache()
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"section-cards"})
+    components = [
+        Component(id="root", component="Column", children=["section"]),
+        Component(id="section", component="Section", title="Overview", children=["row", "chart", "table"]),
+        Component(id="row", component="Row", children=["k1", "k2", "k3"]),
+        *(Component(id=f"k{i}", component="KPICard", label="KPI", value=i) for i in range(1, 4)),
+        Component(id="chart", component="Chart", type="bar", x="k", y=["v"]),
+        Component(id="table", component="DataTable", columns=[{"key": "a", "label": "A"}]),
+    ]
+    surface = CreateSurface(surfaceId="main", catalogId=DEFAULT_CATALOG_ID, components=components)
+    try:
+        validate_envelope(surface)
+        section = components[1]
+        section.children = ["missing"]
+        with pytest.raises(CatalogValidationError) as exc:
+            validate_envelope(surface)
+        assert "DANGLING_CHILD" in {issue["code"] for issue in exc.value.issues}
+        section.children = ["nested"]
+        surface.components.append(Component(id="nested", component="Section", title="Nested", children=["row"]))
+        with pytest.raises(CatalogValidationError) as exc:
+            validate_envelope(surface)
+        assert "UNALLOWED_CHILD" in {issue["code"] for issue in exc.value.issues}
+    finally:
+        clear_model_cache()
+
+
 @pytest.fixture
 def cleanup_catalog():
     """Track and remove any components registered during a test."""
