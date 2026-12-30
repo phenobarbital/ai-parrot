@@ -43,7 +43,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -59,8 +59,9 @@
       "parallelism_notes": "Creates the shared helper and test fixtures. No predecessor writes either path.",
       "assigned_to": null,
       "started_at": "2026-12-30T15:12:17+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6916-supervision-sampling.md"
+      "completed_at": "2026-12-30T15:28:25+00:00",
+      "file": "sdd/tasks/completed/TASK-6916-supervision-sampling.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6917",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
 **Spec**: `sdd/specs/sdd-supervision.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -272,4 +272,14 @@ Use temporary proc and state roots, controlled monotonic and UTC clocks, fake sl
 
 ## Completion Note
 
-Reserved for the SDD finalizer.
+- Task: TASK-6916
+- Feature: sdd-supervision
+- Implementation SHA: 8142e0676db5927240defc58e273b841612af533
+- Closed at (UTC): 2026-12-30T15:28:25+00:00
+- Fix commits: fb6e9b640dc3a5deba39d6113735a3da5305d244, 8142e0676db5927240defc58e273b841612af533
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 2 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 270s · Tokens: 139195 total |
