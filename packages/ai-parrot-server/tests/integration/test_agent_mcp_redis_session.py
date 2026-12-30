@@ -420,3 +420,30 @@ async def test_cancel_during_connect(harness: Harness, session: SessionData, mon
             await task
     harness.clients[0].disconnect.assert_awaited_once()
     harness.storage.save_session.assert_not_awaited()
+
+
+async def test_mixed_dataset_patch_commits_once(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused dataset update cannot commit MCP changes. Success saves both exactly once."""
+    monkeypatch.setattr("parrot.bots.data.PandasAgent", Bot)
+    session["bot_dataset_context"] = "previous"
+    initial = await harness.handler("PATCH", DIRECT, session)
+    assert (await initial.patch()).status == 200
+    before = dict(session.session_data())
+    harness.storage.save_session.reset_mock()
+    mixed = {"dataset_context": None, "mcp_servers": []}
+    denied = await harness.handler("PATCH", mixed, session)
+    denied._filter_datasets_for_user = AsyncMock(side_effect=handlers.DatasetPolicyError())
+    assert (await denied.patch()).status == 503
+    assert session.session_data() == before
+    harness.storage.save_session.assert_not_awaited()
+
+    allowed = await harness.handler("PATCH", mixed, session)
+    allowed._filter_datasets_for_user = AsyncMock(return_value=[])
+    response = await allowed.patch()
+    assert response.status == 200
+    harness.storage.save_session.assert_awaited_once_with(allowed.request, response, session)
+    assert "bot_dataset_context" not in session and not session.is_changed
+    listing = await harness.handler("GET", {}, session)
+    assert json.loads((await listing.get()).body)["mcp_servers"] == []

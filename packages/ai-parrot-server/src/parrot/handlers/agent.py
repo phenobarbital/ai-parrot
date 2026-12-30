@@ -1788,8 +1788,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 if manager is not None:
                     self._configured_tool_names = list(manager.list_tools())
             if updates is not None:
-                changes = {k: target[k] for k in staged_keys if k in target}
-                await session_mcp.save_changes(self.request, request_session, changes)
+                # PATCH owns the commit so mixed requests cannot write before dataset authorization.
+                self._pending_mcp_changes = {k: target[k] for k in staged_keys if k in target}
             elif manager is not base and request_session is not None:
                 request_session[manager_key] = manager
             return manager
@@ -3371,6 +3371,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             with contextlib.suppress(AttributeError):
                 request_session = getattr(self.request, "session", None) or await get_session(self.request)
 
+            self._pending_mcp_changes: dict[str, Any] | None = None
             result = await self._setup_agent_tools(agent, data, request_session)
             if isinstance(result, web.Response):
                 return result
@@ -3392,7 +3393,10 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     return dataset_result
                 summary.update({key: value for key, value in dataset_result.items() if key not in ("agent", "message")})
 
-            return self.json_response(summary, status=200)
+            response = self.json_response(summary, status=200)
+            if self._pending_mcp_changes is not None:
+                await session_mcp.save_changes(self.request, response, request_session, self._pending_mcp_changes)
+            return response
 
         # --- Refresh data branch (original behaviour) ---
         try:

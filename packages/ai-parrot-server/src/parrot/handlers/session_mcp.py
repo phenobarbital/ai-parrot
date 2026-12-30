@@ -153,7 +153,7 @@ async def connect_server(manager: ToolManager, config: MCPServerConfig) -> list[
         raise
 
 
-async def save_changes(request: Any, session: Any, changes: dict[str, Any]) -> None:
+async def save_changes(request: web.Request, response: web.Response, session: Any, changes: dict[str, Any]) -> None:
     """Commit a PATCH once. Navigator returns None on success and False on a stale or rejected write."""
     storage = request.get(SESSION_STORAGE)
     if storage is None:
@@ -162,7 +162,7 @@ async def save_changes(request: Any, session: Any, changes: dict[str, Any]) -> N
     committed = False
     try:
         session.update(changes)
-        committed = await storage.save_session(request, None, session) is not False
+        committed = await storage.save_session(request, response, session) is not False
     except Exception:
         committed = False
     finally:
