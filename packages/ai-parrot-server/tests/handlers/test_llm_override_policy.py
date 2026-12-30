@@ -17,6 +17,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_session.conf import SESSION_OBJECT
+
+from ..conftest import identify, navigator_pdp
 
 client_input = pytest.importorskip("parrot.handlers.client_input")
 scope_module = pytest.importorskip("parrot.handlers.scope")
@@ -307,28 +311,35 @@ def _chat(
     superuser: bool,
     bot: _ChatBot,
     method_name: str | None = None,
-    resolver: Any = None,
+    override_resolver: Any = None,
 ) -> tuple[Any, Any]:
+    """Build a ``ChatHandler`` behind the real chat gate: validated session, granting PDP.
+
+    Authorization reads the caller from the session through the default scope resolver.
+    ``handler.override_scope_lookups`` records only the resolver lookups of the override policy.
+    """
     chat_module = pytest.importorskip("parrot.handlers.chat")
-    monkeypatch.setattr(chat_module, "resolve_request_tenant", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_module, "studio_scope_kwargs", AsyncMock(return_value={}))
-    manager = SimpleNamespace(get_user_bot=AsyncMock(return_value=None), get_bot=AsyncMock(return_value=bot))
-    resolver = resolver or _Resolver(superuser=superuser)
-    request = SimpleNamespace(
-        app={"bot_manager": manager, "scope_resolver": resolver},
+    real_lookup = client_input.get_scope_resolver
+    lookups = MagicMock(side_effect=lambda app_: override_resolver or real_lookup(app_))
+    monkeypatch.setattr(client_input, "get_scope_resolver", lookups)
+    app = web.Application()
+    app["bot_manager"] = SimpleNamespace(get_user_bot=AsyncMock(return_value=None), get_bot=AsyncMock(return_value=bot))
+    app["abac"] = navigator_pdp()
+    request = make_mocked_request(
+        "POST",
+        "/api/v1/chat/bot-1",
+        app=app,
         match_info={"chatbot_name": "bot-1", "method_name": method_name},
-        session={"user_id": "user-1"},
     )
-    handler = SimpleNamespace(
-        request=request,
-        logger=MagicMock(),
-        query_parameters=lambda req: qs,
-        handle_upload=AsyncMock(return_value=({}, data)),
-        _check_pbac_chatbot_access=AsyncMock(return_value=None),
-        _check_methods=lambda bot_, name: getattr(bot_, name) if name else None,
-        json_response=lambda payload, status=200: web.json_response(payload, status=status),
-        error=MagicMock(side_effect=AssertionError("ChatHandler.error called")),
-    )
+    identify(request, "user-1", superuser=superuser)
+    request.session = request[SESSION_OBJECT]
+    handler = chat_module.ChatHandler(request)
+    handler.logger = MagicMock()
+    handler.query_parameters = lambda req: qs
+    handler.handle_upload = AsyncMock(return_value=({}, data))
+    handler.error = MagicMock(side_effect=AssertionError("ChatHandler.error called"))
+    handler.override_scope_lookups = lookups
     return chat_module, handler
 
 
@@ -369,7 +380,7 @@ async def test_chat_without_override_does_not_resolve_scope(monkeypatch) -> None
     chat_module, handler = _chat(monkeypatch, {"query": "hi"}, qs={}, superuser=False, bot=bot)
     response = await _post(chat_module.ChatHandler)(handler)
     assert response.status == 200
-    assert handler.request.app["scope_resolver"].calls == 0
+    handler.override_scope_lookups.assert_not_called()
     assert bot.ask_kwargs["question"] == "hi"
 
 
@@ -419,7 +430,12 @@ async def test_chat_failing_resolver_drops_the_override_with_one_warning(monkeyp
     bot = _ChatBot()
     resolver = _Resolver(error=RuntimeError("backend down"))
     chat_module, handler = _chat(
-        monkeypatch, {"query": "hi", **_OVERRIDE}, qs={"llm": "1"}, superuser=True, bot=bot, resolver=resolver
+        monkeypatch,
+        {"query": "hi", **_OVERRIDE},
+        qs={"llm": "1"},
+        superuser=True,
+        bot=bot,
+        override_resolver=resolver,
     )
     with caplog.at_level(logging.WARNING, logger=client_input.logger.name):
         response = await _post(chat_module.ChatHandler)(handler)
@@ -430,6 +446,7 @@ async def test_chat_failing_resolver_drops_the_override_with_one_warning(monkeyp
     warnings = [r.getMessage() for r in caplog.records if r.name == client_input.logger.name]
     assert len(warnings) == 1
     assert _SECRET_LLM not in warnings[0]
+    assert resolver.calls == 1
     handler.logger.warning.assert_not_called()
 
 

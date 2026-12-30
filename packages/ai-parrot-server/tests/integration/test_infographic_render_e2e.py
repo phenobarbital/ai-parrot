@@ -37,6 +37,7 @@ from aiohttp import MultipartWriter, web
 from aiohttp.base_protocol import BaseProtocol
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import make_mocked_request
+from navigator_session.conf import SESSION_OBJECT
 
 from parrot.handlers.infographic import InfographicTalk
 from parrot.handlers.infographic_render import RenderBodyTooLargeError
@@ -47,6 +48,8 @@ from parrot.storage.backends import build_overflow_store
 from parrot.storage.backends.sqlite import ConversationSQLiteBackend
 from parrot.tools.infographic_sections import SectionDescriptor, SectionSpec
 from parrot.tools.infographic_toolkit import InfographicToolkit
+
+from ..conftest import identify, navigator_pdp
 
 TEMPLATE_NAME = "feat327_e2e_budget_variance"
 
@@ -114,10 +117,18 @@ def app(local_artifact_store, shared_redis):
         artifact_store=local_artifact_store, templates={TEMPLATE_NAME: TEMPLATE_HTML}
     )
     application = web.Application()
+    application["abac"] = navigator_pdp()
     application["artifact_store"] = local_artifact_store
     application["infographic_render_toolkit"] = toolkit
     application["infographic_render_job_store"] = RenderJobStore(redis_client=shared_redis)
     return application
+
+
+def _identified(request: web.Request) -> web.Request:
+    """Publish on ``request`` a validated Navigator cookie session for ``user-1``."""
+    identify(request, "user-1")
+    request.session = request[SESSION_OBJECT]  # as Navigator's ``user_session`` does
+    return request
 
 
 def _descriptor() -> SectionDescriptor:
@@ -155,9 +166,11 @@ async def _json_request(app: web.Application, body: dict, *, headers: dict | Non
     all_headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if headers:
         all_headers.update(headers)
-    return make_mocked_request(
-        "POST", "/api/v1/agents/infographic/render",
-        headers=all_headers, payload=stream, app=app,
+    return _identified(
+        make_mocked_request(
+            "POST", "/api/v1/agents/infographic/render",
+            headers=all_headers, payload=stream, app=app,
+        )
     )
 
 
@@ -178,10 +191,12 @@ async def _multipart_request(
     stream = StreamReader(protocol, limit=2**20, loop=loop)
     stream.feed_data(body)
     stream.feed_eof()
-    return make_mocked_request(
-        "POST", "/api/v1/agents/infographic/render",
-        headers={"Content-Type": writer.content_type, "Accept": accept},
-        payload=stream, app=app,
+    return _identified(
+        make_mocked_request(
+            "POST", "/api/v1/agents/infographic/render",
+            headers={"Content-Type": writer.content_type, "Accept": accept},
+            payload=stream, app=app,
+        )
     )
 
 
@@ -211,7 +226,7 @@ class TestRenderE2E:
         response2 = await _handler(request2)._render_infographic_deterministic()
         payload = json.loads(response2.body)
         artifact = await local_artifact_store.get_artifact(
-            "_anon", "_anon", "sess-e2e-verify", payload["artifact_id"]
+            "user-1", "_anon", "sess-e2e-verify", payload["artifact_id"]
         )
         assert artifact is not None
         assert artifact.definition is not None or artifact.definition_ref is not None
@@ -288,9 +303,11 @@ class TestRenderE2E:
         assert response.status == 422
 
         # 400 — malformed request body (not valid JSON).
-        request = make_mocked_request(
-            "POST", "/api/v1/agents/infographic/render",
-            headers={"Content-Type": "application/json"}, app=app,
+        request = _identified(
+            make_mocked_request(
+                "POST", "/api/v1/agents/infographic/render",
+                headers={"Content-Type": "application/json"}, app=app,
+            )
         )
         response = await _handler(request)._render_infographic_deterministic()
         assert response.status == 400

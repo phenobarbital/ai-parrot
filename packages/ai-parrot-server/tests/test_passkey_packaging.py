@@ -16,8 +16,8 @@ def _extras() -> dict[str, list[str]]:
 
 
 def test_passkey_extra_pins_navigator_auth_passkey() -> None:
-    """The extra pulls navigator-auth's passkey extra at the first release that ships PasskeyAuth."""
-    assert _extras()["passkey"] == ["navigator-auth[passkey]>=0.28.9"]
+    """The extra pulls navigator-auth's passkey extra within the range the server supports (FEAT-1089 AC 1)."""
+    assert _extras()["passkey"] == ["navigator-auth[passkey]>=1.1.1,<2"]
 
 
 def test_all_includes_passkey() -> None:
@@ -27,10 +27,10 @@ def test_all_includes_passkey() -> None:
 
 
 def test_lock_resolves_passkey_capable_navigator_auth() -> None:
-    """uv.lock pins navigator-auth >= 0.28.9 and contains webauthn."""
+    """uv.lock pins navigator-auth >= 1.1.1, < 2 and contains webauthn."""
     lock = tomllib.loads(UV_LOCK.read_text())
     packages = {package["name"]: package["version"] for package in lock["package"] if "version" in package}
 
-    assert tuple(int(value) for value in packages["navigator-auth"].split(".")[:3]) >= (0, 28, 9)
+    assert (1, 1, 1) <= tuple(int(value) for value in packages["navigator-auth"].split(".")[:3]) < (2,)
     assert "webauthn" in packages
     assert packages["webauthn"].split(".", 1)[0] == "2"
