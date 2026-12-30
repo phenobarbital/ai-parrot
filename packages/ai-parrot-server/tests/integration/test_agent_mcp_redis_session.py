@@ -913,9 +913,7 @@ def _external_stores(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncM
 
 async def _post_server(harness: Harness, session: SessionData) -> web.Response:
     """Activate the perplexity helper through the real POST handler."""
-    request = make_mocked_request(
-        "POST", "/chat/bot/mcp-servers", match_info={"agent_id": "bot"}, app=harness.app
-    )
+    request = make_mocked_request("POST", "/chat/bot/mcp-servers", match_info={"agent_id": "bot"}, app=harness.app)
     request._read_bytes = json.dumps({"server": "perplexity", "params": {"api_key": "sk-PRIVATE"}}).encode()
     request["authenticated"] = True
     request[SESSION_OBJECT] = session
