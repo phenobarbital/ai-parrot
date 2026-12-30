@@ -5,11 +5,15 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from multidict import CIMultiDict
+from pydantic import BaseModel
+from navigator_auth import AuthHandler
+import navigator_auth.auth as navigator_auth_module
 from navigator_auth.decorators import apikey_required
 from navigator_auth.exclusions import exclude_methods
 from navigator_session.conf import SESSION_NAME
@@ -21,7 +25,10 @@ from parrot.auth.permission import PermissionContext, UserSession
 from parrot.auth.session_identity import resolve_user_id
 from parrot.handlers.navigator_access import guard_navigator_credentials, navigator_request_identity
 from parrot.handlers.scope import RequestScope
-from parrot.mcp.config import AuthMethod, MCPServerConfig
+from parrot.mcp import oauth_server
+from parrot.mcp.agent_mount import AgentMCPMount
+from parrot.mcp.agent_tools import mcp_tool
+from parrot.mcp.config import AgentMCPMountConfig, AuthMethod, MCPServerConfig
 from parrot.mcp.transports.base import RemoteMCPServerBase
 
 
@@ -342,9 +349,7 @@ async def test_request_identity_enforces_oauth_resource_and_scopes(auth_harness:
     ],
 )
 @pytest.mark.asyncio
-async def test_client_id_alone_does_not_authorize_a_client(
-    auth_harness: dict[str, object], audience: object
-) -> None:
+async def test_client_id_alone_does_not_authorize_a_client(auth_harness: dict[str, object], audience: object) -> None:
     """Only the audience Navigator bound to the token authorizes a client for the resource."""
     resource = "https://agents.example/resource"
     authorized = _oauth_request(auth_harness, client_id="client-a", resource=resource)
@@ -374,9 +379,7 @@ async def test_agent_configure_requires_its_own_grant(monkeypatch: pytest.Monkey
     from parrot.handlers import navigator_access
 
     granted: set[str] = {"agent:chat"}
-    evaluator = SimpleNamespace(
-        check_access=lambda ctx, kind, name, action: SimpleNamespace(allowed=action in granted)
-    )
+    evaluator = SimpleNamespace(check_access=lambda ctx, kind, name, action: SimpleNamespace(allowed=action in granted))
     monkeypatch.setattr(navigator_access, "navigator_request_identity", AsyncMock(return_value=object()))
     monkeypatch.setattr(navigator_access, "enforce_scopes", lambda request, *scopes: None)
     monkeypatch.setattr(
@@ -554,9 +557,7 @@ async def test_listed_client_keeps_identity_and_membership_checks(
 
 
 @pytest.mark.asyncio
-async def test_device_token_chat_needs_write(
-    auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_device_token_chat_needs_write(auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch) -> None:
     """``default read`` lists but cannot chat; ``write`` reaches the policy decision."""
     decisions = _configure_agent_http(auth_harness, monkeypatch, device_clients="device-cli")
     await access.authorize_protected_action(_device_request(auth_harness), action="agent:list", resource_name="bot")
@@ -618,3 +619,176 @@ async def test_mcp_never_admits_a_listed_device_client(
     bound = transport_request(["user", _AGENT_RESOURCE])
     assert await server._authenticate_bearer(bound) is None
     assert bound["mcp_user"]["client_id"] == "device-cli"
+
+
+class _Echo(BaseModel):
+    """Input and output for the mounted test tool."""
+
+    value: str
+
+
+class _CountingAgent:
+    """Count effects at the tool body, after dispatch."""
+
+    name = "probe"
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.tool_manager = SimpleNamespace(list_tools=list)
+
+    @mcp_tool(name="echo", description="Echo one value", args_schema=_Echo, returns=_Echo, scope="write")
+    async def echo(self, value: str) -> dict[str, str]:
+        """Record a single invocation."""
+        self.calls.append(value)
+        return {"value": value}
+
+
+def _mount_probe(app: web.Application, template: MCPServerConfig) -> _CountingAgent:
+    """Mount the same counted operation under both public paths."""
+    agent = _CountingAgent()
+
+    async def allow(context: PermissionContext, resource: str, permissions: set[str]) -> bool:
+        """Grant exactly the probe agent and its echo tool to the test user."""
+        return context.user_id == "alice" and resource in {"mcp:agent:probe", "mcp:agent:probe:tool:echo"}
+
+    config = AgentMCPMountConfig(
+        agents=["probe"], aggregate_enabled=True, resource_server_url="https://agents.example/mcp"
+    )
+    manager = SimpleNamespace(get_bots=lambda: {"probe": agent})
+    AgentMCPMount(manager, config, pbac_resolver=allow, auth_template=template).setup(app)
+    return agent
+
+
+def _rpc(method: str, **params: object) -> dict[str, object]:
+    """Build a JSON-RPC request with stable synthetic data."""
+    return {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+
+
+_MOUNTS = [("/mcp/agents/probe", "echo"), ("/mcp", "probe__echo")]
+_INIT = _rpc("initialize", protocolVersion="2025-03-26", capabilities={}, clientInfo={"name": "probe", "version": "1"})
+
+
+@pytest.mark.parametrize(("path", "tool"), _MOUNTS)
+@pytest.mark.parametrize("outage", [False, True], ids=["revoked", "unavailable"])
+@pytest.mark.asyncio
+async def test_external_mount_rechecks_revocation(
+    monkeypatch: pytest.MonkeyPatch, path: str, tool: str, outage: bool
+) -> None:
+    """Two calls on a live session must introspect twice even with a frozen clock."""
+    monkeypatch.setattr(oauth_server, "_now", lambda: 1000)
+    active = True
+    queries: list[str] = []
+
+    async def introspect(request: web.Request) -> web.Response:
+        """Simulate withdrawal or an outage without changing the token."""
+        queries.append((await request.post())["token"])
+        if not active and outage:
+            raise web.HTTPServiceUnavailable()
+        return web.json_response(
+            dict(
+                active=active,
+                sub="alice",
+                tenant_id="org-a",
+                client_id="client-a",
+                scope="read write",
+                aud=["https://agents.example/mcp"],
+                exp=1120,
+            )
+        )
+
+    provider = web.Application()
+    provider.router.add_post("/introspect", introspect)
+    async with TestServer(provider) as server:
+        app = web.Application(middlewares=[guard_navigator_credentials])
+        agent = _mount_probe(
+            app,
+            MCPServerConfig(
+                auth_method=AuthMethod.OAUTH2_EXTERNAL,
+                oauth2_issuer_url="https://identity.example",
+                oauth2_introspection_endpoint=str(server.make_url("/introspect")),
+            ),
+        )
+        async with TestClient(TestServer(app)) as client:
+            headers = {"Authorization": "Bearer synthetic"}
+            initialized = await client.post(path, headers=headers, json=_INIT)
+            assert initialized.status == 200
+            headers["Mcp-Session-Id"] = initialized.headers["Mcp-Session-Id"]
+            queries.clear()
+            call = _rpc("tools/call", name=tool, arguments={"value": "once"})
+            first = await client.post(path, headers=headers, json=call)
+            assert (await first.json())["result"]["isError"] is False
+            active = False
+            refused = await client.post(path, headers=headers, json=call)
+            assert refused.status == 401
+            metadata = f"https://agents.example{path}/.well-known/oauth-protected-resource"
+            assert f'resource_metadata="{metadata}"' in refused.headers["WWW-Authenticate"]
+            assert queries == ["synthetic", "synthetic"]
+            assert agent.calls == ["once"]
+
+
+@pytest.mark.parametrize(("path", "tool"), _MOUNTS)
+@pytest.mark.asyncio
+async def test_mounted_navigator_delegation(
+    auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch, path: str, tool: str
+) -> None:
+    """Check discovery, per-call grants and session ownership through Navigator middleware."""
+    resource = f"https://agents.example{path}"
+    claims = _oauth_request(auth_harness, resource=resource, scopes=("default", "read", "write"))["userdata"]
+    claims["client_type"] = "public"
+    store = SimpleNamespace(is_revoked=AsyncMock(return_value=False))
+    auth = AuthHandler(app_name="auth")
+    auth.backends = {}
+    auth._idp = SimpleNamespace(
+        get_payload=AsyncMock(return_value="synthetic"),
+        decode_token=lambda code: (None, dict(claims)),
+        access_token_storage=store,
+    )
+    monkeypatch.setattr(auth, "_oauth_generation_ok", AsyncMock(return_value=True))
+    monkeypatch.setattr(auth, "get_session_user", AsyncMock(return_value=SimpleNamespace(id="alice")))
+    monkeypatch.setattr(navigator_auth_module, "get_session", AsyncMock(return_value={"user_id": "alice"}))
+    app = auth_harness["app"]
+    app.middlewares.extend([guard_navigator_credentials, auth.auth_middleware])
+    agent = _mount_probe(app, MCPServerConfig(auth_method=AuthMethod.BEARER, oauth2_issuer_url="https://id.example"))
+    assert not any("/oauth/" in route.resource.canonical for route in app.router.routes())
+    async with TestClient(TestServer(app)) as client:
+        metadata = f"{path}/.well-known/oauth-protected-resource"
+        key = await client.post(path, headers={"X-API-KEY": "synthetic"}, json=_INIT)
+        assert key.status == 403
+        headers = {"Authorization": "Bearer synthetic"}
+        claims["aud"] = ["user", "https://agents.example/other"]
+        challenge = await client.post(path, headers=headers, json=_INIT)
+        assert challenge.status == 401
+        assert f"https://agents.example{metadata}" in challenge.headers["WWW-Authenticate"]
+        discovery = await client.get(metadata)
+        assert (await discovery.json())["resource"] == resource
+        claims["aud"] = ["user", resource]
+        initialized = await client.post(path, headers=headers, json=_INIT)
+        assert initialized.status == 200
+        headers["Mcp-Session-Id"] = initialized.headers["Mcp-Session-Id"]
+        call = _rpc("tools/call", name=tool, arguments={"value": "once"})
+        listed = await client.post(path, headers=headers, json=_rpc("tools/list"))
+        assert [item["name"] for item in (await listed.json())["result"]["tools"]] == [tool]
+        claims["scopes"] = ["default", "read", "admin"]
+        hidden = await client.post(path, headers=headers, json=_rpc("tools/list"))
+        assert (await hidden.json())["result"]["tools"] == []
+        refused = await client.post(path, headers=headers, json=call)
+        assert (await refused.json())["result"]["isError"] is True
+        claims["scopes"] = ["default", "write"]
+        claims["client_id"] = "client-b"
+        assert (await client.post(path, headers=headers, json=call)).status == 404
+        claims["client_id"] = "client-a"
+        auth_harness["state"]["scope"] = RequestScope("alice", "org-b", frozenset({"org-a", "org-b"}))
+        assert (await client.post(path, headers=headers, json=call)).status == 404
+        auth_harness["state"]["scope"] = RequestScope("alice", "org-a", frozenset({"org-a", "org-b"}))
+        assert agent.calls == []
+        claims["jti"] = "rotated"
+        allowed = await client.post(path, headers=headers, json=call)
+        assert (await allowed.json())["result"]["isError"] is False
+        store.is_revoked.return_value = True
+        revoked = await client.post(path, headers=headers, json=call)
+        assert revoked.status == 401
+        assert metadata in revoked.headers["WWW-Authenticate"]
+        store.is_revoked.assert_awaited_with("rotated")
+        store.is_revoked.side_effect = RuntimeError("unavailable")
+        assert (await client.post(path, headers=headers, json=call)).status == 503
+        assert agent.calls == ["once"]
