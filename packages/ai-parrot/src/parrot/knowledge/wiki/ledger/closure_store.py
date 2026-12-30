@@ -453,9 +453,8 @@ class ClosureStore:
         receipt = ClosureReceipt.model_validate_json(raw, strict=True)
         if receipt.operation_id != operation_id or raw != _json_bytes(receipt.model_dump(mode="json")):
             raise ValueError("malformed closure receipt or operation ID mismatch")
-        if (
-            receipt.error_code == "preparation_incomplete"
-            and receipt != _initial_receipt(operation_id, interrupted=True)
+        if receipt.error_code == "preparation_incomplete" and receipt != _initial_receipt(
+            operation_id, interrupted=True
         ):
             raise ValueError("invalid interrupted closure receipt")
         return intent, receipt, _digest(raw)

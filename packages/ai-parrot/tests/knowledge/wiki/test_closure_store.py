@@ -125,9 +125,7 @@ def _binding(intent: ClosureIntent) -> ClaimBinding:
     )
 
 
-def _race_receipt(
-    ledger: Path, ready: Barrier, receipt_json: str, expected_hash: str
-) -> None:
+def _race_receipt(ledger: Path, ready: Barrier, receipt_json: str, expected_hash: str) -> None:
     """Race a receipt CAS in an independent process."""
     receipt = ClosureReceipt.model_validate_json(receipt_json)
     ready.wait(timeout=15)
