@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1098",
       "feature": "crew-execution-handler-fixes",
       "spec": "sdd/specs/crew-execution-handler-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -52,7 +52,7 @@
       "parallel": true,
       "parallelism_notes": "single task; no shared resources outside its two files",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T02:01:43Z",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6911-deny-unknown-crew-jobs.md"
     }
