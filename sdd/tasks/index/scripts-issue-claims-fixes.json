@@ -196,7 +196,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -209,8 +209,9 @@
       "parallelism_notes": "Documents behaviour merged by TASK-6933 (close_resolved_issues.py).",
       "assigned_to": null,
       "started_at": "2026-12-30T22:35:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6935-closure-recovery-documentation.md"
+      "completed_at": "2026-12-30T23:42:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6935-closure-recovery-documentation.md",
+      "verification": "verified"
     }
   ]
 }

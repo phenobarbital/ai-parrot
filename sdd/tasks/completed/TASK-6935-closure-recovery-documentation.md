@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1101 — Ledger Claim Ownership and Closure Recovery Fixes
 **Spec**: `sdd/specs/scripts-issue-claims-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6933
@@ -147,10 +147,14 @@ No test code. The documentation check is the validation.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6935
+- Feature: scripts-issue-claims-fixes
+- Implementation SHA: d55426e22175391173e3a75a1dd3a74d636ba3de
+- Closed at (UTC): 2026-12-30T23:42:02+00:00
+- Fix commits: none
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 177s · Tokens: 125374 total |
