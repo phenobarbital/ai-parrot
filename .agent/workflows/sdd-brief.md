@@ -272,16 +272,19 @@ already-published intents after a successful push.
 
 ```bash
 # Prepare the optional Jira intent before staging (first publication only; prints nothing for historical sources)
+git -C <wt> diff --cached --quiet || exit 1
 brief="sdd/briefs/<slug>.brief.md"   # relative to <wt>
 intent="$(cd <wt> && parrot sdd jira prepare "$brief" --work-kind hotfix)" || {
   echo "⚠️  Jira intent preparation failed; preserve source publication and inspect the reported setting."
   intent=""
 }
-git -C <wt> add sdd/briefs/<slug>.brief.md sdd/briefs/<slug>/tasks/ sdd/briefs/<slug>.index.json
+git -C <wt> add sdd/briefs/<slug>.brief.md sdd/briefs/<slug>/tasks/ sdd/briefs/<slug>.index.json || exit 1
 if [ -n "$intent" ]; then
-  git -C <wt> add -- "$intent"
+  git -C <wt> add -- "$intent" || exit 1
 fi
-git -C <wt> commit -m "sdd: add brief for <KEY> — <slug>"
+git -C <wt> diff --cached --name-only || exit 1
+# Stop on any unexpected path. Preserve the shared draft if publication fails.
+git -C <wt> commit -m "sdd: add brief for <KEY> — <slug>" || exit 1
 published_branch="<branch>"
 if git -C <wt> push -u origin "$published_branch"; then
   if ! (cd <wt> && parrot sdd jira dispatch --ref "$published_branch"); then

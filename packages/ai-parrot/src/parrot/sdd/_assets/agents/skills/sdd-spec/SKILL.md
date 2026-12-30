@@ -233,13 +233,14 @@ stay with the thinking model — eligibility never delegates a design choice.
    - on first publication, before staging, run `parrot sdd jira prepare "$spec" --work-kind "$work_kind"` and capture its optional stdout path as `$intent` (a configuration error reports the setting and keeps source publication); stage exactly `"$intent"` with the spec when a path is returned
    - preserve unrelated staging; stop before committing if it is outside this run's scope
    - stage only `sdd/specs/<feature-slug>.spec.md` and the returned Jira intent path, if any
+   - verify cached names
+   - commit `sdd: add spec for FEAT-NNN - <feature-slug>`
+   - stop if staging or committing fails. Keep the selected intake resumable.
    - use the no-replace move above for each selected run. Warn and preserve both sides on failure.
    - move this design run to `$RESEARCH/<FEAT-ID>/design_research/`
    - move this intake run to `$RESEARCH/<FEAT-ID>/intake/`, then set `feat_id`,
      `phase: committed` and `updated_at` in its `intake.json` after success
    - contributions promotion uses only the saved run from step 7b
-   - verify cached names
-   - commit `sdd: add spec for FEAT-NNN - <feature-slug>`
    - publish the base branch: `git pull --no-rebase --no-edit origin <base_branch> && git push origin <base_branch>`
      — worktrees are created from `origin/<base_branch>`, so an unpushed spec is invisible to the
      next implementation run; on failure never force, stop and print that exact command

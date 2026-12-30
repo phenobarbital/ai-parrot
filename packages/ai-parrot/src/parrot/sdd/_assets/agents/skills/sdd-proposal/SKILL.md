@@ -176,7 +176,7 @@ or data rows. Private paths are optional local audit information only.
 10. Commit:
    - preserve unrelated staging; stop before committing if it is outside this run's scope
    - stage only `sdd/proposals/<slug>.proposal.md` and any Jira intent returned for this publication
-   - verify cached names
+   - verify cached names and stop on staging or commit failure before marking the proposal committed
    - commit `sdd: research-grounded proposal for <FEAT-ID> - <summary>`
 
 ## Output

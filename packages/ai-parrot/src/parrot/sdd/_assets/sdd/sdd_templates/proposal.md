@@ -188,7 +188,7 @@ Distribution: **<H>** high, **<M>** medium, **<L>** low.
 
 ### Resolved (during proposal phase)
 
-- [x] **<question text>** — *Resolved*: <user's answer verbatim>
+- [x] **<question text>** — *Resolved*: <sanitized technical decision>
   *Resolves claims*: C2
 
 ### Unresolved (defer to spec / implementation)

@@ -387,7 +387,8 @@ Reserve the FEAT-ID as usual via `parrot.sdd.scripts.reserve_ids`. Write the res
 
 ### 5f. §6 promote and commit
 
-Promote only the selected run once, as part of `/sdd-spec` §6. Apply §1 checks
+Promote only the selected run once, after the public spec commit succeeds in
+`/sdd-spec` §6. On commit failure, leave the staging directory available for resume. Apply §1 checks
 to both paths and use the exact basename selected on creation or resume.
 
 ```bash

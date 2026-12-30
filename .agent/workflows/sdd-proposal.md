@@ -552,7 +552,7 @@ Plausible answers (pick one or write your own):
 ```
 
 Wait for user response. Persist answers into `synthesis.json` under
-`unknowns[i].user_answer`. Promote resolved unknowns into the proposal's
+`unknowns[i].user_answer`. Restate sanitized decisions in the proposal’s
 "Resolved Questions" section in Phase 6.
 
 Update `state.json`:
@@ -602,9 +602,9 @@ git diff --cached --quiet || exit 1
 git add -- "sdd/proposals/<slug>.proposal.md" || exit 1
 # Include only an applicable Jira intent returned for this publication, if any.
 # Verify staging
-git diff --cached --name-only
+git diff --cached --name-only || exit 1
 # Stop if any other path appears. Preserve unrelated staging.
-git commit -m "sdd: research-grounded proposal for <FEAT-ID> — <one-line>"
+git commit -m "sdd: research-grounded proposal for <FEAT-ID> — <one-line>" || exit 1
 ```
 
 Update `state.json`:

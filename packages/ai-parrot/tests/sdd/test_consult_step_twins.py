@@ -142,6 +142,11 @@ def test_spec_commit_promotes_contributions() -> None:
         commit = content.split("### 6. Commit the Spec" if rel_path.endswith("sdd-spec.md") else "11. Commit:")[1]
         assert "contributions promotion" in commit.lower()
         assert "no-replace" in commit
+        assert commit.index("sdd: add spec for") < commit.index("/intake/")
+        if rel_path.endswith("sdd-spec.md"):
+            commit_line = next(line for line in commit.splitlines() if line.startswith("git commit "))
+            assert commit_line.endswith("|| exit 1")
+            assert commit.index("commit-intake") < commit.index("git push origin")
         assert "Jira intent" in commit
         assert "cp -a" not in commit and "rm -rf" not in commit
 

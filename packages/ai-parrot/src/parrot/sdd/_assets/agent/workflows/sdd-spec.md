@@ -834,16 +834,8 @@ On first publication of a new spec, keep the direct or intake work kind before f
 `feature` and select `enhancement` only when explicitly classified. Set `spec` to the actual spec path and
 `work_kind` to that retained kind. From the publishing checkout run `parrot sdd jira prepare "$spec" --work-kind "$work_kind"`, capturing stdout as a single optional path while leaving diagnostics visible. If a path is returned, include exactly that path with the existing authorized artifacts and verify the cached names. A configuration error reports the setting but does not prevent publication of the source. After a successful push, run `parrot sdd jira dispatch --ref "$published_branch"` in the same checkout using the branch just pushed, then fast-forward that checkout with `git pull --ff-only origin "$published_branch"` because dispatch may push a metadata commit. Report pending/conflict status with that retry command and continue the existing handoff. A failed push stops before dispatch. Edits to existing artifacts skip prepare and may drain already-published intents after a successful push.
 
-**Private promotion.** Recompute the roots above and use the ID reserved in §5.
-Apply §3c's no-replace and collision rules to each move. Skip absent steps.
-Never search for a replacement run or copy a directory.
-
-- Move only the selected `$RESEARCH/.intake/<slug>-<RUN_ID>/` to `$RESEARCH/<FEAT-ID>/intake/`.
-  After a successful move, set `STAGE` to that destination and run
-  `parrot sdd spec commit-intake "$STAGE/intake.json" --feat-id "$FEAT_ID"`.
-  If stamping fails, warn and retain the moved run for inspection.
-- Move the selected `$DR` from §3b to `$RESEARCH/<FEAT-ID>/design_research/`.
-- **Contributions promotion** follows §3c using only its saved run ID and returned paths.
+If staging or committing fails, stop before promotion, push or dispatch.
+The selected intake stays resumable until the public spec commit succeeds.
 
 ```bash
 git diff --cached --quiet || exit 1
@@ -861,13 +853,26 @@ git add -- "$spec" || exit 1
 if [ -n "$intent" ]; then
   git add -- "$intent" || exit 1
 fi
-git diff --cached --name-only
+git diff --cached --name-only || exit 1
 # Expected: sdd/specs/<feature-name>.spec.md [+ sdd/state/jira-auto/spec/<feature-name>.json]
 # Stop if any other path appears. Preserve unrelated staging.
 
 # 4. Commit
-git commit -m "sdd: add spec for FEAT-<ID> — <feature-name>"
+git commit -m "sdd: add spec for FEAT-<ID> — <feature-name>" || exit 1
+```
 
+**Private promotion after a successful commit.** Recompute the roots above and use the ID reserved in §5.
+Apply §3c's no-replace and collision rules to each move. Skip absent steps.
+Never search for a replacement run or copy a directory.
+
+- Move only the selected `$RESEARCH/.intake/<slug>-<RUN_ID>/` to `$RESEARCH/<FEAT-ID>/intake/`.
+  After a successful move, set `STAGE` to that destination and run
+  `parrot sdd spec commit-intake "$STAGE/intake.json" --feat-id "$FEAT_ID"`.
+  If stamping fails, warn and retain the moved run for inspection.
+- Move the selected `$DR` from §3b to `$RESEARCH/<FEAT-ID>/design_research/`.
+- **Contributions promotion** follows §3c using only its saved run ID and returned paths.
+
+```bash
 # 5. Publish <BASE> — worktrees are created from origin/<BASE>, never from the local branch,
 #    so /sdd-start, sdd-worker and every worker launch cannot see an unpushed spec.
 #    The pull takes in the reserve_ids ledger commit, which is already on origin/<BASE>.
