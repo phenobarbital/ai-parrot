@@ -163,6 +163,8 @@ class TestClosureWorkflowContract:
 - [ ] `packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 - [ ] `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
+**Added after code review:** The action list now includes `supersede` (ten actions).
+
 ## Acceptance Criteria
 
 Covers: AC2, AC4, AC12, AC13, AC14, AC19, AC20, AC21, AC22, AC23, AC24

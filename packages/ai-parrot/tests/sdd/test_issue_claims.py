@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -325,3 +327,22 @@ class TestClaimRecovery:
             == 2
         )
         assert json.loads(capsys.readouterr().out)["status"] == "invalid"
+
+
+@pytest.mark.parametrize(("revision", "blocks"), [(REVISION, True), ("f" * len(REVISION), False)])
+def test_only_an_operation_for_this_claim_revision_blocks(
+    fake_runtime: tuple[_Service, _Store, Path], revision: str, blocks: bool
+) -> None:
+    """issue:916fadcfe056: an operation prepared for an earlier claim does not hold the current one."""
+    _, store, root = fake_runtime
+    store.binding = _binding()
+    store.pending_ids = ["a" * 64]
+    old = IssueExpectation(status="claimed", lifecycle_event_id=revision, claimed_by=ACTOR)
+
+    async def load(_operation_id: str) -> tuple[Any, Any]:
+        return SimpleNamespace(expectations={ISSUE: old}), SimpleNamespace(phase="pending_merge")
+
+    store.load = load
+    [audit] = asyncio.run(issue_claims.audit_claims(repo_root=root))
+    assert (audit.state == "closure_pending") is blocks
+    assert asyncio.run(issue_claims._pending_closure(store, ISSUE, REVISION)) == (["a" * 64] if blocks else [])

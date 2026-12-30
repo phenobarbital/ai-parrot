@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import subprocess
@@ -21,7 +22,7 @@ from parrot.knowledge.wiki.ledger.resolution_models import (
 )
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.sdd.scripts import issue_closure
-from parrot.sdd.scripts.issue_closure import confirm_closure, prepare_closure, retry_closures
+from parrot.sdd.scripts.issue_closure import confirm_closure, prepare_closure, retry_closures, supersede_closure
 
 _ACTOR = "agent:temporary-test"
 _INLINE = "inline:79a31435-ff81-4129-8501-f11dee04f203"
@@ -466,3 +467,100 @@ class TestClosureCoordinator:
         with pytest.raises(ValueError, match="repository identity mismatch"):
             await confirm_closure(repo_root=clone, operation_id=prepared.operation_id)
         assert case.close_events() == []
+
+
+def _set_claim_actor(case: _Case, actor: str | None) -> None:
+    """Rewrite the committed index's claim_actor and refresh evidence for the new HEAD."""
+    index = json.loads(case.index_path.read_text(encoding="utf-8"))
+    index.pop("claim_actor")
+    if actor:
+        index["claim_actor"] = actor
+    case.index_path.write_text(json.dumps(index), encoding="utf-8")
+
+
+def _bind(case: _Case, expected, execution_key: str) -> None:
+    """Persist one claim binding for the current claim revision."""
+    binding = ClaimBinding(
+        issue_id=case.issue,
+        expectation=expected,
+        execution_key=execution_key,
+        host_id="test-host",
+        boot_id=None,
+        pid=None,
+        process_start=None,
+        tmux_session=None,
+        tmux_pane=None,
+        phase="running",
+    )
+    asyncio.run(case.store.bind_claim(binding, expected_binding_hash=None))
+
+
+@pytest.mark.parametrize(
+    ("claim_actor", "bound_to", "reason"),
+    [
+        (None, None, "claim_owner_unverified"),
+        (None, "FEAT-900", None),
+        (None, "FEAT-901", "claim_bound_elsewhere"),
+        (_ACTOR, "FEAT-901", "claim_bound_elsewhere"),
+        ("agent:other-session", "FEAT-900", "claim_actor_mismatch"),
+    ],
+)
+def test_closeout_takes_only_its_own_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim_actor: str | None, bound_to: str | None, reason: str | None
+) -> None:
+    """issue:d992b81fbdd3: a claimed issue needs a matching actor or a binding for this feature."""
+    case = asyncio.run(_case(tmp_path, monkeypatch))
+    _set_claim_actor(case, claim_actor)
+    if bound_to:
+        _bind(case, asyncio.run(case.service.issue_expectation(case.issue)), bound_to)
+    receipt = asyncio.run(case.prepare())
+    intent, _ = asyncio.run(case.store.load(receipt.operation_id))
+    if reason is None:
+        assert case.issue in intent.expectations
+    else:
+        assert case.issue not in intent.expectations
+        assert receipt.issue_results[case.issue] == reason
+
+
+@pytest.mark.asyncio
+async def test_superseded_operation_stops_owning_its_claim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """issue:916fadcfe056: an operation that will never merge can be retired, and stays retired."""
+    case = await _case(tmp_path, monkeypatch)
+    prepared = await case.prepare()
+    retired = await supersede_closure(
+        repo_root=case.repo, operation_id=prepared.operation_id, reason="branch was rewritten"
+    )
+    assert retired.phase == "superseded"
+    assert retired.detail == "branch was rewritten"
+    assert await case.store.pending() == []
+    assert await retry_closures(repo_root=case.repo) == []
+    again = await confirm_closure(repo_root=case.repo, operation_id=prepared.operation_id)
+    assert again == retired
+    assert (await case.prepare()).phase == "superseded"
+    assert case.close_events() == []
+
+
+@pytest.mark.asyncio
+async def test_integrated_operation_cannot_be_superseded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Proven integration must finish through retry, never be discarded."""
+    case = await _case(tmp_path, monkeypatch)
+    prepared = await case.prepare()
+    case.merge("ancestry")
+    case.publish()
+    done = await confirm_closure(repo_root=case.repo, operation_id=prepared.operation_id)
+    with pytest.raises(ValueError, match="conflict"):
+        await supersede_closure(repo_root=case.repo, operation_id=done.operation_id, reason="too late")
+    assert (await case.store.load(done.operation_id))[1] == done
+
+
+@pytest.mark.asyncio
+async def test_interrupted_preparation_can_be_superseded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A staging-only operation left by a crash is retired too."""
+    case = await _case(tmp_path, monkeypatch)
+    prepared = await case.prepare()
+    operations = Path(case.service.log.path).parent / "closure" / "operations"
+    (operations / prepared.operation_id).rename(operations / f".{prepared.operation_id}.staging")
+    assert await case.store.pending() == [prepared.operation_id]
+    retired = await supersede_closure(repo_root=case.repo, operation_id=prepared.operation_id, reason="crashed")
+    assert retired.phase == "superseded"
+    assert await case.store.pending() == []

@@ -180,14 +180,15 @@ async def _service_and_store(repo_root: Path) -> tuple[LedgerService, Path, Clos
     return service, directory, store
 
 
-async def _pending_closure(store: ClosureStore, issue_id: str) -> list[str]:
-    """Return pending closure operations that still own the exact issue."""
+async def _pending_closure(store: ClosureStore, issue_id: str, revision: str) -> list[str]:
+    """Return pending closure operations that can still apply to this exact claim revision."""
     result: list[str] = []
     for operation_id in await store.pending():
         intent, receipt = await store.load(operation_id)
         if receipt.phase in {"complete", "blocked", "superseded"}:
             continue
-        if issue_id in intent.expectations:
+        expected = intent.expectations.get(issue_id)
+        if expected is not None and expected.lifecycle_event_id == revision:
             result.append(operation_id)
     return result
 
@@ -250,11 +251,12 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
     bindings = {
         (binding.issue_id, binding.expectation.lifecycle_event_id): binding for binding in await store.bindings()
     }
-    pending = set()
+    pending: dict[tuple[str, str], str] = {}
     for operation_id in await store.pending():
         intent, receipt = await store.load(operation_id)
         if receipt.phase not in {"complete", "blocked", "superseded"}:
-            pending.update(intent.expectations)
+            for owned, expected in intent.expectations.items():
+                pending[(owned, expected.lifecycle_event_id)] = operation_id
     observed_at = datetime.now(timezone.utc)
     audits: list[ClaimAudit] = []
     for row in claims:
@@ -267,7 +269,8 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
             "--reason '<reason>'"
         )
         observations: dict[str, str] = {"host": socket.gethostname(), "recovery": recovery}
-        if issue_id in pending:
+        operation_id = pending.get((issue_id, expectation.lifecycle_event_id))
+        if operation_id is not None:
             audits.append(
                 ClaimAudit(
                     issue_id=issue_id,
@@ -278,7 +281,12 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                     observations={
                         **observations,
                         "closure": "pending",
+                        "operation": operation_id,
                         "recovery": f"parrot sdd closeout resolve-issues --action retry --root {repo_root}",
+                        "if_it_will_never_merge": (
+                            "parrot sdd closeout resolve-issues --action supersede "
+                            f"--root {repo_root} --operation {operation_id} --reason '<reason>'"
+                        ),
                     },
                     release_eligible=False,
                 )
@@ -340,7 +348,7 @@ async def release_claim(
         expected = await service.issue_expectation(issue_id)
         if expected.lifecycle_event_id != expected_revision or expected.status != "claimed":
             return GuardedMutationResult(outcome="conflict", event_id=None, detail="claim revision or status changed")
-        pending = await _pending_closure(store, issue_id)
+        pending = await _pending_closure(store, issue_id, expected_revision)
         if pending:
             from parrot.sdd.scripts.issue_closure import retry_closures
 

@@ -180,6 +180,24 @@ def _prepare_inputs(
     return intent, index, recheck
 
 
+async def _require_claim_owner(
+    store: ClosureStore, intent: ClosureIntent, expected: IssueExpectation, issue_id: str, actor: str | None
+) -> None:
+    """Accept a claimed issue only when this execution can show that the claim is its own."""
+    if actor and actor != expected.claimed_by:
+        raise ValueError("claim_actor_mismatch")
+    revision = expected.lifecycle_event_id
+    try:
+        binding, _ = await asyncio.to_thread(store._read_binding, store._claim_path(issue_id, revision))
+    except FileNotFoundError:
+        if not actor:
+            raise ValueError("claim_owner_unverified") from None
+        return
+    # Actor names such as agent:sdd-brief are shared, so a binding for another execution wins.
+    if binding.expectation != expected or binding.execution_key != intent.feature_key:
+        raise ValueError("claim_bound_elsewhere")
+
+
 async def _expectation(
     service: LedgerService, store: ClosureStore, intent: ClosureIntent, index: dict, issue_id: str
 ) -> IssueExpectation:
@@ -187,8 +205,8 @@ async def _expectation(
     expected = await service.issue_expectation(issue_id)
     actor = index.get("claim_actor")
     if index.get("type") != "inline":
-        if expected.status == "claimed" and actor and actor != expected.claimed_by:
-            raise ValueError("claim_actor_mismatch")
+        if expected.status == "claimed":
+            await _require_claim_owner(store, intent, expected, issue_id, actor)
         return expected
     if expected.status != "claimed" or expected.claimed_by != actor:
         raise ValueError("inline_claim_actor_mismatch")
@@ -531,6 +549,23 @@ async def _confirm(
     else:
         phase, error = "complete", None
     return await _save(store, receipt, phase=phase, error_code=error, detail=json.dumps(outcomes, sort_keys=True))
+
+
+async def supersede_closure(*, repo_root: Path, operation_id: str, reason: str) -> ClosureReceipt:
+    """Retire an operation that will never merge, so that it stops holding its claims."""
+    from parrot.sdd.scripts.issue_claims import _validate_reason
+
+    _host_only()
+    reason = _validate_reason(reason)
+    root = await asyncio.to_thread(repo_root.resolve, strict=True)
+    shared, _, store = await asyncio.to_thread(_storage, root)
+    intent, _ = await store.load(operation_id)
+    repository = Path(intent.repository)
+    if repository != await asyncio.to_thread(_repository, root) or repository != await asyncio.to_thread(
+        _repository, shared
+    ):
+        raise ValueError("Closure repository identity mismatch.")
+    return await store.supersede(operation_id, reason=reason)
 
 
 async def retry_closures(*, repo_root: Path, operation_id: str | None = None) -> list[ClosureReceipt]:

@@ -39,6 +39,7 @@ _ACTIONS = (
     "prepare",
     "confirm",
     "retry",
+    "supersede",
     "status",
     "bind-claim",
     "audit-claims",
@@ -732,6 +733,7 @@ def _require_action_args(action: str, values: argparse.Namespace) -> str | None:
         "prepare": ("worktree", "index", "base", "validation_file"),
         "confirm": ("root", "operation"),
         "retry": ("root",),
+        "supersede": ("root", "operation", "reason"),
         "status": ("root",),
         "bind-claim": ("root", "binding_file"),
         "audit-claims": ("root",),
@@ -751,6 +753,7 @@ def _reject_action_args(action: str, values: argparse.Namespace) -> str | None:
         "prepare": {"worktree", "index", "base", "validation_file", "feature_id", "actor", "dry_run"},
         "confirm": {"root", "operation", "pr", "dry_run"},
         "retry": {"root", "operation", "dry_run"},
+        "supersede": {"root", "operation", "reason", "dry_run"},
         "status": {"root"},
         "bind-claim": {"root", "binding_file", "dry_run"},
         "audit-claims": {"root"},
@@ -799,7 +802,11 @@ def _receipt_report(action: str, receipt: object) -> tuple[dict, int]:
     """Normalize a coordinator receipt and its operator-facing exit code."""
     data = receipt.model_dump(mode="json")
     phase = data["phase"]
-    if phase == "blocked" or data.get("error_code") in {"closure_conflict", "stale_expectation"}:
+    if (
+        (action == "prepare" and phase == "superseded")
+        or phase == "blocked"
+        or data.get("error_code") in {"closure_conflict", "stale_expectation"}
+    ):
         code = 3
     elif action == "prepare" and phase == "prepared" and not data.get("error_code"):
         code = 0
@@ -882,7 +889,7 @@ def _status_report(root: Path) -> tuple[dict, int]:
 
 
 def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tuple[dict, int]:
-    """Execute one of the six closure actions, importing mutators only when selected."""
+    """Execute one closure action, importing mutators only when selected."""
     action = args.action or "plan"
     unexpected = _reject_action_args(action, args)
     if unexpected:
@@ -1014,6 +1021,14 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
         return _receipt_report(action, receipt)
 
     root = args.root.resolve(strict=True)
+    if action == "supersede":
+        if args.dry_run:
+            return {"action": action, "status": "would-supersede", "operation": args.operation}, 0
+        from parrot.sdd.scripts.issue_closure import supersede_closure
+
+        receipt = asyncio.run(supersede_closure(repo_root=root, operation_id=args.operation, reason=args.reason))
+        return _receipt_report(action, receipt)
+
     if action == "confirm":
         if args.dry_run:
             store, _ = _closure_store_for_cli(root)

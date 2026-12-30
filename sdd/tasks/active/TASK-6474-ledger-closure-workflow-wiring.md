@@ -769,6 +769,8 @@ Keep task completion evidence/finalization and index ownership rules intact.
 - [ ] `tests/sdd/test_ledger_workflow_twins.py` — update only the superseded assertions; verify the fresh anchor before editing.
 - [ ] `packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py` — update only the superseded assertions; verify the fresh anchor before editing.
 
+**Added after code review:** Document `--action supersede` (host-only, explicit, never automatic) with the retry guidance. Non-inline closeout needs a matching `claim_actor` or a binding whose `execution_key` equals the index `feature_id`: wire claim/bind steps so one of them exists.
+
 ## Acceptance Criteria
 
 Covers: AC12, AC13, AC14, AC18, AC19, AC20, AC21, AC22, AC23

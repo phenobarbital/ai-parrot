@@ -530,6 +530,37 @@ class ClosureStore:
         """Replace the initialized receipt only when its canonical JSON hash matches."""
         await asyncio.to_thread(self._save_receipt, receipt, expected_hash)
 
+    def _supersede(self, operation_id: str, reason: str) -> ClosureReceipt:
+        """Retire one unintegrated operation under the lock that receipt writes use."""
+        directory = self._operation_dir(operation_id)
+        with _locked(self._operation_lock(operation_id)):
+            if not _check_path(directory).exists():
+                # An interrupted preparation is visible only as staging; publish it so it can be retired.
+                stage = _check_path(self._stage_dir(directory))
+                self._load_manifest(stage, operation_id)
+                marker = _initial_receipt(operation_id, interrupted=True)
+                _atomic_write_bytes(_check_path(stage / "receipt.json"), _json_bytes(marker.model_dump(mode="json")))
+                _fsync_directory(stage)
+                stage.rename(directory)
+                _fsync_directory(self._operations)
+            _, previous, _ = self._load(directory, operation_id)
+            if previous.phase == "superseded":
+                return previous
+            if previous.phase not in {"prepared", "pending_merge"} or previous.integration_sha is not None:
+                raise ValueError(f"supersede conflict: the operation is already {previous.phase}")
+            retired = ClosureReceipt.model_validate(
+                {**previous.model_dump(), "phase": "superseded", "error_code": None, "detail": reason}
+            )
+            data = _json_bytes(retired.model_dump(mode="json"))
+            if len(data) > _MANIFEST_LIMIT:
+                raise ValueError("closure receipt exceeds size limit")
+            _atomic_write_bytes(_check_path(directory / "receipt.json"), data)
+            return retired
+
+    async def supersede(self, operation_id: str, *, reason: str) -> ClosureReceipt:
+        """Mark a prepared or pending-merge operation as superseded; identical repeats are harmless."""
+        return await asyncio.to_thread(self._supersede, operation_id, reason)
+
     def _claim_path(self, issue_id: str, revision: str) -> Path:
         """Locate a binding by its exact issue and lifecycle revision."""
         if not issue_id.startswith("issue:") or not _REVISION_ID.fullmatch(issue_id[6:]):
