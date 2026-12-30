@@ -1,0 +1,61 @@
+{
+  "feature": "crew-execution-handler-fixes",
+  "feature_id": "FEAT-1098",
+  "spec": "sdd/specs/crew-execution-handler-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-30T02:00:45Z",
+  "completed_at": "2026-12-30T02:06:10+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py",
+          "packages/ai-parrot-server/tests/handlers/test_crew_storage_errors.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:63decdc7ec9a491d6d01542de598f30c611714606d99cf49c5a0e413104ab595"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "58992a2d9dd5ef066b6094d0972cbe19cffbe4eb7e7ff2010436e0890d90bd19",
+  "tasks": [
+    {
+      "id": "TASK-6911",
+      "slug": "deny-unknown-crew-jobs",
+      "title": "Deny crew access when the job is unknown",
+      "feature_id": "FEAT-1098",
+      "feature": "crew-execution-handler-fixes",
+      "spec": "sdd/specs/crew-execution-handler-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC4"
+      ],
+      "parallel": true,
+      "parallelism_notes": "single task; no shared resources outside its two files",
+      "assigned_to": null,
+      "started_at": "2026-12-30T02:01:43Z",
+      "completed_at": "2026-12-30T02:03:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6911-deny-unknown-crew-jobs.md",
+      "verification": "verified"
+    }
+  ]
+}

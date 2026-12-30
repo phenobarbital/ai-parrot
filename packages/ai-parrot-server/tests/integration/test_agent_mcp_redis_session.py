@@ -20,9 +20,11 @@ from navigator_session import SessionData
 from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_STORAGE
 from navigator_session.storages.redis import RedisStorage
 
+from parrot.auth.permission import PermissionContext, UserSession
 from parrot.handlers import agent as handlers
 from parrot.handlers import chat
 from parrot.handlers import mcp_helper
+from parrot.handlers import navigator_access
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.scope import RequestScope
 from parrot.mcp import integration
@@ -127,6 +129,7 @@ class Harness:
             ),
         )
         monkeypatch.setattr(handlers, "authorize_protected_action", self.authorize)
+        monkeypatch.setattr(navigator_access, "authorize_protected_action", self.authorize)
         monkeypatch.setattr(handlers, "filter_protected_resources", AsyncMock())
         monkeypatch.setattr(mcp_helper, "authorize_protected_action", self.authorize)
         monkeypatch.setattr(mcp_helper, "filter_protected_resources", AsyncMock())
@@ -145,10 +148,11 @@ class Harness:
         """Return server-side scope, independent of JSON."""
         return RequestScope(user_id="user", tenant=self.tenant, groups=frozenset())
 
-    async def authorize(self, request: web.Request, *, action: str, resource_name: str) -> None:
+    async def authorize(self, request: web.Request, *, action: str, resource_name: str) -> PermissionContext:
         """Model per-tool denials independently of MCP policy."""
         if resource_name in self.denied:
             raise web.HTTPForbidden()
+        return PermissionContext(session=UserSession(user_id="user", tenant_id=self.tenant, roles=frozenset()))
 
     def filter_resources(self, context: Any, resource_type: Any, names: list[str], action: str) -> SimpleNamespace:
         """Model policy revocation by server name."""
@@ -333,6 +337,19 @@ async def test_session_policy_and_warm_manager(harness: Harness, session: Sessio
     assert "mcp_weather_ping" in json.loads((await post.post()).body)["output"]
     assert warm.list_tools() == names and not warm.list_mcp_servers()
     assert session["stable_tool_manager"] is warm
+
+
+async def test_restore_uses_tenant_authorized_at_admission(harness: Harness, session: SessionData) -> None:
+    """A later scope lookup must not restore descriptors from a different tenant."""
+    patch = await harness.handler("PATCH", DIRECT, session)
+    assert (await patch.patch()).status == 200
+    previous_scope = await harness.scope(patch.request)
+    harness.tenant = "other"
+    harness.app["scope_resolver"].resolve.side_effect = None
+    harness.app["scope_resolver"].resolve.return_value = previous_scope
+
+    assert "mcp_weather_ping" not in await _turn(harness, session)
+    assert len(harness.clients) == 1
 
 
 async def test_named_host_nested_and_clear(

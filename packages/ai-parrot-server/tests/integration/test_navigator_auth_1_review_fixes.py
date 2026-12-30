@@ -181,3 +181,47 @@ async def test_agent_talk_side_routes_check_the_policy_before_loading_the_agent(
 
     assert await inspect.unwrap(getattr(AgentTalk, method))(handler) is denied
     handler._check_pbac_agent_access.assert_awaited_once_with(agent_id="finance", action=action)
+
+
+@pytest.mark.parametrize(
+    ("name", "action"),
+    [
+        ("ask", "agent:chat"),
+        ("weekly_report", "agent:chat"),
+        ("shutdown", "agent:configure"),
+        ("refresh_data", "agent:configure"),
+        ("attached", "agent:configure"),
+    ],
+)
+def test_only_conversation_and_host_methods_are_callable_with_chat(name, action):
+    """Framework methods, host overrides of them and attached callables need agent:configure."""
+    from parrot.handlers.navigator_access import method_invocation_action
+
+    framework = type("Framework", (), {"__module__": "parrot.bots.fake"})
+    framework.ask = framework.shutdown = framework.refresh_data = lambda self: None
+    host = type("Host", (framework,), {"weekly_report": lambda self: None, "refresh_data": lambda self: None})
+    bot = host()
+    bot.attached = lambda: None
+
+    assert method_invocation_action(bot, name) == action
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admitted", [True, False])
+async def test_tool_gate_refuses_without_tool_execute(monkeypatch, admitted):
+    """A refused decision, or no recorded admission, stops the dispatch and is remembered."""
+    from aiohttp import web
+
+    from parrot.handlers import navigator_access
+
+    async def _deny(request, *, action, resource_name):
+        raise web.HTTPForbidden(reason="Access denied")
+
+    monkeypatch.setattr(navigator_access, "authorize_protected_action", _deny)
+    context = SimpleNamespace(user_id="u", tenant_id="t") if admitted else None
+    gate = navigator_access.ToolGate(object(), context)
+
+    for tool_name in ("first", "second"):
+        with pytest.raises(web.HTTPForbidden):
+            await gate(tool_name)
+    assert gate.denial_status == 403

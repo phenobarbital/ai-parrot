@@ -17,9 +17,8 @@ composition with `GraphIndexOrigin`.
 pip install "ai-parrot-embeddings[lancedb]"
 ```
 
-Pins the exact release proven by TASK-3057's SDK compatibility gate:
-`lancedb==0.38.0` against the existing core `pyarrow>=25.0` constraint (see
-`sdd/state/FEAT-542/lancedb-sdk-contract.md` for the full evidence). The
+TASK-3057's SDK compatibility gate verified `lancedb==0.38.0` against
+the existing core `pyarrow>=25.0` constraint. The
 `lancedb` extra is also included in `ai-parrot-embeddings[all]`.
 
 ## Configure
@@ -95,12 +94,10 @@ lock is **not** a cross-process mechanism. The approved requirement is that
 concurrently** — correctness for that rests on `MutationCoordinator`
 (`parrot.stores.lancedb_concurrency`): a `fcntl.flock`-guarded critical
 section that reopens the table handle to the latest committed version
-before every mutation. This is the proven mechanism, not a convenience —
-TASK-3057's gate found the pinned SDK raises **no distinguishable conflict
-exception** for a colliding-insert race between two processes; an
-in-process lock or a catch-and-retry loop alone reproduces duplicate rows.
-See `sdd/state/FEAT-542/lancedb-sdk-contract.md` §"Concurrency contract"
-for the full evidence.
+before every mutation. In TASK-3057's two-process colliding-insert probe,
+the pinned SDK raised **no distinguishable conflict exception**. Duplicate rows
+could occur with process-local locking or exception-based retries alone. The probe
+also reproduced duplicates with a stale cached table handle under the file lock.
 
 What this guarantees, verified with real `multiprocessing.Process` workers
 (`packages/ai-parrot-embeddings/tests/test_lancedb_multiprocess.py`):

@@ -1,7 +1,6 @@
 """Shared generation budget primitive for the deterministic E2E gate (FEAT-581, M6).
 
-Frozen by the TASK-3519 research spike (``sdd/state/FEAT-581/research/google-budget.md``):
-a per-run, in-process guard that the (not-yet-created) live E2E actor and an
+The TASK-3519 audit established a per-run, in-process guard that the live E2E actor and an
 optional ``GoogleGenAIClient`` hook use to cap nonstreaming Google generation
 calls without any provider SDK access of its own. This module has no
 dependency on ``ai-parrot-server`` or the provider SDK — it is a plain
@@ -20,6 +19,11 @@ Call sites this budget is frozen to cover once a client hook is wired
 Each wrapper-level retry (parrot's own ``while retry_count < max_retries``
 loops) consumes another reservation — a budget exception is non-retryable
 and no fallback executes.
+
+With google-genai 2.24.0, the audit observed one HTTP call for Parrot's tool
+shape with SDK HTTP retries disabled by omission. A fake-transport probe
+observed the wrapper's ``MAX_TOKENS`` retry resetting ``max_output_tokens``
+to 8192, so the wrapper must enforce the budget across retries.
 """
 
 from __future__ import annotations

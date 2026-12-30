@@ -38,7 +38,7 @@ except ImportError:
     requires_permission = None
     ResourceType = None
 from navigator.views import BaseView
-from parrot.handlers.caller_context import permission_context_for, with_request_caller
+from parrot.handlers.caller_context import with_request_caller
 from ..bots.abstract import AbstractBot
 from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
@@ -58,7 +58,13 @@ from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant, get_scope_resolver
 from .agent_rate_limit import enforce_agent_talk_rate_limit
-from .navigator_access import authorize_protected_action, filter_protected_resources
+from .navigator_access import (
+    ToolGate,
+    authorize_protected_action,
+    filter_protected_resources,
+    method_invocation_action,
+)
+from parrot.tools.manager import protected_dispatch
 from .agenttalk_cors import AgentTalkCorsMixin
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
@@ -501,7 +507,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             :class:`web.Response` with status 401, 403 or 503.
         """
         try:
-            await authorize_protected_action(self.request, action=action, resource_name=agent_id)
+            self._turn_context = await authorize_protected_action(self.request, action=action, resource_name=agent_id)
         except web.HTTPException as exc:
             status = exc.status if exc.status in (401, 503) else 403
         except ValueError:
@@ -1119,6 +1125,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 status=400,
             )
 
+        action = method_invocation_action(bot, method_name)
+        if action != "agent:chat":
+            agent_id = self.request.match_info.get("agent_id", "*")
+            denied = await self._check_pbac_agent_access(agent_id=agent_id, action=action)
+            if denied is not None:
+                return denied
+
         sig = inspect.signature(method)
         method_params: Dict[str, Any] = {}
         missing_required: List[str] = []
@@ -1153,7 +1166,14 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
         final_kwargs = method_params | remaining_kwargs
         # Server-only kwargs (FEAT-975): body keys AND multipart attachment fields are stripped here.
-        for server_only in ("authorized_identity", "persist_turn"):
+        for server_only in (
+            "authorized_identity",
+            "persist_turn",
+            "tenant",
+            "tenant_id",
+            "permission_context",
+            "user_id",
+        ):
             if server_only in final_kwargs:
                 final_kwargs.pop(server_only)
                 self.logger.warning("Ignoring client-supplied '%s' for method %s (FEAT-975)", server_only, method_name)
@@ -1522,14 +1542,24 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         return active
 
     async def _suspended_dataset_context(
-        self, agent: AbstractBot, hitl_response: Any, fallback: Optional[str]
+        self,
+        agent: AbstractBot,
+        hitl_response: Any,
+        fallback: Optional[str],
+        *,
+        tenant_id: str,
+        user_id: Optional[str],
+        session_id: Optional[str],
     ) -> Optional[str]:
         """Return the dataset context of the suspended turn a resume answers.
 
         Args:
             agent: Agent receiving the resume.
             hitl_response: The ``hitl_response`` body; its ``turn_id`` is the interaction id.
-            fallback: Context to use when no suspended state of this agent is found.
+            fallback: Context to use when no matching suspension is found.
+            tenant_id: Tenant from the authorized turn.
+            user_id: Authenticated user.
+            session_id: Conversation to resume.
 
         Returns:
             The recorded context, or ``None`` for the default catalog.
@@ -1549,7 +1579,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         except Exception as exc:  # noqa: BLE001 - the resume itself reports an unreachable store.
             self.logger.warning("Could not read the dataset context of interaction %s: %s", interaction_id, exc)
             return fallback
-        if suspended is None or suspended.bot_name != agent.name:
+        if suspended is None or not suspended.matches_turn(
+            interaction_id=str(interaction_id),
+            bot_name=agent.name,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+        ):
             return fallback
         return suspended.dataset_context if suspended.dataset_context in declared else None
 
@@ -1707,7 +1743,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         manager: ToolManager,
         owner: ToolManager,
         shared: Optional[ToolManager],
-        scope: Any,
+        tenant: str | None,
         user_id: Optional[str],
     ) -> None:
         """Hide from this turn the session-owned servers this tenant did not activate or policy refuses.
@@ -1716,19 +1752,19 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             manager: The turn's clone, which loses the refused proxies.
             owner: The session manager that owns the clients; it is not modified.
             shared: The agent's manager, whose proxies are left alone.
-            scope: Server-resolved caller scope; ``None`` refuses every session-owned server.
-            user_id: The authenticated caller.
+            tenant: Tenant authorized for this request, or ``None`` for a global session.
+            user_id: The authenticated owner, or ``None`` to hide every session-owned server.
         """
         names = owner.list_mcp_servers()
         if not names:
             return
         permitted: set[str] = set()
-        if scope is not None:
+        if user_id:
             configs = [owner.get_mcp_config(name) for name in names]
             for config in await self._filter_mcp_servers_for_user(configs):
-                if session_mcp.activator_tenant(config) != scope.tenant:
+                if session_mcp.activator_tenant(config) != tenant:
                     continue
-                if session_mcp.resolve_preference(config, self.request.app, scope.tenant, str(user_id)) is not None:
+                if session_mcp.resolve_preference(config, self.request.app, tenant, user_id) is not None:
                     permitted.add(config.name)
         session_mcp.shadow_servers(manager, shared, set(names) - permitted)
 
@@ -1752,7 +1788,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         except Exception:  # noqa: BLE001 - an unresolved caller sees no session-owned server
             scope = None
         permitted = owner.clone()
-        await self._shadow_refused_session_servers(permitted, owner, agent.tool_manager, scope, user_id)
+        await self._shadow_refused_session_servers(
+            permitted,
+            owner,
+            agent.tool_manager,
+            scope.tenant if scope else None,
+            user_id if scope and user_id == scope.user_id else None,
+        )
         shown = set(permitted.list_tools())
         # Matched by instance: a same-name descriptor connected for this request stays listed.
         hidden = {id(owner.get_tool(name)) for name in owner.list_tools() if name not in shown}
@@ -2210,19 +2252,33 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             An HTTP 200 JSON response — either the resumed ``success`` reply
             or an informational ``expired``/``already_answered`` envelope.
         """
-        # ── 0. Set current_web_session ContextVar ────────────────────────
-        # Ensures that chained multi-turn HITL (a second ask_human during
-        # resume) can resolve the web session correctly via the ContextVar.
-        # Cleared in the finally block below.
+        # Re-evaluate the resolved agent before reading or consuming a pending reply.
+        try:
+            current = await authorize_protected_action(self.request, action="agent:chat", resource_name=agent.name)
+        except web.HTTPException as error:
+            status = error.status if error.status in (401, 503) else 403
+            return web.json_response({"status": "error", "message": "Resume not authorized"}, status=status)
+        admitted = getattr(self, "_turn_context", None)
+        if current.user_id != user_id or (
+            admitted is not None and (current.user_id, current.tenant_id) != (admitted.user_id, admitted.tenant_id)
+        ):
+            return web.json_response({"status": "error", "message": "Resume not authorized"}, status=403)
+
+        gate = ToolGate(self.request, current)
         _resume_hitl_token = set_current_web_session(session_id)
         try:
-            return await self._handle_hitl_resume_inner(
-                hitl_response=hitl_response,
-                agent=agent,
-                session_id=session_id,
-                user_id=user_id,
-                request_session=request_session,
-            )
+            with protected_dispatch(current, gate):
+                response = await self._handle_hitl_resume_inner(
+                    hitl_response=hitl_response,
+                    agent=agent,
+                    session_id=session_id,
+                    user_id=user_id,
+                    tenant_id=current.tenant_id,
+                    request_session=request_session,
+                )
+            if gate.denial is not None:
+                return web.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+            return response
         finally:
             reset_current_web_session(_resume_hitl_token)
 
@@ -2232,12 +2288,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         agent: Any,
         session_id: Optional[str],
         user_id: Optional[str],
+        tenant_id: str,
         request_session: Any,
     ) -> web.Response:
         """Inner implementation of _handle_hitl_resume (ContextVar already set)."""
         # Lazy imports — keep module-level free of parrot.human dependency.
         from parrot.human import get_default_human_manager as _gm  # noqa: PLC0415
-        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType  # noqa: PLC0415
+        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType, PromptState  # noqa: PLC0415
         from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
 
         # ── 1. Parse hitl_response body ──────────────────────────────────
@@ -2254,13 +2311,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             )
 
         # ── 2. Respondent from authenticated session only ─────────────────
-        respondent: str = "unknown"
-        try:
-            if request_session:
-                respondent = request_session.get("user_id", "unknown")
-        except AttributeError:
-            pass
-        if respondent == "unknown" or not respondent:
+        respondent = resolve_user_id(None, request_session)
+        if not respondent or respondent != user_id:
             self.logger.warning(
                 "AgentTalk resume: unauthenticated resume attempt for %s",
                 interaction_id,
@@ -2324,14 +2376,22 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         authorized_identity = await self._session_identity()
         redis_client = await hitl_manager._get_redis()
         sus_store = SuspendedExecutionStore(redis_client)
+        suspended = await sus_store.load(interaction_id)
+        if suspended is None or not suspended.matches_turn(
+            interaction_id=interaction_id,
+            bot_name=agent.name,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+        ):
+            return web.json_response({"status": "error", "message": "Resume not authorized"}, status=403)
+
         authorization = nullcontext()
         if authorized_identity is not None:
-            held = await sus_store.load(interaction_id)
-            # session() evaluates an identity only when it can reach the app.
             authorization = agent.session(
                 request=self.request,
-                session_id=held.session_id if held else session_id,
-                user_id=(held.user_id if held else None) or user_id,
+                session_id=suspended.session_id,
+                user_id=suspended.user_id,
                 authorized_identity=authorized_identity,
             )
 
@@ -2355,7 +2415,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 delivery_id=hitl_response.get("delivery_id"),
             )
             try:
-                await hitl_manager.receive_response(human_response)
+                verdict = await hitl_manager.receive_response(human_response)
             except HitlAuditUnavailable:
                 self.logger.exception("AgentTalk resume: durable response receipt failed for %s", interaction_id)
                 return web.json_response(
@@ -2383,24 +2443,15 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 (bool(result.responses) or result.escalated)
                 and all(item.response_id != human_response.response_id for item in result.responses)
             )
-            if lost:
+            # A concurrent retry with an identical response_id also matches the result.
+            # Only the submission that won the manager's atomic transition may resume.
+            if lost or verdict not in (PromptState.COMPLETED, PromptState.APPROVED, PromptState.REJECTED):
                 return web.json_response(
                     {"status": "already_answered", "interaction_id": interaction_id},
                     status=200,
                 )
 
-            # ── 7. Load suspended state and resume the agent ──────────────────
-            suspended = await sus_store.load(interaction_id)
-            if suspended is None:
-                self.logger.error(
-                    "AgentTalk resume: SuspendedExecution missing for %s — " "cannot resume tool-loop",
-                    interaction_id,
-                )
-                return web.json_response(
-                    {"status": "error", "message": "suspended state not found"},
-                    status=500,
-                )
-
+            # Resume the same snapshot authorized before recording this response.
             resume_state = {
                 "session_id": suspended.session_id,
                 "messages": suspended.messages,
@@ -2511,7 +2562,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         Endpoint: POST /api/v1/agents/chat/{agent_id}
 
         Access is checked against PBAC policies for ``agent:chat`` action.
-        If PBAC is not configured, access is allowed (backward compatible).
+        Missing authorization or an unavailable PDP prevents the turn.
 
         Request body::
 
@@ -2558,9 +2609,6 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             ticket = repl_registry.ticket()
         self._repl_ticket = ticket
 
-        qs = self.query_parameters(self.request)
-        method_name = self.request.match_info.get("method_name", None)
-
         # PBAC agent access guard — real-time policy evaluation (agent:chat)
         agent_id_param = self.request.match_info.get("agent_id", "*")
         pbac_denied = await self._check_pbac_agent_access(
@@ -2570,6 +2618,17 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if pbac_denied is not None:
             return pbac_denied
 
+        context = getattr(self, "_turn_context", None)
+        if context is None:
+            raise web.HTTPServiceUnavailable(reason="Agent authorization context unavailable")
+        gate = ToolGate(self.request, context)
+        with protected_dispatch(context, gate):
+            return await self._post_admitted(gate)
+
+    async def _post_admitted(self, gate: ToolGate) -> web.Response:
+        """Keep preparation, lease acquisition and dispatch under the same authorization."""
+        qs = self.query_parameters(self.request)
+        method_name = self.request.match_info.get("method_name", None)
         await enforce_agent_talk_rate_limit(self.request)
 
         try:
@@ -2613,6 +2672,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
             continuation = self._run_agent_request(
                 agent,
+                gate=gate,
                 data=data,
                 attachments=attachments,
                 qs=qs,
@@ -2811,21 +2871,45 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         """Build the HTTP ``UserContext`` (channel ``"http"``, server-resolved tenant) and lease the scope.
 
         Returns None for a user bot or when no BotManager is installed. The tenant comes only from
-        ``resolve_request_tenant(app, request)``; a denying resolver's ``HTTPException`` propagates.
+        the admitted context or, for a separate runner, the host scope resolver.
         """
         if is_user_bot:
             return None
         manager = self.request.app.get("bot_manager")
         if manager is None:
             return None
-        tenant = await resolve_request_tenant(self.request.app, self.request)
+        admitted = getattr(self, "_turn_context", None)
+        tenant = (
+            admitted.tenant_id if admitted is not None else await resolve_request_tenant(self.request.app, self.request)
+        )
         user_context = UserContext(channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant)
         return await manager.lease_scoped_bot(agent, user_context)
 
     async def _post_with_agent(
+        self, agent: AbstractBot, *, gate: ToolGate | None = None, **kwargs: Any
+    ) -> web.Response:
+        """Keep direct callers and HTTP turns protected through stream iteration and cleanup."""
+        if gate is None:
+            context = await authorize_protected_action(self.request, action="agent:chat", resource_name=agent.name)
+            if context is None:
+                raise web.HTTPServiceUnavailable(reason="Agent authorization context unavailable")
+            gate = ToolGate(self.request, context)
+        elif gate.context is not getattr(self, "_turn_context", None):
+            raise web.HTTPServiceUnavailable(reason="Agent authorization context unavailable")
+
+        # A background method can outlive the POST acknowledgement. Scope it to the locked turn.
+        with protected_dispatch(gate.context, gate):
+            response = await self._run_authorized_turn(agent, gate=gate, **kwargs)
+        # A completed stream has already sent its terminal frame, even when prepared is now false.
+        if gate.denial is not None and isinstance(response, web.Response):
+            return web.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+        return response
+
+    async def _run_authorized_turn(
         self,
         agent: AbstractBot,
         *,
+        gate: ToolGate,
         data: Dict[str, Any],
         attachments: Dict[str, Any],
         qs: Dict[str, Any],
@@ -2835,7 +2919,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         request_session: Any,
         is_user_bot: bool,
     ) -> web.Response:
-        """Continue a parsed request while holding the shared agent's lock."""
+        """Continue with the exact caller and tenant authorized at admission."""
         app = self.request.app
         session_id = user_session
         agent_name = agent.name
@@ -2853,22 +2937,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             return self.error(str(exc), status=404)
         except ValueError as exc:
             return self.error(str(exc), status=400)
-        tenant = await resolve_request_tenant(app, self.request)
-        # FEAT-1003: the server-resolved caller identity for every bot turn (never from the body,
-        # which had its `permission_context` dropped above). Mirrors with_request_caller.
-        try:
-            scope = await get_scope_resolver(app).resolve(self.request)
-            permission_context = await permission_context_for(self.request, scope)
-        except web.HTTPException:
-            raise
-        except Exception:  # noqa: BLE001 - identity failures must not widen access
-            self.logger.warning(
-                "Caller identity for agent %s could not be resolved; continuing as anonymous",
-                agent_name,
-                exc_info=True,
-            )
-            scope = None
-            permission_context = None
+        permission_context = gate.context
+        tenant = permission_context.tenant_id
 
         repl_key = None
         login = getattr(request_session, "session_id", None)
@@ -2927,6 +2997,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         # Validate before JSON-only and HITL branches too: invalid selectors are always HTTP 400.
         stream_format = data.pop("stream_format", None)
         data.pop("sse", None)
+        data.pop("tool_gate", None)
         try:
             stream_framing = self._resolve_stream_format(stream_format)
         except ValueError as exc:
@@ -2977,7 +3048,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         hitl_response = data.pop("hitl_response", None)
         if hitl_response is not None and not explicit_context:
             # FEAT-949: the resumed tool loop reads the same session catalog a normal turn would.
-            dataset_context = await self._suspended_dataset_context(agent, hitl_response, dataset_context)
+            dataset_context = await self._suspended_dataset_context(
+                agent, hitl_response, dataset_context, tenant_id=tenant, user_id=user_id, session_id=session_id
+            )
 
         # FEAT-197: Infographic mode is not compatible with streaming — the
         # final envelope must carry the signed URL atomically.
@@ -3033,19 +3106,20 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         list(_ws_originals.keys()),
                     )
 
+            mcp_owner = user_id if own_identity and user_id == permission_context.user_id else None
             if isinstance(user_tool_manager, ToolManager):
                 owner = user_tool_manager
                 user_tool_manager = session_mcp.session_manager(owner, original_tool_manager)
                 await self._shadow_refused_session_servers(
-                    user_tool_manager, owner, original_tool_manager, scope, user_id
+                    user_tool_manager, owner, original_tool_manager, tenant, mcp_owner
                 )
-            if own_identity and not is_user_bot and scope is not None and user_id == scope.user_id and request_session:
-                key = session_mcp.session_mcp_key(request_session, agent, user_id, scope.tenant)
+            if mcp_owner and not is_user_bot and request_session:
+                key = session_mcp.session_mcp_key(request_session, agent, mcp_owner, tenant)
                 descriptors = session_mcp.read_servers(request_session, key)
                 if descriptors or getattr(agent, "enable_mcp_restore", False):
-                    configs = await self._authorized_mcp_servers(agent, descriptors, scope.tenant, user_id)
+                    configs = await self._authorized_mcp_servers(agent, descriptors, tenant, mcp_owner)
                     user_tool_manager = await self._request_mcp_tools(
-                        turn_scope, agent, request_session, user_tool_manager, configs, scope.tenant, descriptors
+                        turn_scope, agent, request_session, user_tool_manager, configs, tenant, descriptors
                     )
 
             # Filter after reconnecting, inside the scope that owns cleanup on all exits.
@@ -3139,6 +3213,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         avatar_bifurcate=avatar_bifurcate,
                         suggestions_trailer=suggestions_trailer,
                         sse=(stream_framing == "sse"),
+                        tool_gate=gate,
                         permission_context=permission_context,
                         tenant=tenant,
                         **data,
@@ -3180,6 +3255,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         tenant=tenant,
                         **data,
                     )
+                if gate.denial is not None:
+                    return web.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
                 turn_auth = self._turn_auth_requirement(response)
         except SessionDeletedError as exc:
             turn_error = exc
@@ -3246,6 +3323,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         interaction_id=interaction_id,
                         session_id=session_id or "",
                         user_id=user_id or "",
+                        tenant_id=tenant,
                         agent_name=_agent_name,
                         tool_call_id=exc.tool_call_id or "",
                         messages=exc.messages or [],
@@ -4045,6 +4123,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         suggestions_trailer: bool = False,
         tenant: Optional[str] = None,
         sse: bool = False,
+        tool_gate: ToolGate | None = None,
         **kwargs,
     ) -> web.StreamResponse:
         """Stream the bot response as chunked ``text/plain`` or Server-Sent Events.
@@ -4121,6 +4200,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     defer_suggestions=suggestions_trailer,
                     **kwargs,
                 ):
+                    if tool_gate is not None and tool_gate.denial is not None:
+                        raise tool_gate.denial
                     if isinstance(chunk, AIMessage):
                         ai_message = chunk
                     else:
@@ -4148,6 +4229,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                             continue
                         if avatar_speaker is not None:
                             avatar_speaker.feed(chunk)
+                if tool_gate is not None and tool_gate.denial is not None:
+                    raise tool_gate.denial
                 if flush_tool_events is not None:
                     # FEAT-952: every tool_event precedes the message frame (AC11).
                     await flush_tool_events()

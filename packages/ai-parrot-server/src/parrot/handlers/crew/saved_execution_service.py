@@ -277,6 +277,7 @@ class SavedExecutionService:
         schedule = await self.scheduler_manager.add_schedule(
             target_kind="crew",
             target_name=crew_name,
+            tenant=tenant,
             schedule_type=schedule_config.schedule_type,
             schedule_config=schedule_config.schedule_config,
             prompt=prompt,

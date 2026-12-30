@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 
@@ -24,8 +25,13 @@ from parrot.handlers.scope import RequestScope, get_scope_resolver
 #: Exact ``(route name, method)`` pairs allowed to present an API key. Empty in production.
 TECHNICAL_APIKEY_ROUTES: frozenset[tuple[str, str]] = frozenset()
 
+logger = logging.getLogger(__name__)
+
 #: NavConfig key naming the OAuth resource identifier of this service's agent HTTP surface.
 _RESOURCE_URL_KEY = "PARROT_AUTH_RESOURCE_URL"
+
+#: NavConfig key listing the exact client ids whose resource-less device tokens the agent HTTP routes accept.
+_DEVICE_CLIENTS_KEY = "PARROT_AUTH_DEVICE_CLIENTS"
 
 #: Protected action -> (PDP resource type, scope a delegated credential needs on top of the baseline).
 _PROTECTED_ACTIONS: dict[str, tuple[ResourceType, str]] = {
@@ -94,7 +100,7 @@ def _request_user_id(request: web.Request) -> str | None:
     user = getattr(request, "user", None)
     if user is None:
         user = _value(request, "user")
-    for name in ("id", "user_id", "userid", "username"):
+    for name in ("user_id", "id", "userid", "username"):
         user_id = _text(_value(user, name))
         if user_id:
             return user_id
@@ -201,7 +207,12 @@ async def guard_navigator_credentials(
 
 
 async def navigator_request_identity(
-    request: web.Request, *, resource: str | None, channel: str, single_tenant: str | None = None
+    request: web.Request,
+    *,
+    resource: str | None,
+    channel: str,
+    single_tenant: str | None = None,
+    device_clients: frozenset[str] = frozenset(),
 ) -> PermissionContext:
     """Require Navigator identity, resource authorization, and tenant membership.
 
@@ -214,6 +225,8 @@ async def navigator_request_identity(
         resource: The exact resource audience required for OAuth delegation.
         channel: The channel to preserve in the resulting permission context.
         single_tenant: Optional server-selected tenant for a single-tenant mount.
+        device_clients: Exact client ids, chosen by the host, whose OAuth tokens may carry the
+            resource-less ``aud="user"`` of the device flow. Empty admits none.
 
     Returns:
         A request-local permission context with session roles and token scopes.
@@ -262,7 +275,8 @@ async def navigator_request_identity(
             context_client_id = _text(_value(bearer_context, "client_id"))
             if client_id is None or not _same_identity(client_id, context_client_id):
                 raise web.HTTPUnauthorized(reason="Navigator OAuth client evidence is invalid")
-            if resource is None or not _resource_audience(claims, resource):
+            device = _value(claims, "aud") == "user" and client_id in device_clients
+            if not device and (resource is None or not _resource_audience(claims, resource)):
                 raise web.HTTPUnauthorized(reason="Navigator resource audience is invalid")
             scopes = request_token_scopes(request)
             if scopes is None:
@@ -405,7 +419,13 @@ async def _admit_protected_action(
     if action not in _PROTECTED_ACTIONS:
         raise ValueError(f"Unknown protected action: {action!r}")
     resource_type, scope = _PROTECTED_ACTIONS[action]
-    context = await navigator_request_identity(request, resource=config.get(_RESOURCE_URL_KEY) or None, channel="http")
+    listed = (config.get(_DEVICE_CLIENTS_KEY) or "").split(",")
+    context = await navigator_request_identity(
+        request,
+        resource=config.get(_RESOURCE_URL_KEY) or None,
+        channel="http",
+        device_clients=frozenset(client.strip() for client in listed if client.strip()),
+    )
     # First-party sessions carry no scopes and pass; delegated tokens need the baseline plus the action scope.
     enforce_scopes(request, *auth_conf.OAUTH_UNDECLARED_HANDLER_SCOPES, scope)
 
@@ -484,3 +504,78 @@ async def filter_protected_resources(
     if not isinstance(allowed, (list, tuple, set, frozenset)) or not all(isinstance(name, str) for name in allowed):
         _raise_unavailable(TypeError("Malformed PDP filter result"))
     return frozenset(allowed).intersection(names)
+
+
+class ToolGate:
+    """``protected_dispatch`` check of one turn: every tool needs ``tool:execute`` for the admitted caller.
+
+    Args:
+        request: The request that opened the turn.
+        context: The identity admitted for it. ``None`` (no recorded admission) refuses every tool.
+    """
+
+    def __init__(self, request: web.Request, context: PermissionContext | None) -> None:
+        self.request = request
+        self._admitted = context is not None
+        # A turn without an admitted identity still binds the check, so nothing it dispatches runs.
+        self.context = context or PermissionContext(session=UserSession(user_id="", tenant_id="", roles=frozenset()))
+        #: The first refusal; the handler answers with it instead of the model's text.
+        self.denial: web.HTTPException | None = None
+
+    async def __call__(self, tool_name: str) -> None:
+        """Authorize one dispatch.
+
+        Args:
+            tool_name: The effective tool name.
+
+        Raises:
+            web.HTTPException: This or an earlier dispatch of the turn was refused.
+        """
+        if self.denial is None and not self._admitted:
+            self.denial = web.HTTPForbidden(reason="Access denied")
+        if self.denial is None:
+            try:
+                current = await authorize_protected_action(self.request, action="tool:execute", resource_name=tool_name)
+                if (current.user_id, current.tenant_id) != (self.context.user_id, self.context.tenant_id):
+                    raise web.HTTPForbidden(reason="Access denied")
+            except web.HTTPException as error:
+                self.denial = error
+            except Exception as error:  # noqa: BLE001 - authorization failures fail closed
+                logger.warning("Tool authorization failed (%s)", type(error).__name__)
+                self.denial = web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable")
+        if self.denial is not None:
+            raise self.denial
+
+    @property
+    def denial_status(self) -> int:
+        """Client status of the refusal: 401 and 503 pass through, anything else is 403."""
+        return self.denial.status if self.denial is not None and self.denial.status in (401, 503) else 403
+
+
+#: Framework methods a chat user may call by name; every other inherited method changes or manages the agent.
+_CONVERSATION_METHODS = frozenset({"ask", "ask_stream", "conversation", "invoke", "followup"})
+
+
+def _is_framework_class(cls: type) -> bool:
+    """Whether ``cls`` ships with AI-Parrot rather than with the host (``parrot.agents.*`` is the host's)."""
+    module = cls.__module__
+    return module.split(".")[0] == "parrot" and not module.startswith("parrot.agents.")
+
+
+def method_invocation_action(bot: object, method_name: str) -> str:
+    """Return the protected action needed to call ``method_name`` of ``bot`` over HTTP.
+
+    Args:
+        bot: The resolved agent.
+        method_name: The requested method.
+
+    Returns:
+        ``agent:chat`` for conversation calls and methods only the host's classes define,
+        ``agent:configure`` for every other one, including host overrides of framework methods.
+    """
+    if method_name in _CONVERSATION_METHODS:
+        return "agent:chat"
+    owners = [cls for cls in type(bot).__mro__ if method_name in vars(cls)]
+    if owners and not any(_is_framework_class(cls) for cls in owners):
+        return "agent:chat"
+    return "agent:configure"

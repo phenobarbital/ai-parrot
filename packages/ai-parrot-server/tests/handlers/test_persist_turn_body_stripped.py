@@ -10,7 +10,7 @@ from parrot.handlers.chat import ChatHandler
 
 from .test_agenttalk_sse_stream import _post_handler
 from .test_dataset_context_profiles import _pandas_agent, _post_talk
-from .test_request_tenant_binding import _chat_handler, _unwrap
+from .test_request_tenant_binding import _authorized_handler, _unwrap
 
 VALUES = pytest.mark.parametrize("value", [False, None], ids=["false", "null"])
 
@@ -19,7 +19,7 @@ VALUES = pytest.mark.parametrize("value", [False, None], ids=["false", "null"])
 @VALUES
 async def test_chat_handler_drops_client_persist_turn(path, value, monkeypatch, caplog):
     """Key presence, not value: ``false`` and ``null`` are both dropped and logged."""
-    handler, bot, request = _chat_handler(method_name="custom" if path == "custom" else None)
+    handler, bot, request = _authorized_handler(method_name="custom" if path == "custom" else None)
     body = {"query": "hello", "persist_turn": value}
     if path == "stream":
         body["stream"] = True

@@ -87,7 +87,7 @@ Re-verified on 2026-11-05 against `dev` (post `71ef3ad4c8`).
 <!-- REPLACE the body of `## How to run each case` (verified :35, occurrences 1) -->
 ## How to run each case
 
-1. Copy `sdd/state/FEAT-815/case_matrix_template.yaml`, fill in Bob's verbatim questions.
+1. Copy `examples/contracts_pilot/case_matrix_template.yaml` to the primary checkout's private `.parrot/research/FEAT-815/`, fill in the client's verbatim questions.
 2. `parrot contracts pilot run-case --matrix <file> --case C1 --tenant <t> --dsn "$GRAPHINDEX_PG_DSN"`
 3. `parrot contracts pilot record --case C1 --disposition pass|fail|skip|handoff --reviewer <name> --citation <contract_id>#<node_id>@v<n>`
 4. `parrot contracts pilot signoff --reviewer <name> --matrix <file> [--sign]`

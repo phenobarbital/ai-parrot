@@ -230,7 +230,7 @@ def _post_handler(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], acce
 
     async def check_access(agent_id: str, action: str = "agent:chat") -> None:
         """Authorize the resolved agent and bind the context to this request; denials propagate."""
-        handler._request["permission_context"] = await authorize_protected_action(
+        handler._turn_context = await authorize_protected_action(
             handler._request, action=action, resource_name=agent_id
         )
 
@@ -315,7 +315,7 @@ async def test_post_denied_agent_never_reaches_the_bot(monkeypatch) -> None:
     """The fixture's access double denies an agent without a grant, and binds the context otherwise."""
     handler, bot = _post_handler(monkeypatch, {"query": "hello"})
     await handler.post()
-    assert handler._request["permission_context"].tenant_id == "acme"
+    assert handler._turn_context.tenant_id == "acme"
 
     handler, bot = _post_handler(monkeypatch, {"query": "hello"})
     handler._request.app["abac"].evaluator.grants.clear()
@@ -1180,3 +1180,39 @@ async def test_stream_unserializable_data_is_omitted(monkeypatch: pytest.MonkeyP
         assert message_collision["data_omitted"] == "not_serializable"
     # Original frame must be unchanged
     assert list(frame_collision.columns) == original_columns
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("granted", [True, False])
+async def test_agenttalk_turn_runs_a_tool_only_with_tool_execute(monkeypatch: pytest.MonkeyPatch, granted: bool):
+    """The real route check admits the chat; the tool the model calls still needs its own grant."""
+    from parrot.tools.manager import ToolManager
+
+    ran: list[str] = []
+
+    def lookup(city: str) -> str:
+        """Look up a city."""
+        ran.append(city)
+        return city
+
+    tools = ToolManager()
+    tools.register_tool(name="lookup", description="Look up a city.", input_schema={"type": "object"}, function=lookup)
+    handler, bot = _post_handler(monkeypatch, {"query": "q"})
+    del handler._check_pbac_agent_access
+    handler._request = _authorized_request(
+        "offline", tools=("lookup",) if granted else (), headers={"Accept": ""}, match_info={"agent_id": "offline"}
+    )
+
+    async def _ask(**kwargs):
+        try:
+            await tools.execute_tool("lookup", {"city": "Lima"})
+        except Exception:  # noqa: BLE001 - a model loop that swallows the refusal
+            pass
+        return bot.message
+
+    bot.ask = _ask
+
+    response = await handler.post()
+
+    assert ran == (["Lima"] if granted else [])
+    assert response.status == (200 if granted else 403)

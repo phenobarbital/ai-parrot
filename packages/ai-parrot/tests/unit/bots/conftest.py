@@ -1,12 +1,11 @@
 """Shared fixtures for the Flex A2UI dashboard agent tests (FEAT-491).
 
 ``flex_frames`` provides synthetic frames for all six Flex dataset aliases
-(spec §2), shaped EXACTLY like the sample rows in
-``sdd/state/FEAT-517/source.md``: currency strings, the three date-grain
-conventions, and the ``catagory`` typo column — with a couple of extra rows
-per frame (different months / pay codes / stores) so month-series and
-per-section-filter tests (TASK-2694) have something to group and filter
-over. No network/database access — everything here is inline data.
+(spec §2). The inline rows preserve currency strings, month-end finance dates,
+month-start/end hours dates, BOP/EOP utilization dates, and the legacy
+``catagory`` column in rep utilization. Different months, pay codes and stores
+give the month-series and per-section-filter tests (TASK-2694) rows to group
+and filter.
 """
 
 from __future__ import annotations

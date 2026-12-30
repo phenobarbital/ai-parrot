@@ -25,11 +25,14 @@ from aiohttp import web
 from aiohttp.base_protocol import BaseProtocol
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import make_mocked_request
+from navigator_session.conf import SESSION_OBJECT
 
 from parrot.handlers.infographic import InfographicTalk
 from parrot.models.infographic_templates import InfographicTemplate, infographic_registry
 from parrot.tools.infographic_sections import SectionDescriptor, SectionSpec
 from parrot.tools.infographic_toolkit import InfographicToolkit
+
+from ..conftest import identify, navigator_pdp
 
 # ---------------------------------------------------------------------------
 # Template fixtures (mirrors test_infographic_data_splice.py's TINY_TEMPLATE)
@@ -96,6 +99,7 @@ def app(fake_artifact_store, render_toolkit):
     from parrot.handlers.render_jobs import RenderJobStore
 
     application = web.Application()
+    application["abac"] = navigator_pdp()
     application["artifact_store"] = fake_artifact_store
     application["infographic_render_toolkit"] = render_toolkit
     application["infographic_render_job_store"] = RenderJobStore(redis_client=_FakeRedis())
@@ -143,10 +147,13 @@ async def _json_request(app: web.Application, body: dict, *, headers: Optional[d
     all_headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if headers:
         all_headers.update(headers)
-    return make_mocked_request(
+    request = make_mocked_request(
         "POST", "/api/v1/agents/infographic/render",
         headers=all_headers, payload=stream, app=app,
     )
+    identify(request, "user-1")
+    request.session = request[SESSION_OBJECT]  # as Navigator's ``user_session`` does
+    return request
 
 
 def _handler(request) -> InfographicTalk:
@@ -195,13 +202,21 @@ class TestRenderRoute:
         assert response is denial
 
     async def test_pbac_allowed_proceeds_normally(self, app):
-        """Fail-open when PBAC allows (returns None) — same as every other
-        action on this handler; render proceeds as usual."""
+        """An identified caller the PDP explicitly grants ``agent:chat`` renders
+        as usual — the real gate runs, nothing is patched out."""
         request = await _json_request(app, _render_body())
-        handler = _handler(request)
-        handler._check_pbac_agent_access = AsyncMock(return_value=None)
-        response = await handler._render_infographic_deterministic()
+        response = await _handler(request)._render_infographic_deterministic()
         assert response.status == 200
+
+    @pytest.mark.parametrize(
+        ("pdp", "status"), [(navigator_pdp(grants=()), 403), (None, 503)], ids=["no-grant", "no-pdp"]
+    )
+    async def test_render_fails_closed_without_an_explicit_grant(self, app, fake_artifact_store, pdp, status):
+        app["abac"] = pdp
+        request = await _json_request(app, _render_body())
+        response = await _handler(request)._render_infographic_deterministic()
+        assert response.status == status
+        fake_artifact_store.save_artifact.assert_not_awaited()
 
     async def test_unknown_template_404(self, app):
         # BaseView.error() RAISES the HTTPException (aiohttp's dispatch layer

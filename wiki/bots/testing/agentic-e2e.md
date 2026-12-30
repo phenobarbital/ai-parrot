@@ -407,16 +407,13 @@ the deterministic job passes, and is the only job that reads
 
 ## 8. Full-profile eligibility
 
-See `sdd/state/FEAT-581/research/full-profile.md` for the AC16 measurement
-itself (three warm start/stop cycles, or the explicit BLOCKED disposition
-recorded when authorized services are unavailable). Summary: the `full`
-`botmanager` profile is **not implemented** by any adapter shipped so far
-(`E2EConfigError("botmanager_full_profile_unsupported")` on the only target
-that models an application profile at all), and this sandbox has neither a
-`redis-server` binary nor a configured Postgres instance nor the
-application entry point (`run.py`'s `from app import Main`) needed to boot
-one — so the measurement is **BLOCKED**, not merely "not yet run." Full
-stays nightly/opt-in; it is not eligible for automatic dev-loop use.
+AC16 called for three warm start/stop cycles. The `botmanager` adapter
+supports only the `minimal` profile and rejects `full` with
+`E2EConfigError` and reason code `botmanager_full_profile_unsupported`.
+The qualification sandbox also lacked the `redis-server` binary, a
+configured Postgres instance, and the application entry point used by
+`run.py` (`from app import Main`). The timing measurement was **BLOCKED**.
+The full profile remains eligible only for nightly or opt-in runs.
 
 ---
 

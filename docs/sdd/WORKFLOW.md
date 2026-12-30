@@ -22,10 +22,18 @@ workflow **without** running the `/sdd-*` commands. Details:
 | `sdd/tasks/index/<feature-slug>.json` | **Per-spec index** — the task state of ONE feature (FEAT-145) |
 | `sdd/tasks/.id_ledger.json` | TASK/FEAT number counter (FEAT-387) — never edit by hand |
 | `sdd/templates/` | Templates for brainstorm, proposal, spec, task |
-| `sdd/state/<FEAT-ID>/` | Research / design-research artifacts of a feature |
+| `.parrot/research/<FEAT-ID>/` | Research / design-research artifacts of a feature |
 | `sdd/reviews/` | Feature code-review reports |
 | `sdd/ledger/issues.jsonl` | Committed snapshot of the work ledger (written by `/sdd-done`) |
 | `sdd/ledger/events.jsonl` / `sdd/ledger/archive/` | Shared ledger event log (FEAT-694) — synced by the `parrot-ledger` git hooks; rotated only by `/sdd-done` |
+
+The primary checkout holds private evidence in `.parrot/research/`.
+Resume proposals from `<FEAT-ID>/state.json` there. Keep each intake, design,
+brief and unscoped expert run under `.intake/`, `.design_research/`, `.brief/`
+and `.contributions/<doc-slug>/` respectively. The daily hook prunes only stale
+direct children of `.intake/` after 10 days. Operators clean other runs and the
+current checkout’s disposable `artifacts/private/<run-id>/`. Neither location goes
+into Git, logs or CI uploads. Publish sanitized documents and applicable Jira intents.
 
 Gone / legacy — never write to them: `sdd/tasks/.index.json` (old monolith,
 ignored), `tasks/` at the repo root, `docs/sdd/specs/`, `docs/sdd/proposals/`.

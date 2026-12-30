@@ -27,7 +27,7 @@ The key idea: specifications are the Single Source of Truth (SSOT). Agents acros
 Start here when the idea is not yet well-defined:
 - `/sdd-brainstorm` compares options and writes `sdd/proposals/<feature>.brainstorm.md`.
 - `/sdd-proposal` researches a Jira issue, inline request or notes file and
-  writes `sdd/proposals/<feature>.proposal.md` (research state under `sdd/state/<FEAT-ID>/`).
+  writes `sdd/proposals/<feature>.proposal.md` (research state under `.parrot/research/<FEAT-ID>/`).
 - `/sdd-fromjira` bootstraps a brainstorm from a Jira ticket.
 
 ### Phase 1 — Feature Specification
@@ -415,8 +415,15 @@ they can decline the hand-off to spec generation. The intake run can then hand o
 or `/sdd-proposal` to explore options first.
 
 ### Staging & Retention (G13)
-Intake runs are staged under `sdd/state/.intake/` (which is git-ignored). Staged runs are pruned
-after 10 days by a daily git hook. Install this hook once with:
+The primary checkout holds private evidence in `.parrot/research/`.
+Resume proposals from `<FEAT-ID>/state.json` there. Keep each intake, design,
+brief and unscoped expert run under `.intake/`, `.design_research/`, `.brief/`
+and `.contributions/<doc-slug>/` respectively. The daily hook prunes only stale
+direct children of `.intake/` after 10 days. Operators clean other runs and the
+current checkout’s disposable `artifacts/private/<run-id>/`. Neither location goes
+into Git, logs or CI uploads. Publish sanitized documents and applicable Jira intents.
+
+Install the hook once per clone.
 ```bash
 parrot sdd hooks install
 ```

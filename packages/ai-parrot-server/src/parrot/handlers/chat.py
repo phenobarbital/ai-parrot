@@ -11,7 +11,7 @@ from aiohttp import web
 from asyncdb.exceptions.exceptions import NoDataFound  # pylint: disable=E0611  # noqa
 from parrot.auth.permission import PermissionContext
 from parrot.handlers.caller_context import with_request_caller
-from parrot.handlers.navigator_access import authorize_protected_action
+from parrot.handlers.navigator_access import authorize_protected_action, method_invocation_action
 from parrot.tools.manager import protected_dispatch
 from parrot._imports import lazy_import  # noqa: F401 — available for lazy querysource imports
 from datamodel.exceptions import ValidationError  # pylint: disable=E0611  # noqa
@@ -408,13 +408,16 @@ class ChatHandler(SafeUploadMixin, BaseView):
             self.logger.warning(
                 "Ignoring client-supplied 'tenant' for chatbot %s (FEAT-707)", getattr(chatbot, "name", chatbot)
             )
-        if "persist_turn" in data:
-            data.pop("persist_turn")
-            self.logger.warning(
-                "Ignoring client-supplied 'persist_turn' for chatbot %s (FEAT-975)", getattr(chatbot, "name", chatbot)
-            )
+        for server_only in ("authorized_identity", "persist_turn"):
+            if server_only in data or server_only in attachments:
+                data.pop(server_only, None)
+                attachments.pop(server_only, None)
+                self.logger.warning(
+                    "Ignoring client-supplied '%s' for chatbot %s (FEAT-975)",
+                    server_only,
+                    getattr(chatbot, "name", chatbot),
+                )
         for key in (
-            "authorized_identity",
             "permission_context",
             "ctx",
             "request",
@@ -425,7 +428,6 @@ class ChatHandler(SafeUploadMixin, BaseView):
             data.pop(key, None)
             attachments.pop(key, None)
         attachments.pop("tenant", None)
-        attachments.pop("persist_turn", None)
         sanitize_search_params(data)
 
         dispatch_denial: web.HTTPException | None = None
@@ -481,6 +483,9 @@ class ChatHandler(SafeUploadMixin, BaseView):
                     if dispatch_denial is not None:
                         raise dispatch_denial
                     if method := self._check_methods(bot, method_name):
+                        action = method_invocation_action(bot, method_name)
+                        if action != "agent:chat":
+                            await authorize_protected_action(self.request, action=action, resource_name=chatbot.name)
                         sig = inspect.signature(method)
                         method_params = {}
                         missing_required = []

@@ -21,6 +21,8 @@ GATES_1_8_0 = frozenset(
 )
 #: The five gates parrot-catalog 1.9.0 opens in one export; the committed artifact is rendered with them open.
 RELEASE_1_9_0 = ("map-parity", "report-parity", "dashboard-parity", "thermometer-targets", "category-tiles")
+# 1.10.0 (FEAT-1095) opens the five section-card gates; the committed artifact is this release's render.
+RELEASE_1_10_0 = RELEASE_1_9_0 + ("section-cards", "head-icon", "head-meta", "ledger-share-total", "split-click")
 _SPEC_DIR = Path(ix.__file__).resolve().parent / "spec"
 
 
@@ -185,7 +187,7 @@ def test_map_parity_closed_strips_props(gates):
     assert not set(out["properties"]) & _MAP_PROPS
     assert not _LAYER_PROPS & set(out["$defs"]["MapLayer"]["properties"])
     assert not set(_AGG_DEFS) & set(out["$defs"])
-    gates(*RELEASE_1_9_0)  # the committed 1.9.0 artifact is the all-open schema
+    gates(*RELEASE_1_10_0)  # the committed 1.10.0 artifact is the all-open schema
     assert _offered("Map") == _committed_entry("Map")
 
 
@@ -203,7 +205,7 @@ def test_report_parity_chart_real_schema(gates):
     out = _offered("Chart")
     assert not set(out["properties"]) & _CHART_PROPS
     assert "value-pct" not in json.dumps(out["properties"]["pointLabels"])
-    gates(*RELEASE_1_9_0)
+    gates(*RELEASE_1_10_0)
     assert _offered("Chart") == _committed_entry("Chart")
     assert _offered("Chart")["properties"]["pointLabels"] == _committed()["components"]["Chart"]["properties"]["pointLabels"]
     gates(ix.REPORT_PARITY)
@@ -235,7 +237,7 @@ def test_report_parity_datatable_real_schema(gates):
     assert not set(out["properties"]) & {"groupSort", "totalRow", "totalLabel"}
     assert "totalRows" in out["properties"]
     assert "decimals" not in out["properties"]["measures"]["items"]["properties"]
-    gates(*RELEASE_1_9_0)
+    gates(*RELEASE_1_10_0)
     assert _offered("DataTable") == _committed_entry("DataTable")
     gates(ix.REPORT_PARITY)
     out = _offered("DataTable")

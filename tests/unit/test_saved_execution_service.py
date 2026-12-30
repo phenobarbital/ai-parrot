@@ -187,6 +187,7 @@ class TestSavedExecutionService:
         kwargs = mock_scheduler_manager.add_schedule.await_args.kwargs
         assert kwargs["target_kind"] == "crew"
         assert kwargs["target_name"] == "test"
+        assert kwargs["tenant"] == "acme"
         assert kwargs["schedule_type"] == "DAILY"
         assert kwargs["prompt"] == "query"
 

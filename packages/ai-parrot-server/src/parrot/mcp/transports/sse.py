@@ -132,7 +132,9 @@ class SseMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
             # Send endpoint event (Standard MCP)
             await response.write(self._format_sse_event(self.base_path, event="endpoint"))
             # Send connection event (Legacy/Compat)
-            await response.write(self._format_sse_event({"type": "connected", "session": session_id}, event="connection"))
+            await response.write(
+                self._format_sse_event({"type": "connected", "session": session_id}, event="connection")
+            )
 
             while True:
                 try:

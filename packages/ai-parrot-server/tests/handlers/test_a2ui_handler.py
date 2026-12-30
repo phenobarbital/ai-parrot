@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import json
@@ -30,6 +31,7 @@ def navigator_grants(monkeypatch):
         return build_principal_context(principal="u-1", channel="a2ui")
 
     monkeypatch.setattr("parrot.handlers.a2ui.authorize_protected_action", _authorize)
+    monkeypatch.setattr("parrot.handlers.navigator_access.authorize_protected_action", _authorize)
     monkeypatch.setattr("parrot.handlers.agent.authorize_protected_action", _authorize)
     return denied
 
@@ -39,7 +41,7 @@ async def _stub_auth_middleware(request, handler):
     """Mark every test request as pre-authenticated and attach a minimal
     session so ``@is_authenticated()``/``@user_session()`` pass through."""
     request["authenticated"] = True
-    request["NAV_SESSION"] = SessionData(data={"user_id": "u-test"})
+    request["NAV_SESSION"] = SessionData(data={"user_id": "u-1"})
     return await handler(request)
 
 
@@ -288,3 +290,24 @@ async def test_event_stream_requires_agent_chat(client, navigator_grants):
     response = await client.get("/api/v1/agents/test-agent/a2ui", params=_auth_params())
 
     assert response.status == 403
+
+
+@pytest.mark.asyncio
+async def test_stream_revocation_keeps_envelope_pending(
+    client: Any, navigator_grants: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Revocation after stream admission stops delivery and acknowledgement."""
+    store = MagicMock()
+
+    async def pending(session_id: str) -> list[object]:
+        """Revoke between admission and the first queued event."""
+        navigator_grants.add("agent:chat")
+        return [object()]
+
+    store.list_undelivered = pending
+    store.mark_delivered = AsyncMock()
+    monkeypatch.setattr(A2UIHandler, "_build_runtime", staticmethod(lambda agent, user: (None, store)))
+    response = await client.get("/api/v1/agents/demo/a2ui", params=_auth_params())
+    assert response.status == 200
+    assert await response.read() == b""
+    store.mark_delivered.assert_not_awaited()

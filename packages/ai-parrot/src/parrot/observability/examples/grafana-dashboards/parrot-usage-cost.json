@@ -12,7 +12,7 @@
       }
     ]
   },
-  "description": "AI-Parrot LLM usage and cost, sourced from the OTel gen_ai.client.* instrument catalog pushed to parrot-prometheus. Every field name below is verbatim from sdd/state/FEAT-548/verification/series-names.md (TASK-3108) — never guessed.",
+  "description": "AI-Parrot LLM usage and cost from the OTel gen_ai.client.* instruments exported to parrot-prometheus. The queries use the series and label names observed in Prometheus during TASK-3108.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,

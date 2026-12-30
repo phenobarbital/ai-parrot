@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-27T03:44:00Z",
-  "completed_at": null,
+  "completed_at": "2026-12-30T14:29:40+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -261,7 +261,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "blocked",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -272,8 +272,9 @@
       "parallelism_notes": "TASK-6829 aporta comprobación obligatoria en el despacho protegido. TASK-6832 aporta filtros del gestor de sesión en agent.py.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6833-nav-agent-turn.md"
+      "completed_at": "2026-12-30T14:29:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6833-nav-agent-turn.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6834",
@@ -282,7 +283,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -292,8 +293,9 @@
       "parallelism_notes": "TASK-6833 aporta mismo agent.py y enlace del turno protegido.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6834-nav-agent-resume.md"
+      "completed_at": "2026-12-30T14:29:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6834-nav-agent-resume.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6835",
@@ -346,7 +348,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -359,8 +361,9 @@
       "parallelism_notes": "TASK-6834 aporta AgentTalk y reanudación protegida. TASK-6835 aporta ChatHandler.post protegido. TASK-6836 aporta turno StreamHandler protegido. TASK-6910 modifica antes la misma prueba de integración.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6837-nav-http-boundaries.md"
+      "completed_at": "2026-12-30T14:29:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6837-nav-http-boundaries.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6838",
@@ -453,7 +456,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -465,8 +468,9 @@
       "parallelism_notes": "TASK-6837 aporta arnés HTTP en test_navigator_auth_1.py. TASK-6840 aporta require_mount_grant en las dos rutas. TASK-6841 aporta vinculación de Mcp-Session-Id.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6842-nav-mcp-contract.md"
+      "completed_at": "2026-12-30T14:29:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6842-nav-mcp-contract.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6843",
@@ -595,7 +599,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -612,8 +616,9 @@
       "parallelism_notes": "TASK-6842 aporta ejemplos verificados de matriz HTTP y MCP. TASK-6844 aporta contrato de autenticación de usuario WS. TASK-6845 aporta validación de voz con IdP. TASK-6846 aporta opciones de dispositivo de la CLI. TASK-6847 aporta perfiles de dispositivo del SDK. TASK-6848 aporta ejemplo de resource en el canje saliente. TASK-6909 aporta la identidad canónica y su aviso de historial. TASK-6910 aporta la lista de clientes de dispositivo.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6849-nav-auth-docs.md"
+      "completed_at": "2026-12-30T14:29:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6849-nav-auth-docs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6909",
@@ -622,7 +627,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -635,8 +640,9 @@
       "parallelism_notes": "TASK-6826 aporta navigator_access.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6909-nav-canonical-user-id.md"
+      "completed_at": "2026-12-30T00:57:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6909-nav-canonical-user-id.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6910",
@@ -645,7 +651,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -656,8 +662,9 @@
       "parallelism_notes": "TASK-6909 modifica navigator_access.py y su prueba.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6910-nav-device-clients.md"
+      "completed_at": "2026-12-30T01:03:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6910-nav-device-clients.md",
+      "verification": "verified"
     }
   ]
 }

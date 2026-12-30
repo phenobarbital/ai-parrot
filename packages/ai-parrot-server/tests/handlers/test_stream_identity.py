@@ -12,7 +12,10 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
+from navigator_auth.abac.context import bearer_context_from_claims
+from navigator_auth.conf import AUTH_BEARER_CONTEXT_KEY, AUTH_MECHANISM_KEY
 from navigator_session.conf import SESSION_OBJECT
+from yarl import URL
 
 from parrot.core.events.lifecycle import ToolCallFailedEvent, TraceContext
 from parrot.core.events.lifecycle.turn_scope import TURN_SCOPE
@@ -21,6 +24,7 @@ from parrot.handlers.stream import StreamHandler, _tool_event_frame
 from parrot.models.basic import CompletionUsage, ToolCall
 from parrot.models.responses import AIMessage
 
+from ..conftest import identify, navigator_pdp, navigator_session
 
 class _Response:
     """In-memory StreamResponse substitute that avoids opening a socket."""
@@ -52,9 +56,14 @@ class _Request(dict[str, Any]):
         super().__init__()
         self.app = app
         self.match_info = {"bot_id": "bot"}
+        self.headers: dict[str, str] = {}
+        self.method = "POST"
+        self.path = self.path_qs = "/bots/bot/stream/sse"
+        self.remote = "127.0.0.1"
+        self.rel_url = URL(self.path)
         self._payload = payload
         if user_id is not None:
-            self.user = SimpleNamespace(id=user_id)
+            identify(self, user_id)
 
     async def json(self) -> Any:
         """Return the configured JSON payload or reproduce a decode failure."""
@@ -166,6 +175,7 @@ def _handler_request(
     app: dict[str, Any] = {
         "bot_manager": manager,
         "scope_resolver": _ScopeResolver(superuser=superuser),
+        "abac": navigator_pdp(),
     }
     return StreamHandler(), _Request(app, payload, user_id), bot, manager
 
@@ -240,7 +250,7 @@ async def test_superuser_can_supply_user_id_and_generated_session_is_returned(mo
 
 
 async def test_unauthenticated_and_pbac_denied_requests_fail_before_streaming(monkeypatch) -> None:
-    """Authentication and PBAC rejections occur before a response is prepared."""
+    """Authentication, PBAC and missing-PDP rejections occur before a response is prepared."""
     handler, request, bot, _ = _handler_request({"prompt": "hello"}, user_id=None)
     monkeypatch.setattr("parrot.handlers.stream.web.StreamResponse", _Response)
     with pytest.raises(web.HTTPUnauthorized):
@@ -248,17 +258,14 @@ async def test_unauthenticated_and_pbac_denied_requests_fail_before_streaming(mo
     assert bot.calls == []
 
     handler, request, bot, _ = _handler_request({"prompt": "hello"})
-    request.app["security"] = object()
-    request.app["abac"] = SimpleNamespace(
-        _evaluator=SimpleNamespace(check_access=lambda **kwargs: SimpleNamespace(allowed=False))
-    )
-
-    async def eval_context(_: web.Request) -> object:
-        """Return a PBAC context without requiring a session backend."""
-        return object()
-
-    monkeypatch.setattr("parrot.handlers.stream.build_eval_context", eval_context)
+    request.app["abac"] = navigator_pdp(grants=())
     with pytest.raises(web.HTTPForbidden):
+        await handler.stream_sse(request)
+    assert bot.calls == []
+
+    handler, request, bot, _ = _handler_request({"prompt": "hello"})
+    del request.app["abac"]
+    with pytest.raises(web.HTTPServiceUnavailable):
         await handler.stream_sse(request)
     assert bot.calls == []
 
@@ -597,29 +604,28 @@ async def _ws_server(monkeypatch, *, denied: bool = False) -> AsyncIterator[tupl
 
     @web.middleware
     async def capture(request: web.Request, handler: Any) -> web.StreamResponse:
-        """Stand in for the session and authentication middlewares."""
+        """Stand in for the session and native authentication middlewares."""
         seen.append(request)
-        request[SESSION_OBJECT] = {}
+        # Preauth forwards the subprotocol token as a bearer header; native authentication validates it.
+        if request.headers.get("Authorization") == "Bearer token":
+            request["authenticated"] = True
+            request[AUTH_MECHANISM_KEY] = "bearer"
+            request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims({"user_id": "token-user"})
+            request["userdata"] = {"user_id": "token-user"}
+            request[SESSION_OBJECT] = navigator_session("token-user")
+        else:
+            request[SESSION_OBJECT] = {}
         return await handler(request)
 
     async def session(request: web.Request, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """Return the request-bound session."""
-        return {}
-
-    async def eval_context(_: web.Request) -> object:
-        """Return a PBAC context without a session backend."""
-        return object()
+        return request[SESSION_OBJECT]
 
     monkeypatch.setattr("parrot.handlers.stream.get_session", session)
-    monkeypatch.setattr("parrot.handlers.stream.build_eval_context", eval_context)
     app = web.Application()
     app["bot_manager"] = _BotManager(bot)
     app["auth"] = _Auth(user=SimpleNamespace(id="token-user"))
-    if denied:
-        app["security"] = object()
-        app["abac"] = SimpleNamespace(
-            _evaluator=SimpleNamespace(check_access=lambda **kwargs: SimpleNamespace(allowed=False))
-        )
+    app["abac"] = navigator_pdp(grants=()) if denied else navigator_pdp()
     app.middlewares.append(capture)
     StreamHandler().configure_routes(app)
     async with TestClient(TestServer(app)) as client:

@@ -136,7 +136,7 @@ class CrewExecutionHandler(BaseView):
         if job_id and crew_id:
             crew = await self._get_crew(job_id)
             job = self.job_manager.get_job(job_id)
-            if not crew or (job is not None and self._job_tenant(job) != tenant):
+            if not crew or not job or self._job_tenant(job) != tenant:
                 # If not in memory but we have IDs, check if job is known to JobManager
                 # But we need the AgentCrew instance for agent-level details.
                 # A tenant mismatch is reported identically to "not found"
@@ -583,7 +583,7 @@ class CrewExecutionHandler(BaseView):
 
             tenant = await resolve_session_tenant(self.request)
             job = self.job_manager.get_job(job_id)
-            if job is not None and self._job_tenant(job) != tenant:
+            if not job or self._job_tenant(job) != tenant:
                 # A tenant mismatch is reported identically to "not
                 # found" so cross-tenant existence is never disclosed.
                 return self.error(status=404, response={"message": "Crew context not found"})

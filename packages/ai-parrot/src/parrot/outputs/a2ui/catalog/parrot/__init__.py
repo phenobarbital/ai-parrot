@@ -23,6 +23,7 @@ from parrot.outputs.a2ui.catalog.parrot import (
     narrative,  # noqa: F401
     photogallery,  # noqa: F401
     report,  # noqa: F401
+    section,  # noqa: F401
     timeline,  # noqa: F401
     _interactions,  # noqa: F401
 )

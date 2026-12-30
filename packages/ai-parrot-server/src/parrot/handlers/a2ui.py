@@ -44,8 +44,8 @@ from parrot.handlers.caller_context import with_request_caller
 from parrot.a2a.models import A2UI_MEDIA_TYPE
 from navigator_auth.decorators import is_authenticated, user_session
 from parrot.handlers.agent import AgentTalk
-from parrot.handlers.navigator_access import authorize_protected_action
-from parrot.handlers.models.ui_surfaces import PgUISurfaceStore
+from parrot.handlers.navigator_access import ToolGate, authorize_protected_action
+from parrot.handlers.models.ui_surfaces import PgUISurfaceStore, UISurfaceRecord
 from parrot.handlers.ui_surfaces import (
     SurfaceNegotiationService,
     resolve_surface_access,
@@ -147,10 +147,9 @@ class A2UIHandler(AgentTalk):
         executor = ToolManagerExecutor(agent.tool_manager)
         return A2UIRuntime(executor=executor, surfaces=store, pending=store), store
 
-    def _denied(self, denial: web.HTTPException) -> web.Response:
+    def _denied(self, gate: ToolGate) -> web.Response:
         """Sanitized response for a tool dispatch refused during this request."""
-        status = denial.status if denial.status in (401, 503) else 403
-        return self.json_response({"error": "Tool execution was not authorized"}, status=status)
+        return self.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
 
     @with_request_caller
     async def post(self) -> web.Response:
@@ -190,30 +189,12 @@ class A2UIHandler(AgentTalk):
                 status=400,
             )
 
-        denial: web.HTTPException | None = None
-
-        async def authorize_tool(tool_name: str) -> None:
-            """Authorize each dispatch and stop the request on the first rejection."""
-            nonlocal denial
-            if denial is None:
-                try:
-                    current = await authorize_protected_action(
-                        self.request, action="tool:execute", resource_name=tool_name
-                    )
-                    if (current.user_id, current.tenant_id) != (context.user_id, context.tenant_id):
-                        raise web.HTTPForbidden(reason="Access denied")
-                except web.HTTPException as exc:
-                    denial = exc
-                except Exception as exc:  # noqa: BLE001 - authorization failures fail closed
-                    logger.warning("A2UI tool authorization failed (%s)", type(exc).__name__)
-                    denial = web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable")
-            if denial is not None:
-                raise denial
+        gate = ToolGate(self.request, context)
 
         runtime, _store = self._build_runtime(agent, user_id)
 
         messages: list[dict] = []
-        with protected_dispatch(context, authorize_tool):
+        with protected_dispatch(context, gate):
             for envelope in envelopes:
                 ctx = A2UICallContext(
                     agent_id=agent.name,
@@ -224,8 +205,8 @@ class A2UIHandler(AgentTalk):
                     permission_context=context,
                 )
                 result = await runtime.dispatch(envelope, ctx)
-                if denial is not None:
-                    return self._denied(denial)
+                if gate.denial is not None:
+                    return self._denied(gate)
 
                 is_sole_error = len(result.messages) == 1 and "error" in result.messages[0] and result.user_turn is None
                 if is_sole_error and len(envelopes) == 1:
@@ -243,8 +224,8 @@ class A2UIHandler(AgentTalk):
                         user_id=user_id,
                         a2ui_surface_state=result.surface_state,
                     )
-                    if denial is not None:
-                        return self._denied(denial)
+                    if gate.denial is not None:
+                        return self._denied(gate)
                     turn_envelope = getattr(response, "a2ui_envelope", None)
                     if turn_envelope is not None:
                         messages.append(turn_envelope)
@@ -261,15 +242,15 @@ class A2UIHandler(AgentTalk):
         ``/capabilities`` and ``/surfaces/{surface_id}`` both return a plain
         ``web.Response``; only the default branch prepares an SSE stream.
         """
-        if self.request.path.rstrip("/").endswith("/capabilities"):
-            return await self._get_capabilities()
-        if "surface_id" in self.request.match_info:
-            return await self._get_surface()
         denied = await self._check_pbac_agent_access(
             agent_id=self.request.match_info.get("agent_id", ""), action="agent:chat"
         )
         if denied is not None:
             return denied
+        if self.request.path.rstrip("/").endswith("/capabilities"):
+            return await self._get_capabilities()
+        if "surface_id" in self.request.match_info:
+            return await self._get_surface()
         return await self._get_stream()
 
     async def _get_capabilities(self) -> web.Response:
@@ -329,7 +310,19 @@ class A2UIHandler(AgentTalk):
         token = qs.get("share")
         scope = await get_scope_resolver(self.request.app).resolve(self.request)
 
-        record, error = await resolve_surface_access(self._ui_surfaces_store(), surface_id, user_id, token, scope=scope)
+        async def authorize_surface(surface: UISurfaceRecord) -> None:
+            """A different agent in the URL cannot confer access to the stored agent."""
+            if surface.agent_id and surface.agent_id != self.request.match_info.get("agent_id"):
+                current = await authorize_protected_action(
+                    self.request, action="agent:chat", resource_name=surface.agent_id
+                )
+                admitted = self._turn_context
+                if (current.user_id, current.tenant_id) != (admitted.user_id, admitted.tenant_id):
+                    raise web.HTTPForbidden(reason="Access denied")
+
+        record, error = await resolve_surface_access(
+            self._ui_surfaces_store(), surface_id, user_id, token, scope=scope, authorize=authorize_surface
+        )
         if error is not None:
             message, status = error
             return self.json_response({"status": "error", "message": message}, status=status)
@@ -357,6 +350,15 @@ class A2UIHandler(AgentTalk):
             while True:
                 delivered_any = False
                 for record in await store.list_undelivered(session_id):
+                    try:
+                        current = await authorize_protected_action(
+                            self.request, action="agent:chat", resource_name=self.request.match_info["agent_id"]
+                        )
+                    except web.HTTPException:
+                        return response
+                    admitted = self._turn_context
+                    if (current.user_id, current.tenant_id) != (admitted.user_id, admitted.tenant_id):
+                        return response
                     envelope = serialize(
                         CallRendererFunction(
                             functionCallId=record.function_call_id,

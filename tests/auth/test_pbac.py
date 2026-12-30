@@ -674,13 +674,22 @@ class TestToolFilteringIntegration:
         source = path.read_text()
         assert "PBAC tool filtering failed" in source
 
-    def test_no_pbac_skips_filtering(self):
-        """Verify that when guardian is None, filtering is skipped."""
-        path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
-        source = path.read_text()
-        # _filter_tools_for_user should return early if guardian is None
-        assert "guardian is None" in source
-        assert "return  # PBAC not configured" in source or "return" in source
+    @pytest.mark.asyncio
+    async def test_no_pbac_refuses_tool_filtering(self, navigator_request):
+        """Without a PDP the tool filter fails closed and leaves the manager untouched."""
+        from aiohttp import web
+
+        from parrot.handlers.agent import AgentTalk
+
+        handler = AgentTalk.__new__(AgentTalk)
+        handler._request = navigator_request(grants=None)
+        handler.logger = MagicMock()
+        tool_manager = MagicMock()
+        tool_manager.list_tools.return_value = ["jira_create"]
+
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await handler._filter_tools_for_user(tool_manager)
+        tool_manager.remove_tool.assert_not_called()
 
 
 # ===========================================================================
@@ -752,21 +761,36 @@ class TestMCPFilteringIntegration:
 
 
 class TestBackwardCompatibility:
-    """Verify no-PBAC behavior is identical to before."""
+    """Without a PDP the handlers fail closed (FEAT-1089 removed the fail-open fallback)."""
 
-    def test_no_pbac_all_methods_fail_open(self):
-        """When app has no 'security', all PBAC methods return None/all."""
-        path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
-        source = path.read_text()
-        # Should check guardian is None early and return
-        assert source.count("guardian is None") >= 3, "Should have at least 3 guardian is None checks"
+    @pytest.mark.asyncio
+    async def test_no_pbac_all_methods_fail_closed(self, navigator_request):
+        """Agent access and MCP filtering refuse a validated caller when no PDP is installed."""
+        from aiohttp import web
 
-    def test_chat_handler_no_pbac_fallback(self):
-        """ChatHandler fails open when PBAC not available."""
-        path = _SRC_ROOT / "parrot" / "handlers" / "chat.py"
-        source = path.read_text()
-        assert "guardian is None" in source
-        assert "return None" in source
+        from parrot.handlers.agent import AgentTalk
+
+        handler = AgentTalk.__new__(AgentTalk)
+        handler._request = navigator_request(grants=None)
+        handler.logger = MagicMock()
+        handler.json_response = lambda data, status=200: web.json_response(data, status=status)
+
+        denied = await handler._check_pbac_agent_access("finance_bot")
+        assert denied is not None and denied.status == 503
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await handler._filter_mcp_servers_for_user([{"name": "jira"}])
+
+    @pytest.mark.asyncio
+    async def test_chat_handler_no_pbac_is_refused(self, navigator_request):
+        """ChatHandler fails closed when PBAC is not available."""
+        from parrot.handlers.chat import ChatHandler
+
+        handler = ChatHandler.__new__(ChatHandler)
+        handler._request = navigator_request(grants=None, method="POST")
+        handler.logger = MagicMock()
+
+        denied = await handler._check_pbac_chatbot_access("finance_bot")
+        assert denied is not None and denied.status == 503
 
     def test_app_py_conditional_pbac_setup(self):
         """app.py only activates PBAC when policy directory found."""

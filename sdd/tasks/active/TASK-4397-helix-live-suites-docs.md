@@ -17,7 +17,7 @@ Last task of FEAT-670. Everything is implemented and unit-tested on embedded `In
 are `pytest.mark.live` and skip when `HELIXDB_URL` is unset/unreachable (AC15), using the `helix_live_settings`
 fixture (TASK-4373). The docs skeleton `docs/wiki/helixdb.md` exists (TASK-4375: start, env vars, modes); this
 task adds the migration-per-plane section (AC23), ledger rebuild, projections, the embedded-mode guard
-(spike result, `sdd/state/FEAT-670/spike-embedded-two-writers.md`) and the `wikitoolkit migrate` reference, plus
+(spike result, in the Completion Note of TASK-4375) and the `wikitoolkit migrate` reference, plus
 the cheatsheet lines.
 
 ---

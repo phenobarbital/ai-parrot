@@ -19,7 +19,7 @@ base_branch: <base_branch>   # default: the base_branch in sdd/config.json
 projects: []
 # tags: free-form kebab-case keywords for organizing specs (e.g. memory, mcp).
 tags: []
-research_state: sdd/state/FEAT-XXX/
+research_state: .parrot/research/FEAT-XXX/ (optional local audit)
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
 ---
@@ -28,18 +28,18 @@ updated: YYYY-MM-DD
 
 > **Mode**: investigation | enrichment
 > **Confidence**: high | medium | low
-> **Source**: [NAV-XXXX](url) — *or* `inline` — *or* `file: path/to/notes.md`
-> **Audit**: [`sdd/state/FEAT-XXX/`](../state/FEAT-XXX/)
+> **Source**: [NAV-XXXX](url) — *or* `inline` — *or* `file` (local provenance only)
+> **Audit**: `.parrot/research/FEAT-XXX/` (optional local audit)
 
 ---
 
 ## 0. Origin
 
-The original request, preserved verbatim. The full source (with Jira metadata,
-comments, etc.) is at `sdd/state/FEAT-XXX/source.md`.
+Restate the original request as a concise, sanitized summary. Restate each necessary fact inline.
+Leave out customer names, email addresses and data rows. Do not require or reproduce a raw source;
+an optional local copy may be kept under `.parrot/research/FEAT-XXX/` for audit purposes.
 
-> <verbatim quote of source — for Jira, use the description; for inline, the
-> input string; for file, an excerpt with elision marks if long>
+> <sanitized summary of the source, with the necessary facts stated inline>
 
 **Initial signals** (extracted, not interpreted):
 - Verbs: <e.g. "no genera" → suggests bug>
@@ -59,9 +59,11 @@ symbol here MUST also appear in §2.1 (with finding citations).>
 
 ## 2. Codebase Findings
 
-> All entries in this section are grounded in the research findings persisted
-> at `sdd/state/FEAT-XXX/findings/`. Each cites the finding ID(s) that justify
-> its inclusion. **No fabricated paths or symbols.**
+> Restate every necessary fact and its minimal sanitized evidence inline with
+> the claim. An optional local research path may provide audit detail, but
+> readers must not need it to review or implement the proposal. **No fabricated
+> paths or symbols.**
+> A local research path is optional audit information. Readers must be able to proceed without it.
 
 ### 2.1 Localization
 
@@ -186,7 +188,7 @@ Distribution: **<H>** high, **<M>** medium, **<L>** low.
 
 ### Resolved (during proposal phase)
 
-- [x] **<question text>** — *Resolved*: <user's answer verbatim>
+- [x] **<question text>** — *Resolved*: <sanitized technical decision>
   *Resolves claims*: C2
 
 ### Unresolved (defer to spec / implementation)
@@ -224,12 +226,12 @@ Full state of the research session, for reproducibility and review.
 
 | Artifact | Path |
 |----------|------|
-| State checkpoints | `sdd/state/FEAT-XXX/state.json` |
-| Source (raw) | `sdd/state/FEAT-XXX/source.md` |
-| Research plan | `sdd/state/FEAT-XXX/research_plan.json` |
-| Findings (digests) | `sdd/state/FEAT-XXX/findings/F001-*.md`, ... |
-| Synthesis (JSON) | `sdd/state/FEAT-XXX/synthesis.json` |
-| Synthesis reasoning | `sdd/state/FEAT-XXX/synthesis.thinking.log` (if persisted) |
+| State checkpoints (optional local audit) | `.parrot/research/FEAT-XXX/state.json` |
+| Source (optional local audit) | `.parrot/research/FEAT-XXX/source.md` |
+| Research plan (optional local audit) | `.parrot/research/FEAT-XXX/research_plan.json` |
+| Findings (optional local audit) | `.parrot/research/FEAT-XXX/findings/F001-*.md`, ... |
+| Synthesis (optional local audit) | `.parrot/research/FEAT-XXX/synthesis.json` |
+| Synthesis reasoning (optional local audit) | `.parrot/research/FEAT-XXX/synthesis.thinking.log` (if persisted) |
 
 **Budget consumed**:
 - Files read: 11 / 40

@@ -27,10 +27,11 @@ Spec rev 0.4, §3 follow-up U3; replaces the prior task text for this same reser
 | File | Action | Description |
 |---|---|---|
 | `sdd/proposals/semantic-layer-rust-compiler.proposal.md` | CREATE | Scoped deliverable per blueprint |
-| `sdd/state/FEAT-742/source.md` | CREATE | Scoped deliverable per blueprint |
-| `sdd/state/FEAT-742/findings.md` | CREATE | Scoped deliverable per blueprint |
-| `sdd/state/FEAT-742/synthesis.json` | CREATE | Scoped deliverable per blueprint |
 | `tests/sdd_scripts/test_semantic_rust_proposal.py` | CREATE | Focused regression evidence |
+
+Local research inputs, kept in the primary checkout and never staged: `.parrot/research/FEAT-742/source.md`,
+`findings.md` and `synthesis.json`. Restate every fact the proposal needs in the proposal itself, without
+customer names, emails or data rows.
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -68,18 +69,6 @@ No existing project symbol is extended; consume only dependency-created satellit
   "targets": [
     {
       "path": "sdd/proposals/semantic-layer-rust-compiler.proposal.md",
-      "action": "CREATE"
-    },
-    {
-      "path": "sdd/state/FEAT-742/source.md",
-      "action": "CREATE"
-    },
-    {
-      "path": "sdd/state/FEAT-742/findings.md",
-      "action": "CREATE"
-    },
-    {
-      "path": "sdd/state/FEAT-742/synthesis.json",
       "action": "CREATE"
     },
     {
@@ -124,7 +113,7 @@ ABI/wheels/native_group risks, sources/confidence and explicitly deferred joins.
 
 **Why**: this file implements the scoped responsibility above; preserve its public contract and complete its marked decisions under the task acceptance criteria.
 
-### `sdd/state/FEAT-742/source.md` (CREATE)
+### Local research input: primary `.parrot/research/FEAT-742/source.md` (never staged)
 
 ```markdown
 # FEAT-742 research source
@@ -134,7 +123,7 @@ ABI/wheels/native_group risks, sources/confidence and explicitly deferred joins.
 
 **Why**: this file implements the scoped responsibility above; preserve its public contract and complete its marked decisions under the task acceptance criteria.
 
-### `sdd/state/FEAT-742/findings.md` (CREATE)
+### Local research input: primary `.parrot/research/FEAT-742/findings.md` (never staged)
 
 ```markdown
 # FEAT-742 research findings
@@ -144,7 +133,7 @@ ABI/wheels/native_group risks, sources/confidence and explicitly deferred joins.
 
 **Why**: this file implements the scoped responsibility above; preserve its public contract and complete its marked decisions under the task acceptance criteria.
 
-### `sdd/state/FEAT-742/synthesis.json` (CREATE)
+### Local research input: primary `.parrot/research/FEAT-742/synthesis.json` (never staged)
 
 ```json
 {
@@ -186,9 +175,6 @@ def test_attribution_and_scope_constraints(tmp_path: Path) -> None:
 ### FILL IN checklist
 
 - [ ] `sdd/proposals/semantic-layer-rust-compiler.proposal.md` — complete the bounded behavior, validation and error paths in its blueprint; no unfinished placeholders in the implementation.
-- [ ] `sdd/state/FEAT-742/source.md` — complete the bounded behavior, validation and error paths in its blueprint; no unfinished placeholders in the implementation.
-- [ ] `sdd/state/FEAT-742/findings.md` — complete the bounded behavior, validation and error paths in its blueprint; no unfinished placeholders in the implementation.
-- [ ] `sdd/state/FEAT-742/synthesis.json` — complete the bounded behavior, validation and error paths in its blueprint; no unfinished placeholders in the implementation.
 - [ ] `tests/sdd_scripts/test_semantic_rust_proposal.py` — complete the bounded behavior, validation and error paths in its blueprint; no unfinished placeholders in the implementation.
 
 ## Acceptance Criteria

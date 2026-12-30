@@ -1,15 +1,20 @@
-"""FEAT-590 spike: measure tiny local tool-calling backends on ai-parrot toolkits.
+r"""Measure tool calling with llama.cpp and Needle 3.
 
-Standalone harness with no dependency on ``parrot.bots.flows.plan``. It scores
-two candidate ``ToolCallDelegate`` backends — a llama.cpp ``llama-server``
-(HTTP, ``json_schema``-constrained) and Needle 3 (``cactus-needle``, native,
-executed via ``ProcessPoolExecutor`` and ``asyncio.to_thread`` for a latency
-comparison) — against a shared set of cases drawn from real ai-parrot tool
-schemas (``sdd/state/FEAT-590/spike/cases.jsonl``).
+Pass ``--cases PATH`` to a JSONL file with one object per line. Each object
+contains ``id``, ``instruction``, ``tools`` (names and parameter schemas), and
+``expected`` (an object with ``name`` and ``arguments``, or null for abstention).
 
-Run with a Python that has ``aiohttp``, ``pydantic`` and (optionally)
-``cactus-needle`` installed — see the task's Codebase Contract for why this
-must NOT be the shared repo ``.venv`` and NOT ``uv add``.
+Create two synthetic cases and load them with both backends disabled::
+
+    printf '%s%s\n' \
+      '{"id":"one","instruction":"Echo hi","tools":[{"name":"echo","parameters":{"type":"object",' \
+      '"properties":{"text":{"type":"string"}}}}],"expected":{"name":"echo","arguments":{"text":"hi"}}}' \
+      '{"id":"two","instruction":"What time is it?","tools":[],"expected":null}' '' > cases.jsonl
+    python scripts/spikes/tool_call_delegate_spike.py --cases cases.jsonl
+
+The harness uses ``aiohttp`` and ``pydantic``. Enable a backend with
+``--llamacpp-url`` or ``--needle`` (which also requires ``cactus-needle``).
+Use ``--out`` to optionally save the metrics as JSON.
 """
 
 from __future__ import annotations
@@ -431,7 +436,7 @@ async def run_spike(
 def main() -> None:
     """CLI entry point."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cases", type=Path, default=Path("sdd/state/FEAT-590/spike/cases.jsonl"))
+    parser.add_argument("--cases", type=Path, required=True, help="Path to a JSONL case file")
     parser.add_argument("--needle", action="store_true")
     parser.add_argument("--needle-weights", default=None)
     parser.add_argument("--llamacpp-url", default=None)

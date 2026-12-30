@@ -420,7 +420,11 @@ async def _login_flow(server: str, client_id: str, scopes: List[str], open_brows
 @click.command("login")
 @click.option("--server", envvar="PARROT_SERVER_URL", required=True, help="AI-Parrot / navigator-auth base URL.")
 @click.option("--client-id", envvar="PARROT_CLI_CLIENT_ID", default=DEFAULT_CLIENT_ID, show_default=True)
-@click.option("--scopes", default=None, help="Space- or comma-separated scopes (default: default read).")
+@click.option(
+    "--scopes",
+    default=None,
+    help='Space- or comma-separated scopes (default: default read). Chatting with an agent also needs "write".',
+)
 @click.option("--no-browser", is_flag=True, default=False, help="Print the verification URL instead of opening it.")
 @click.option(
     "--allow-insecure-http",

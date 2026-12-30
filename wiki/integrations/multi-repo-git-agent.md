@@ -112,8 +112,6 @@ class TeamReviewer(GitHubReviewer):
             raise ValueError("Set GITHUB_REVIEW_REPOSITORY to the primary owner/name")
         # The setting is split on commas only, so drop stray spaces and empty entries.
         others = [slug.strip() for slug in GITHUB_REVIEW_REPOSITORIES if slug.strip()]
-        # A fixed id makes the report schedule variables work (see Gotchas).
-        kwargs.setdefault("chatbot_id", self.agent_id)
         kwargs.setdefault("repository", GITHUB_REVIEW_REPOSITORY)
         kwargs.setdefault("repositories", others)
         kwargs.setdefault("jira_project", GITHUB_REVIEW_JIRA_PROJECT)
@@ -361,11 +359,11 @@ asyncio.run(main())
   watched together, because they share a cache directory name.
 - **Reports multiply.** The stale, today's and weekly reports send one message per
   repository.
-- **Report times need a fixed `chatbot_id`.** The variable names are built from
-  it: `GITHUB_REVIEWER_TEAM_DAILY_REPORT` (`HH:MM`, UTC) and
+- **Report time variables follow the agent's id.** The names are built from the
+  `chatbot_id` when you set one, otherwise from the `agent_id`:
+  `GITHUB_REVIEWER_TEAM_DAILY_REPORT` (`HH:MM`, UTC) and
   `GITHUB_REVIEWER_TEAM_WEEKLY_REPORT` (`DDD HH:MM`, UTC) for the subclass above.
-  Without an explicit `chatbot_id` the agent gets a random one, the variables
-  never match, and the reports stay at 08:00 daily and Monday 09:00.
+  Without them the reports run at 08:00 daily and Monday 09:00.
 - **`GitToolkit` does not read credentials from the environment.** Pass them
   explicitly. It does read a default repository from `GIT_DEFAULT_REPOSITORY` or
   `GITHUB_REPOSITORY`, so a registry-only agent can gain a default repository
