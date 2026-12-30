@@ -485,7 +485,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -499,8 +499,9 @@
       "parallelism_notes": "TASK-6904 writes test_state_tracking.py first. Only the bots conftest docstring changes and no peer loads it.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6905-inline-source-evidence.md"
+      "completed_at": "2026-12-30T03:05:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6905-inline-source-evidence.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6906",
