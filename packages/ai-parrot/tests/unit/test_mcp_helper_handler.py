@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
+from navigator_session.conf import SESSION_OBJECT
 
 from parrot.handlers.mcp_helper import (
     MCPActiveHandler,
@@ -28,6 +29,8 @@ def _make_mock_request(
 ) -> MagicMock:
     """Build a lightweight mock aiohttp Request."""
     req = MagicMock()
+    req.user = None
+    req.get.return_value = None
     req.method = method
     req.match_info = match_info or {"agent_id": "test-agent"}
     req.json = AsyncMock(return_value=body or {})
@@ -46,8 +49,11 @@ def _make_handler(
     # Use object() base so __getattr__ returns None rather than Mock
     handler = MagicMock()
     handler.request = request
-    # Use a real dict so _get_user_id_from_handler can call .get()
-    handler._session = session_data if session_data is not None else {"user_id": "test-user-42"}
+    handler.session = session_data if session_data is not None else {"user_id": "test-user-42"}
+    request.get.side_effect = lambda key, default=None: {
+        SESSION_OBJECT: handler.session,
+        "authenticated": True,
+    }.get(key, default)
     # json_response and error delegate to web.Response for unit tests
     handler.json_response = lambda data, status=200: web.Response(
         status=status, text=str(data), content_type="application/json"
