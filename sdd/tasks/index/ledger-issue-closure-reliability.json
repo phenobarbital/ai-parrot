@@ -133,7 +133,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -143,14 +143,15 @@
       "parallelism_notes": "Consumes IssueExpectation and GuardedMutationResult from TASK-6467 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); modifies ledger files disjoint from storage and planning.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:10:43+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6470-ledger-guarded-transitions.md",
+      "completed_at": "2026-12-30T00:33:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6470-ledger-guarded-transitions.md",
       "acceptance_criteria": [
         "AC8",
         "AC9",
         "AC10",
         "AC11"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6471",
