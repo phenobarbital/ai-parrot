@@ -134,8 +134,21 @@ def published_patches(worktree: Path, base: str) -> Iterator[tuple[str, str]]:
     _git(worktree, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
     commits = _git(worktree, "rev-list", f"{base}..HEAD").split()
     for commit in commits:
-        args = ["git", "-C", str(worktree), "show", "--format=", "--root", "--cc", "--find-renames",
-                "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", commit]
+        args = [
+            "git",
+            "-C",
+            str(worktree),
+            "show",
+            "--format=",
+            "--root",
+            "--cc",
+            "--find-renames",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            commit,
+        ]
         done = subprocess.run(args, capture_output=True, check=False)
         if done.returncode:
             raise RuntimeError(f"git show failed: {done.stderr.decode(errors='replace').strip()}")
@@ -150,15 +163,15 @@ def _patch_path(header: str) -> str:
     """Decode Git's C-quoted destination path."""
     if header.startswith('"'):
         raw = bytearray()
-        body = header[1:header.rfind('"')]
+        body = header[1 : header.rfind('"')]
         index = 0
         escapes = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
         while index < len(body):
             if body[index] != "\\":
                 raw.extend(body[index].encode("utf-8"))
                 index += 1
-            elif body[index + 1:index + 4].isdigit():
-                raw.append(int(body[index + 1:index + 4], 8))
+            elif body[index + 1 : index + 4].isdigit():
+                raw.append(int(body[index + 1 : index + 4], 8))
                 index += 4
             else:
                 raw.append(escapes[body[index + 1]])
@@ -178,7 +191,7 @@ def added_lines(patch: str) -> Iterator[tuple[str, int, str]]:
         if remaining and any(remaining):
             if line.startswith("\\ No newline at end of file"):
                 continue
-            columns = line[:len(remaining) - 1]
+            columns = line[: len(remaining) - 1]
             if len(columns) != len(remaining) - 1 or any(c not in " +-" for c in columns):
                 raise ValueError("invalid patch hunk")
             for index, column in enumerate(columns):
@@ -186,7 +199,7 @@ def added_lines(patch: str) -> Iterator[tuple[str, int, str]]:
                     remaining[index] -= 1
             if "-" not in columns:
                 if all(column == "+" for column in columns):
-                    yield path, result_line, line[len(columns):]
+                    yield path, result_line, line[len(columns) :]
                 remaining[-1] -= 1
                 result_line += 1
             continue

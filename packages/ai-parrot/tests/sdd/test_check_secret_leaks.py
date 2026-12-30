@@ -86,11 +86,11 @@ def test_added_lines_numbers_and_combined_patch() -> None:
     patch = (
         'diff --git "a/old\\040name" "b/new\\040name"\n'
         '--- "a/old\\040name"\n+++ "b/new\\040name"\n'
-        '@@ -1,2 +1,3 @@\n old\n-removed\n+++ header text\n+last\n'
-        '@@ -8,0 +10,1 @@\n+later\n\\ No newline at end of file\n'
-        'diff --git a/old b/renamed\nsimilarity index 100%\nrename from old\nrename to renamed\n'
-        'diff --cc merge.txt\n--- a/merge.txt\n+++ b/merge.txt\n'
-        '@@@ -1,2 -1,3 +1,3 @@@\n  context\n- old one\n -old two\n+ inherited\n++resolution\n'
+        "@@ -1,2 +1,3 @@\n old\n-removed\n+++ header text\n+last\n"
+        "@@ -8,0 +10,1 @@\n+later\n\\ No newline at end of file\n"
+        "diff --git a/old b/renamed\nsimilarity index 100%\nrename from old\nrename to renamed\n"
+        "diff --cc merge.txt\n--- a/merge.txt\n+++ b/merge.txt\n"
+        "@@@ -1,2 -1,3 +1,3 @@@\n  context\n- old one\n -old two\n+ inherited\n++resolution\n"
     )
     assert list(added_lines(patch)) == [
         ("new name", 2, "++ header text"),
