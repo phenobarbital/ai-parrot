@@ -808,12 +808,56 @@ async def test_restore_route_keeps_session_clients(
     await _assert_removable(harness, session)
 
 
-async def test_discarded_session_manager_closes_its_clients(harness: Harness, session: SessionData) -> None:
-    """A failed ordinary PATCH drops the stored manager only after closing its clients."""
-    await _activate(harness, session)
+@pytest.mark.parametrize("error", [web.HTTPServiceUnavailable(), asyncio.CancelledError()])
+async def test_failed_patch_keeps_session_clients(
+    harness: Harness, session: SessionData, error: BaseException
+) -> None:
+    """A failed ordinary PATCH discards its partial manager without closing session-owned clients."""
+    original = await _activate(harness, session)
     patch = await harness.handler("PATCH", {"tools": []}, session)
-    patch._restrict_configured_tools = AsyncMock(side_effect=web.HTTPServiceUnavailable())
-    with pytest.raises(web.HTTPServiceUnavailable):
+    patch._restrict_configured_tools = AsyncMock(side_effect=error)
+    with pytest.raises(type(error)):
         await patch.patch()
-    assert "stable_tool_manager" not in session
-    harness.clients[0].disconnect.assert_awaited_once()
+    assert session["stable_tool_manager"] is not original
+    await _assert_removable(harness, session)
+
+
+@pytest.mark.parametrize("refusal", ["revoked", "tenant"])
+async def test_refused_session_server_is_hidden_from_turns(
+    harness: Harness, session: SessionData, refusal: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Current server policy applies to session-owned servers without closing their client."""
+    await _activate(harness, session)
+    assert "mcp_weather_ping" in await _turn(harness, session)
+    if refusal == "revoked":
+        harness.denied.add("weather")
+    else:
+        harness.tenant = "other"
+        stricter = TenantToolingPolicy(mcp_endpoints=("https://allowed.test/",))
+        monkeypatch.setattr(handlers.session_mcp, "get_tenant_tooling_policy", lambda app: stricter)
+    assert "mcp_weather_ping" not in await _turn(harness, session)
+    await _assert_removable(harness, session)
+
+
+async def test_activation_during_commit_keeps_its_tools(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server still connecting on the replaced manager ends up usable on the new one."""
+    previous = await _activate(harness, session)
+    release = asyncio.Event()
+    build = harness.transport
+
+    def slow(config: integration.MCPServerConfig, logger: Any) -> SimpleNamespace:
+        client = build(config, logger)
+        client.connect = AsyncMock(side_effect=release.wait)
+        return client
+
+    monkeypatch.setattr(integration, "_transport_session_cls", lambda transport: slow)
+    adding = asyncio.create_task(previous.add_mcp_server(integration.MCPServerConfig(name="late", url=WEATHER["url"])))
+    await asyncio.sleep(0)
+    current = ToolManager()
+    handover = asyncio.create_task(handlers.session_mcp.adopt_clients(previous, current))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(adding, handover)
+    assert {"mcp_weather_ping", "mcp_late_ping"} <= set(current.list_tools())

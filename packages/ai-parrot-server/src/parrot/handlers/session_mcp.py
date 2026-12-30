@@ -210,10 +210,10 @@ async def save_changes(request: web.Request, response: web.Response, session: An
     if not committed:
         raise web.HTTPServiceUnavailable(reason="MCP session update was not saved")
     for key, value in changes.items():
-        adopt_clients(previous.get(key), value)
+        await adopt_clients(previous.get(key), value)
 
 
-def adopt_clients(previous: Any, current: Any) -> None:
+async def adopt_clients(previous: Any, current: Any) -> None:
     """Hand the clients owned by a stored ToolManager to the manager replacing it.
 
     Both managers keep one registry and lock, so every client is still closed exactly once, including
@@ -224,11 +224,19 @@ def adopt_clients(previous: Any, current: Any) -> None:
     current._mcp_clients = previous._mcp_clients
     current._mcp_configs = previous._mcp_configs
     current._mcp_lock = previous._mcp_lock
-    registered = set(current.list_tools())
-    for name in previous.list_mcp_servers():
-        for tool in previous.get_mcp_tools(name):
-            if tool.name not in registered:
-                current.register_tool(tool)
+    # add_mcp_server holds the lock across connect and registration: wait so its proxies are copied too.
+    async with previous._mcp_lock:
+        registered = set(current.list_tools())
+        for name in previous.list_mcp_servers():
+            for tool in previous.get_mcp_tools(name):
+                if tool.name not in registered:
+                    current.register_tool(tool)
+
+
+def _is_caller_proxy(manager: ToolManager, shared: ToolManager | None, name: str) -> bool:
+    """Whether *name* is an MCP proxy the caller added, not one inherited from the shared agent."""
+    tool = manager.get_tool(name)
+    return isinstance(tool, MCPToolProxy) and (shared is None or tool is not shared.get_tool(name))
 
 
 def session_manager(base: ToolManager, shared: ToolManager | None, *, clone: bool = False) -> ToolManager:
@@ -236,9 +244,7 @@ def session_manager(base: ToolManager, shared: ToolManager | None, *, clone: boo
     stale = [
         name
         for name in base.list_tools()
-        if isinstance(tool := base.get_tool(name), MCPToolProxy)
-        and (shared is None or tool is not shared.get_tool(name))
-        and not tool.mcp_client.is_connected
+        if _is_caller_proxy(base, shared, name) and not base.get_tool(name).mcp_client.is_connected
     ]
     if clone or stale or base is shared or any(base.list_mcp_servers()):
         base = base.clone()
@@ -250,12 +256,7 @@ def session_manager(base: ToolManager, shared: ToolManager | None, *, clone: boo
 def shadow_servers(manager: ToolManager, shared: ToolManager | None, names: set[str]) -> None:
     """Remove the caller's inherited proxies of *names* from a request clone, closing nothing."""
     for name in manager.list_tools():
-        tool = manager.get_tool(name)
-        if (
-            isinstance(tool, MCPToolProxy)
-            and tool.server_name in names
-            and (shared is None or tool is not shared.get_tool(name))
-        ):
+        if _is_caller_proxy(manager, shared, name) and manager.get_tool(name).server_name in names:
             manager.unregister_tool(name)
 
 

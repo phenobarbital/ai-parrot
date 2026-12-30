@@ -1717,6 +1717,34 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             raise web.HTTPForbidden(reason="MCP configuration is not permitted")
         return configs
 
+    async def _shadow_refused_session_servers(
+        self,
+        manager: ToolManager,
+        owner: ToolManager,
+        shared: Optional[ToolManager],
+        scope: Any,
+        user_id: Optional[str],
+    ) -> None:
+        """Hide from this turn the session-owned servers that current policy no longer permits.
+
+        Args:
+            manager: The turn's clone, which loses the refused proxies.
+            owner: The session manager that owns the clients; it is not modified.
+            shared: The agent's manager, whose proxies are left alone.
+            scope: Server-resolved caller scope; ``None`` refuses every session-owned server.
+            user_id: The authenticated caller.
+        """
+        names = owner.list_mcp_servers()
+        if not names:
+            return
+        permitted: set[str] = set()
+        if scope is not None:
+            configs = [owner.get_mcp_config(name) for name in names]
+            for config in await self._filter_mcp_servers_for_user(configs):
+                if session_mcp.resolve_preference(config, self.request.app, scope.tenant, str(user_id)) is not None:
+                    permitted.add(config.name)
+        session_mcp.shadow_servers(manager, shared, set(names) - permitted)
+
     async def _request_mcp_tools(
         self,
         stack: contextlib.AsyncExitStack,
@@ -1818,15 +1846,17 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 # PATCH owns the commit so mixed requests cannot write before dataset authorization.
                 self._pending_mcp_changes = {k: target[k] for k in staged_keys if k in target}
             elif manager is not base and request_session is not None:
-                session_mcp.adopt_clients(request_session.get(manager_key), manager)
+                await session_mcp.adopt_clients(request_session.get(manager_key), manager)
                 request_session[manager_key] = manager
             return manager
         except BaseException:
             if target is request_session and request_session is not None:
                 discarded = request_session.pop(manager_key, None)
                 request_session.pop(marker_key, None)
-                if isinstance(discarded, ToolManager):
-                    await discarded.disconnect_all_mcp()
+                if isinstance(discarded, ToolManager) and discarded.list_mcp_servers():
+                    # Drop the partial configuration, not the connections the session owns.
+                    request_session[manager_key] = agent.tool_manager.clone()
+                    await session_mcp.adopt_clients(discarded, request_session[manager_key])
             raise
 
     async def _apply_user_toolkit_overrides(
@@ -2966,7 +2996,11 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     )
 
             if isinstance(user_tool_manager, ToolManager):
-                user_tool_manager = session_mcp.session_manager(user_tool_manager, original_tool_manager)
+                owner = user_tool_manager
+                user_tool_manager = session_mcp.session_manager(owner, original_tool_manager)
+                await self._shadow_refused_session_servers(
+                    user_tool_manager, owner, original_tool_manager, scope, user_id
+                )
             if own_identity and not is_user_bot and scope is not None and user_id == scope.user_id and request_session:
                 key = session_mcp.session_mcp_key(request_session, agent, user_id, scope.tenant)
                 descriptors = session_mcp.read_servers(request_session, key)
