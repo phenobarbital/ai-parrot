@@ -46,9 +46,20 @@ def _task(value: str) -> str:
     parts = value.split("-")
     if len(parts) == 2 and parts[0] == "TASK" and parts[1].isascii() and parts[1].isdigit() and 1 <= len(parts[1]) <= 5:
         return value
-    if value.startswith("HOTFIX-") and len(parts) >= 3 and parts[-1].isascii() and parts[-1].isdigit() and 1 <= len(parts[-1]) <= 5:
+    if (
+        value.startswith("HOTFIX-")
+        and len(parts) >= 3
+        and parts[-1].isascii()
+        and parts[-1].isdigit()
+        and 1 <= len(parts[-1]) <= 5
+    ):
         key = value[7 : -(len(parts[-1]) + 1)]
-        if key and key[0].isascii() and key[0].isalnum() and all(c.isascii() and (c.isalnum() or c in "._-") for c in key):
+        if (
+            key
+            and key[0].isascii()
+            and key[0].isalnum()
+            and all(c.isascii() and (c.isalnum() or c in "._-") for c in key)
+        ):
             return value
     raise ValueError("invalid task identifier")
 
@@ -213,7 +224,9 @@ class ClosureReceipt(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     operation_id: str
-    phase: Literal["prepared", "pending_merge", "confirmed", "applied", "pending_delivery", "complete", "blocked", "superseded"]
+    phase: Literal[
+        "prepared", "pending_merge", "confirmed", "applied", "pending_delivery", "complete", "blocked", "superseded"
+    ]
     issue_results: dict[str, str]
     event_ids: dict[str, str]
     pr_number: int | None = Field(gt=0)
