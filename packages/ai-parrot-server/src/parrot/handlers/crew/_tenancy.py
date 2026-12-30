@@ -20,6 +20,8 @@ import logging
 
 from aiohttp import web
 
+from parrot.handlers.scope import get_scope_resolver, has_installed_resolver
+
 logger = logging.getLogger(__name__)
 
 
@@ -44,7 +46,11 @@ async def resolve_session_tenant(
 ) -> str:
     """Resolve the caller's tenant from their authenticated session.
 
-    Resolution order:
+    When the host installed a ``ScopeResolver``, its tenant is authoritative:
+    no tenant raises ``web.HTTPForbidden`` whatever ``PARROT_SAAS_MODE`` says,
+    and the session heuristics below are not consulted.
+
+    Resolution order without an installed resolver:
         1. Explicit ``tenant_id`` claim in the userinfo session dict.
         2. ``programs[0]`` (the formdesigner heuristic, generalized).
         3. No result.
@@ -76,7 +82,47 @@ async def resolve_session_tenant(
             ``PARROT_SAAS_MODE`` is true.
         web.HTTPBadRequest: ``declared`` is not ``None`` and differs from
             the resolved tenant.
+        web.HTTPServiceUnavailable: The installed resolver failed.
     """
+    if has_installed_resolver(getattr(request, "app", None)):
+        resolved = await _resolver_tenant(request)
+    else:
+        resolved = await _session_tenant(request)
+
+    if declared is not None and declared != resolved:
+        logger.warning(
+            "_tenancy: declared tenant '%s' conflicts with resolved tenant "
+            "'%s' — rejecting with 400.",
+            declared,
+            resolved,
+        )
+        raise web.HTTPBadRequest(
+            reason=(
+                f"Declared tenant '{declared}' does not match the "
+                f"authenticated session's tenant."
+            )
+        )
+
+    return resolved
+
+
+async def _resolver_tenant(request: web.Request) -> str:
+    """Return the installed resolver's tenant, failing closed when there is none."""
+    try:
+        scope = await get_scope_resolver(request.app).resolve(request)
+    except web.HTTPException:
+        raise
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.error("_tenancy: scope resolution failed (%s)", type(exc).__name__)
+        raise web.HTTPServiceUnavailable(reason="Tenant lookup unavailable.") from exc
+    if not scope.tenant:
+        logger.warning("_tenancy: the installed scope resolver returned no tenant — denying with 403.")
+        raise web.HTTPForbidden(reason="Unable to resolve tenant from the authenticated session.")
+    return scope.tenant
+
+
+async def _session_tenant(request: web.Request) -> str:
+    """Resolve the tenant from the session on hosts without an installed resolver."""
     session = getattr(request, "session", None)
     if session is None:
         try:
@@ -115,19 +161,5 @@ async def resolve_session_tenant(
                 reason="Unable to resolve tenant from the authenticated session."
             )
         resolved = "global"
-
-    if declared is not None and declared != resolved:
-        logger.warning(
-            "_tenancy: declared tenant '%s' conflicts with resolved tenant "
-            "'%s' — rejecting with 400.",
-            declared,
-            resolved,
-        )
-        raise web.HTTPBadRequest(
-            reason=(
-                f"Declared tenant '{declared}' does not match the "
-                f"authenticated session's tenant."
-            )
-        )
 
     return resolved
