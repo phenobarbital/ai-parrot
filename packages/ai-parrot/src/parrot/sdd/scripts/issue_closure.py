@@ -46,6 +46,7 @@ from parrot.sdd.scripts.close_resolved_issues import (
 from parrot.sdd.scripts.worktree_signing import SIGNING_DEFERRED_KEY
 from parrot.sdd.scripts.worktree_sync import in_sandbox
 
+logger = logging.getLogger(__name__)
 _ACTOR = "agent:sdd-done"
 _SHA = re.compile(r"[a-f0-9]{40}")
 _TERMINAL = {"complete", "blocked", "superseded"}
@@ -198,6 +199,7 @@ OWNERSHIP_REASONS = frozenset(
         "inline_claim_actor_mismatch",
         "inline_binding_mismatch",
         "inline_claim_changed",
+        "claim_unverifiable",
     }
 )
 
@@ -273,8 +275,13 @@ async def prepare_closure(
                 row.eligible = False
                 row.reason_codes = ["missing_inline_binding"]
             except ValueError as exc:
+                reason = str(exc)
+                # A closed or unknown issue holds no claim; anything else unexplained may still hold one.
+                if reason not in OWNERSHIP_REASONS and not reason.endswith("is not an open or claimed issue"):
+                    logger.warning("Claim of %s cannot be verified: %s", row.issue_id, reason)
+                    reason = "claim_unverifiable"
                 row.eligible = False
-                row.reason_codes = [str(exc)]
+                row.reason_codes = [reason]
     intent.operation_id = store._operation_id(intent)
     await asyncio.to_thread(recheck)
     await store.prepare(intent, repo_root=root)

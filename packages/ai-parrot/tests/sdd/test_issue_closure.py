@@ -642,3 +642,77 @@ def test_prepare_with_an_unowned_claim_is_not_a_success() -> None:
         data = {"phase": "prepared", "error_code": None, "issue_results": {"issue:aaaaaaaaaaaa": reason}}
         receipt = type("Receipt", (), {"model_dump": lambda self, mode, data=data: dict(data)})()
         assert close_resolved_issues._receipt_report("prepare", receipt)[1] == code
+
+
+async def _resolve_excluded_too(case: _Case) -> None:
+    """Claim the second fixture issue, without a binding, and give it its own resolution."""
+    assert await case.service.claim(case.excluded, _ACTOR)
+    index = json.loads(case.index_path.read_text(encoding="utf-8"))
+    index["tasks"].append(
+        {"id": "TASK-11", "status": "done", "verification": "verified", "discovered_from": case.excluded}
+    )
+    index["issue_resolutions"][case.excluded] = {
+        **index["issue_resolutions"][case.issue],
+        "task_ids": ["TASK-11"],
+        "resolution_files": ["test_fix.py"],
+    }
+    case.index_path.write_text(json.dumps(index), encoding="utf-8")
+
+
+def _claim_file(case: _Case, issue_id: str) -> Path:
+    """Locate the binding file of the issue's current claim revision."""
+    expected = asyncio.run(case.service.issue_expectation(issue_id))
+    return case.store._claim_path(issue_id, expected.lifecycle_event_id)
+
+
+@pytest.mark.parametrize(("corrupt", "reason"), [(False, "claim_owner_unverified"), (True, "claim_unverifiable")])
+def test_cli_prepare_keeps_owned_work_and_reports_the_unowned_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, corrupt: bool, reason: str
+) -> None:
+    """Exit 3 still leaves a durable operation for the owned issue, and names the claim left out."""
+    case = asyncio.run(_case(tmp_path, monkeypatch))
+    asyncio.run(_resolve_excluded_too(case))
+    if corrupt:
+        path = _claim_file(case, case.excluded)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+    validation = _write(tmp_path, "validation.json", case.validation.model_dump_json())
+    capsys.readouterr()
+    code = close_resolved_issues.main(
+        ["--action", "prepare", "--worktree", str(case.worktree), "--index", str(case.index_path)]
+        + ["--base", "origin/dev", "--validation-file", str(validation)]
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert code == 3 and report["phase"] == "prepared" and not report.get("error_code")
+    assert report["unowned_claims"] == {case.excluded: reason}
+    intent, _ = asyncio.run(case.store.load(report["operation_id"]))
+    assert list(intent.expectations) == [case.issue]
+
+
+def test_audit_and_binding_survive_a_corrupt_binding_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One unreadable binding is reported for its own claim; other claims stay auditable and bindable."""
+    case = asyncio.run(_case(tmp_path, monkeypatch))
+    assert asyncio.run(case.service.claim(case.excluded, _ACTOR))
+    path = _claim_file(case, case.excluded)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}", encoding="utf-8")
+    audits = {row.issue_id: row for row in asyncio.run(audit_claims(repo_root=case.repo))}
+    assert audits[case.excluded].state == "unknown" and not audits[case.excluded].release_eligible
+    assert "error" in audits[case.excluded].observations
+    assert audits[case.issue].binding is not None
+
+
+def test_audit_offers_no_release_when_an_operation_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A corrupt closure operation may own any claim, so claims are listed but none is releasable."""
+    case = asyncio.run(_case(tmp_path, monkeypatch))
+
+    async def broken(self: ClosureStore) -> list[str]:
+        raise ValueError("malformed closure operation")
+
+    monkeypatch.setattr(ClosureStore, "pending", broken)
+    audits = asyncio.run(audit_claims(repo_root=case.repo))
+    assert [row.issue_id for row in audits] == [case.issue]
+    assert not audits[0].release_eligible
+    assert audits[0].observations["closure_storage_error"] == "malformed closure operation"

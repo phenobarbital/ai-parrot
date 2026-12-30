@@ -267,7 +267,9 @@ do not run task closure again on base_branch and do not clean worktrees with unk
    - write the closeout review, run the test selector for the required tier with `--verdict --fresh`, stop if HEAD
      or a tracked file changed, and build the validation file under `sdd/state/.closure/<key>/`; never synthesize a verdict
    - `parrot sdd closeout resolve-issues --action prepare --worktree <worktree> --index <index> --base origin/<base_branch> --validation-file <validation.json>`
-     (`--dry-run` first; skip when no row is eligible); anything but exit 0 keeps the worktree and is reported
+     (`--dry-run` first; skip when no row is eligible). `phase: prepared` with no `error_code` is durable: keep its
+     `operation_id`, push and confirm it, also at exit 3 with `unowned_claims` (those issues stay claimed: keep the
+     worktree and report them). Any other nonzero exit keeps the worktree and is reported
    - compare HEAD again, stop on drift, then `git -C <worktree> push origin <branch>`; if stopping unpushed, restore a
      previously enabled guard with `push-protection enable <worktree>`
 10. Check merge blockers (feature flows only):

@@ -270,18 +270,20 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
     service = await asyncio.to_thread(LedgerService.from_root, shared)
     rows = await service.active_issues()
     claims = [row for row in rows if row.get("status") == "claimed"]
-    bindings = {
-        (binding.issue_id, binding.expectation.lifecycle_event_id): binding for binding in await store.bindings()
-    }
     pending: dict[tuple[str, str], str] = {}
     retirable: set[str] = set()
-    for operation_id in await store.pending():
-        intent, receipt = await store.load(operation_id)
-        if receipt.phase in {"prepared", "pending_merge"}:
-            retirable.add(operation_id)
-        if receipt.phase not in {"complete", "blocked", "superseded"}:
-            for owned, expected in intent.expectations.items():
-                pending[(owned, expected.lifecycle_event_id)] = operation_id
+    closure_error: str | None = None
+    try:
+        for operation_id in await store.pending():
+            intent, receipt = await store.load(operation_id)
+            if receipt.phase in {"prepared", "pending_merge"}:
+                retirable.add(operation_id)
+            if receipt.phase not in {"complete", "blocked", "superseded"}:
+                for owned, expected in intent.expectations.items():
+                    pending[(owned, expected.lifecycle_event_id)] = operation_id
+    except (OSError, ValueError) as exc:
+        # Unreadable operations may own any claim: keep listing them, but offer no release.
+        closure_error = str(exc)
     observed_at = datetime.now(timezone.utc)
     audits: list[ClaimAudit] = []
     for row in claims:
@@ -302,7 +304,24 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                 )
             )
             continue
-        binding = bindings.get((issue_id, expectation.lifecycle_event_id))
+        try:
+            path = store._claim_path(issue_id, expectation.lifecycle_event_id)
+            binding, _ = await asyncio.to_thread(store._read_binding, path)
+        except FileNotFoundError:
+            binding = None
+        except (OSError, ValueError) as exc:
+            audits.append(
+                ClaimAudit(
+                    issue_id=issue_id,
+                    expectation=expectation,
+                    binding=None,
+                    state="unknown",
+                    observed_at=observed_at,
+                    observations={"host": socket.gethostname(), "error": str(exc)},
+                    release_eligible=False,
+                )
+            )
+            continue
         recovery = (
             "parrot sdd closeout resolve-issues --action release-claim "
             f"--root {repo_root} --issue {issue_id} --expected-revision {expectation.lifecycle_event_id} "
@@ -356,6 +375,7 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
             release_eligible = False
             observations["binding"] = binding.phase
             observations["if_the_launch_failed"] = f"{recovery} --reviewed-orphan"
+            observations["before_releasing"] = "check `tmux ls`: a worker started by hand is not recorded here"
         else:
             probe = await asyncio.to_thread(_probe_binding, binding)
             state = probe
@@ -372,6 +392,16 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                 release_eligible=release_eligible,
             )
         )
+    if closure_error is not None:
+        return [
+            audit.model_copy(
+                update={
+                    "release_eligible": False,
+                    "observations": {**audit.observations, "closure_storage_error": closure_error},
+                }
+            )
+            for audit in audits
+        ]
     return audits
 
 

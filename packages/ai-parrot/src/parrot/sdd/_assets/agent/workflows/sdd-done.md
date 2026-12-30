@@ -715,7 +715,8 @@ reason is `missing_validation` is ready for Step 8.1. No candidates means no led
   ```
   Then commit the index only (`git -C "$WORKTREE_PATH" commit -m "sdd: record ledger resolution — <slug>" -- "$INDEX"`).
 - Every other candidate (`missing_resolution`, `partial`, `deferred`, `unverified_tasks`, …) is excluded from
-  the closure. Account for its claim in Step 9.4. Exclusions never fail `/sdd-done`.
+  the closure. Account for its claim in Step 9.4. These exclusions never fail `/sdd-done`; a claim that `prepare`
+  cannot attribute to this feature (Step 8.1) keeps the worktree.
 
 ### 8. Push the Feature Branch
 **Pre-push gate (FEAT-698):** a merge into the `hotfix_base` is never performed here. Refuse
@@ -813,9 +814,11 @@ parrot sdd closeout resolve-issues --action prepare --worktree "$PWD" --index <i
 ```
 
 Run `prepare` with `--dry-run` first: when its plan has no `eligible: true` row, do not prepare; report each row's
-`reason_codes`. Exit 3 with `unowned_claims` means those issues stay claimed and will not close: keep the
-worktree and report each one. Exit 0 with `phase: prepared` means the evidence is durable; keep its `operation_id`. Exit 2, 3 or
-4 means it is not: keep the worktree, report the error and the exact retry, and do not claim the issue is handled.
+`reason_codes`. Then read the report: `phase: prepared` with no `error_code` means the operation is durable. Keep its
+`operation_id`, push, open the PR and confirm it (Step 9.4). That holds at exit 0 and at exit 3 with `unowned_claims`;
+in the second case the listed issues are left out and stay claimed, so keep the worktree and report each one. Any other
+exit 2, 3 or 4 means nothing usable was prepared: keep the worktree, report the error and the exact retry, and do not
+claim the issue is handled.
 
 #### 8.2. Push
 

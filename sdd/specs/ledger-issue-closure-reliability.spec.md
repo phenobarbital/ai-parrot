@@ -273,7 +273,7 @@ changed again if no PR number is known. No workflow runs it automatically. A pen
 for the exact lifecycle revision in its expectations. Preparation takes a claimed issue only with a claim binding
 for that revision whose `execution_key` is the index `feature_id`; a `claim_actor`, when present, must also match
 but is not proof on its own. An SDD-lane group binds with its session actor and the same supervisor then renames the running binding to
-`FEAT-<NNN>`. `prepare` exits 3 and lists `unowned_claims` when any claim is left out for ownership. A
+`FEAT-<NNN>`. `prepare` exits 3 and lists `unowned_claims` when any claim is left out for ownership (an unreadable claim record counts, as `claim_unverifiable`). A
 `launch_pending` binding is released only with `--reviewed-orphan` when its supervisor is not seen alive, and no
 owner is reported inactive from outside the initial PID namespace.
 

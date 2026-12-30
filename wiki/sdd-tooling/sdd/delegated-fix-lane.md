@@ -20,7 +20,13 @@ pane identity. `launch_pending` protects an attempted handoff; after successful 
 worker. The execution key is the index `feature_id`: `BRIEF-<KEY>`, `inline:<run_id>`, or `FEAT-<NNN>` for an
 SDD-lane group (bound under the session actor first, then renamed by the same supervisor). Closeout refuses a claim
 bound to any other key. After a failed launch, `release-claim --reviewed-orphan` frees a `launch_pending` claim
-whose supervisor is not seen alive. Outside the host's initial PID namespace no owner is reported inactive.
+whose supervisor is not seen alive. Outside the host's initial PID namespace no owner is reported inactive, so a flow run wholly in a container
+always needs a reviewed release.
+
+A worker started by hand after a failed launch is not recorded until it is bound `handed_off`: check `tmux ls`
+before releasing a `launch_pending` claim. While the launching session is alive that claim cannot be released.
+An unreadable claim record is reported for its own claim; an unreadable closure operation makes the audit
+offer no release.
 Feature, brief and inline flows use the same explicit assertion, evidence, integration and guarded release
 rules. An actor string alone is not release authority.
 
