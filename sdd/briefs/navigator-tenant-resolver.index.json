@@ -52,7 +52,7 @@
       "started_at": "2026-12-30T00:42:44+00:00",
       "completed_at": "2026-12-30T00:49:40+00:00",
       "file": "sdd/briefs/navigator-tenant-resolver/tasks/HOTFIX-07d89a5ca3bb-2-install-navigator-resolver.md",
-      "verification": "verified"
+      "verification": "partial"
     }
   ]
 }

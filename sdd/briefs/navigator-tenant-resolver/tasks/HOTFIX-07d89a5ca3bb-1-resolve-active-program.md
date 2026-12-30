@@ -113,3 +113,7 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 | Reuse Assessment | Navigator session membership at a99d87a738. Preserve existing behavior for Studio, surfaces and default resolver callers. |
 | Review | Checked the resolver against the original session programs before constructing RequestScope. The default retains raw list semantics. Only authenticated identities reach the server callback. Explicit nonmembers cannot trigger fallback and dependency errors return 503. Repeated dispatch checks use a request-local decision and revalidate current membership. Covered concurrent subjects, sessions, revocation and non-mutation. |
 | Validation | pytest packages/ai-parrot-server/tests/handlers/test_navigator_tenant_resolver.py -q (19 passed), pytest packages/ai-parrot-server/tests/handlers/test_request_scope.py -q (108 passed), Ruff and Black clean. |
+
+## Post-review (2026-12-30)
+
+Independent code-reviewer pass over a99d87a738..de03016e65. CRITICAL fixed in d843429460: WebSocket turns no longer keep a pinned program selection. Deferred: issue:af8d90580ed8, issue:9dc5b4384b19, issue:d4388a6d5e05, issue:5f4de2dff2f8, issue:d0fa9e58c936, issue:0bcbc0b4e6c1. The fix was not re-reviewed. Final run: 153 passed, 1 failed (sandbox prerequisite, see HOTFIX-07d89a5ca3bb-2).
