@@ -1,11 +1,12 @@
 """Isolated tests for SDD worker supervision."""
 
 from collections.abc import Sequence
+import json
 from pathlib import Path
 import shutil
 import subprocess
 import pytest
-from parrot.sdd.scripts import supervision
+from parrot.sdd.scripts import supervision, worktree_status
 
 
 class FakeRun:
@@ -417,3 +418,288 @@ def test_all_quiet_requires_every_worker(tmp_path: Path) -> None:
     assert supervision.all_quiet({"$3": 0.0}, [dead], now=0.0, quiet_seconds=30.0)
     assert supervision.all_quiet({}, [], now=0.0, quiet_seconds=30.0)
     assert not supervision.all_quiet({}, [quiet], now=100.0, quiet_seconds=30.0)
+
+
+def git_argv(worktree: Path) -> tuple[str, ...]:
+    """The repository probe the report issues for one worktree."""
+    return ("git", "-C", str(worktree), "rev-parse", "--path-format=absolute", "--git-common-dir")
+
+
+def identity_argv(pane_id: str) -> tuple[str, ...]:
+    """The pane identity probe."""
+    return (*supervision._TMUX, "display-message", "-p", "-t", pane_id, supervision._PANE_IDENTITY)
+
+
+def capture_argv(pane_id: str) -> tuple[str, ...]:
+    """The bounded pane capture."""
+    return (*supervision._TMUX, "capture-pane", "-p", "-t", pane_id, "-S", "-20")
+
+
+def worktree_report(
+    worktree: Path,
+    statuses: Sequence[str] = (),
+    *,
+    flow_type: str = "feature",
+    branch: str = "feat-FEAT-1-a",
+    **health: object,
+) -> worktree_status.WorktreeReport:
+    """Build one discovery result without touching Git or proc."""
+    return worktree_status.WorktreeReport(
+        feature_slug="a",
+        flow_type=flow_type,
+        worktree_path=str(worktree),
+        branch=branch,
+        health=worktree_status.WorktreeHealth(**health),
+        tasks=[worktree_status.WorktreeTaskStatus(id=f"TASK-{i}", status=s) for i, s in enumerate(statuses)],
+        index_found=bool(statuses),
+    )
+
+
+def stub_discovery(monkeypatch: pytest.MonkeyPatch, reports: list) -> list[Path]:
+    """Replace discovery in its defining module and record the scanned repositories."""
+    scanned: list[Path] = []
+
+    def discover(repo_root: Path) -> list:
+        scanned.append(repo_root)
+        return reports
+
+    monkeypatch.setattr(worktree_status, "discover_worktree_reports", discover)
+    return scanned
+
+
+def gone_worker(worktree: Path, session_id: str = "$1", name: str = "sdd-a") -> supervision.WorkerSample:
+    """A worker whose panes must never be captured."""
+    return supervision.WorkerSample(session_id, name, worktree, {"%1": (100, 1000, 500, 0)}, ())
+
+
+def report_for(fake_run: FakeRun, worktree: Path) -> dict[str, object]:
+    """Report one vanished worker, so only the repository probe runs."""
+    fake_run.expect(git_argv(worktree), stdout="/repo/.git\n")
+    return supervision.worker_report(gone_worker(worktree), vanished=True, quiet_seconds=None, run=fake_run)
+
+
+def write_brief(worktree: Path, slug: str, key: str, index: str) -> None:
+    """Write one brief and its index text inside a worktree."""
+    briefs = worktree / "sdd" / "briefs"
+    briefs.mkdir(parents=True, exist_ok=True)
+    (briefs / f"{slug}.brief.md").write_text(f"---\nkind: brief\nslug: {slug}\nkey: {key}\n---\nBody\n")
+    (briefs / f"{slug}.index.json").write_text(index)
+
+
+def brief_index(slug: str, *statuses: str) -> str:
+    """Serialize a minimal brief index."""
+    return json.dumps({"type": "brief", "feature": slug, "tasks": [{"status": status} for status in statuses]})
+
+
+@pytest.mark.parametrize(
+    ("statuses", "verdict", "counts"),
+    [
+        (("done", "done-with-issues"), "finished", (2, 2)),
+        (("done", "in-progress"), "unfinished", (1, 2)),
+        (("done", "blocked"), "unfinished", (1, 2)),
+        ((), "unknown", (None, None)),
+    ],
+)
+def test_worker_report_verdicts(
+    fake_run: FakeRun,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    statuses: tuple[str, ...],
+    verdict: str,
+    counts: tuple[int | None, int | None],
+) -> None:
+    """finished / unfinished / unknown from the worktree's feature index."""
+    scanned = stub_discovery(monkeypatch, [worktree_report(tmp_path, statuses, dirty_count=3)])
+
+    report = report_for(fake_run, tmp_path)
+
+    fake_run.assert_drained()
+    assert scanned == [Path("/repo")]
+    assert report["verdict"] == verdict
+    assert (report["tasks_done"], report["tasks_total"]) == counts
+    assert (report["health"], report["dirty_count"]) == ("dirty", 3)
+    assert (report["name"], report["worktree"], report["presence"]) == ("sdd-a", str(tmp_path), "vanished")
+    assert report["quiet_seconds"] is None
+    assert report["last_lines"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("index", "verdict"),
+    [
+        (brief_index("add-thing", "done"), "finished"),
+        (brief_index("add-thing", "pending"), "unfinished"),
+        (brief_index("add-thing"), "unknown"),
+        (brief_index("other", "done"), "unknown"),
+        ("{not json", "unknown"),
+    ],
+)
+def test_worker_report_brief_index_fallback(
+    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, index: str, verdict: str
+) -> None:
+    """A brief worktree uses only its own index, never another brief merged into the tree."""
+    write_brief(tmp_path, "add-thing", "abc123", index)
+    write_brief(tmp_path, "thing", "zzz999", brief_index("thing", "done"))
+    stub_discovery(
+        monkeypatch, [worktree_report(tmp_path, flow_type="non-sdd", branch="fix-abc123-add-thing")]
+    )
+
+    assert report_for(fake_run, tmp_path)["verdict"] == verdict
+
+
+def test_worker_report_without_matching_brief_is_unknown(
+    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finished brief of another branch never supplies a verdict; unknown health is not clean."""
+    write_brief(tmp_path, "thing", "zzz999", brief_index("thing", "done"))
+    other = worktree_report(
+        tmp_path, flow_type="non-sdd", branch="fix-abc123-add-thing", dirty_unknown=True
+    )
+    stub_discovery(monkeypatch, [other])
+
+    report = report_for(fake_run, tmp_path)
+
+    assert report["verdict"] == "unknown"
+    assert (report["health"], report["dirty_count"]) == ("unavailable", None)
+
+
+@pytest.mark.parametrize("failure", ["git", "discovery", "no-match"])
+def test_worker_report_survives_unavailable_metadata(
+    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Missing Git metadata, failing discovery or no matching worktree leave an unknown verdict."""
+    stub_discovery(monkeypatch, [worktree_report(tmp_path / "elsewhere", ("done",))])
+    if failure == "discovery":
+
+        def broken(repo_root: Path) -> list:
+            raise OSError("scan failed")
+
+        monkeypatch.setattr(worktree_status, "discover_worktree_reports", broken)
+    fake_run.expect(git_argv(tmp_path), stdout="/repo/.git\n", returncode=128 if failure == "git" else 0)
+
+    report = supervision.worker_report(gone_worker(tmp_path), vanished=True, quiet_seconds=5.0, run=fake_run)
+
+    fake_run.assert_drained()
+    assert (report["verdict"], report["health"], report["tasks_total"]) == ("unknown", "unavailable", None)
+
+
+@pytest.mark.parametrize(
+    ("identity", "captured"),
+    [
+        ("$1\tsdd-a\t%1\t0\t100\n", True),
+        ("$1\tsdd-a\t%1\t0\t999\n", False),  # pane respawned with a replacement process
+        ("$4\tsdd-a\t%1\t0\t100\n", False),  # pane ID now belongs to another session
+        ("$1\tsdd-z\t%1\t0\t100\n", False),  # IDs reused by a restarted server
+        ("\t\t\t\t\n", False),
+    ],
+)
+def test_worker_report_captures_only_the_sampled_pane(
+    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: str, captured: bool
+) -> None:
+    """Surviving panes give at most 20 lines; a replacement pane is never read."""
+    stub_discovery(monkeypatch, [])
+    fake_run.expect(git_argv(tmp_path), stdout="/repo/.git\n")
+    fake_run.expect(identity_argv("%1"), stdout=identity)
+    if captured:
+        fake_run.expect(capture_argv("%1"), stdout="".join(f"line {i}\n" for i in range(30)) + "\n\n")
+
+    report = supervision.worker_report(gone_worker(tmp_path), vanished=False, quiet_seconds=1.0, run=fake_run)
+
+    fake_run.assert_drained()
+    expected = [f"line {i}" for i in range(10, 30)] if captured else "unavailable"
+    assert report["last_lines"] == {"%1": expected}
+    assert report["presence"] == "live"
+
+
+def test_worker_report_captures_a_dead_pane(
+    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retained failed pane still shows its output; a failed capture is explicit."""
+    stub_discovery(monkeypatch, [])
+    dead = supervision.WorkerSample("$1", "sdd-a", tmp_path, {}, ("%1", "%2"))
+    fake_run.expect(git_argv(tmp_path), stdout="/repo/.git\n")
+    fake_run.expect(identity_argv("%1"), stdout="$1\tsdd-a\t%1\t1\t\n")
+    fake_run.expect(capture_argv("%1"), stdout="Traceback\n")
+    fake_run.expect(identity_argv("%2"), stdout="$1\tsdd-a\t%2\t1\t\n")
+    fake_run.expect(capture_argv("%2"), error=subprocess.TimeoutExpired("tmux", 5))
+
+    report = supervision.worker_report(dead, vanished=False, quiet_seconds=None, run=fake_run)
+
+    fake_run.assert_drained()
+    assert report["presence"] == "dead"
+    assert report["last_lines"] == {"%1": ["Traceback"], "%2": "unavailable"}
+
+
+def test_vanished_workers_remain_in_report(
+    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """History survives the last worker's exit; one discovery per repository per report."""
+    first, second = tmp_path / "a", tmp_path / "b"
+    scanned = stub_discovery(
+        monkeypatch, [worktree_report(first, ("done",)), worktree_report(second, ("done", "pending"))]
+    )
+    history = {"$1": gone_worker(first), "$2": gone_worker(second, "$2", "sdd-b")}
+
+    for attempt in range(2):
+        fake_run.expect(git_argv(first), stdout="/repo/.git\n")
+        fake_run.expect(git_argv(second), stdout="/repo/.git\n")
+        path = supervision.write_report(
+            history, set(), {"$1": 1800.0}, wall_now=float(attempt), run=fake_run, directory=tmp_path
+        )
+
+    fake_run.assert_drained()  # no tmux call: vanished panes are never captured
+    assert scanned == [Path("/repo"), Path("/repo")]
+    assert path.name == "report-19700101T000001000000Z.md"
+    assert path.stat().st_mode & 0o777 == 0o600
+    text = path.read_text()
+    first_section, second_section = text.split("## ")[1:]
+    for expected in ("sdd-a (session $1)", f"Worktree: {first}", "Presence: vanished", "Tasks done/total: 1/1"):
+        assert expected in first_section
+    for expected in ("Verdict: finished", "Tree health: clean", "Quiet time: 1800 s", "Last output: unavailable"):
+        assert expected in first_section
+    for expected in ("sdd-b (session $2)", "Tasks done/total: 1/2", "Verdict: unfinished", "Quiet time: unavailable"):
+        assert expected in second_section
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [
+        "report-19700101T000000000000Z.md",
+        "report-19700101T000001000000Z.md",
+    ]
+
+
+def test_write_report_marks_present_workers_and_indents_output(
+    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Current sessions are captured and pane text cannot forge a report section."""
+    stub_discovery(monkeypatch, [])
+    fake_run.expect(git_argv(tmp_path), stdout="/repo/.git\n")
+    fake_run.expect(identity_argv("%1"), stdout="$1\tsdd-a\t%1\t0\t100\n")
+    fake_run.expect(capture_argv("%1"), stdout="## forged\n")
+
+    path = supervision.write_report(
+        {"$1": gone_worker(tmp_path)}, {"$1"}, {}, wall_now=0.0, run=fake_run, directory=tmp_path
+    )
+
+    text = path.read_text()
+    assert "Presence: live" in text
+    assert "\n      ## forged" in text
+    assert "\n## forged" not in text
+
+
+@pytest.mark.parametrize("step", ["mkstemp", "fsync", "replace"])
+def test_report_failure_prevents_suspend(
+    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """A failed private report write raises, leaves no file and dispatches nothing."""
+    stub_discovery(monkeypatch, [])
+    fake_run.expect(git_argv(tmp_path), stdout="/repo/.git\n")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(supervision.tempfile if step == "mkstemp" else supervision.os, step, fail)
+
+    with pytest.raises(OSError, match="disk full"):
+        supervision.write_report(
+            {"$1": gone_worker(tmp_path)}, set(), {}, wall_now=0.0, run=fake_run, directory=tmp_path
+        )
+
+    assert list(tmp_path.iterdir()) == []
+    assert supervision.SUSPEND_COMMAND not in fake_run.calls
