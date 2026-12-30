@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1101 — Ledger Claim Ownership and Closure Recovery Fixes
 **Spec**: `sdd/specs/scripts-issue-claims-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: none
@@ -223,10 +223,14 @@ Extend the existing file with `test_scan_reports_corrupt_entries_and_keeps_healt
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6930
+- Feature: scripts-issue-claims-fixes
+- Implementation SHA: 43a05675cfe36033b2732feed3c1f78683117ec1
+- Closed at (UTC): 2026-12-30T22:46:26+00:00
+- Fix commits: none
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 203s · Tokens: n/a |
