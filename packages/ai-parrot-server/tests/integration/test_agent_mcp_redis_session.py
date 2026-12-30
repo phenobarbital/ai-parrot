@@ -702,3 +702,118 @@ async def test_setup_mcp_servers_does_not_log_error_text(caplog: pytest.LogCaptu
     await agent.setup_mcp_servers([integration.MCPServerConfig(**WEATHER)])
     assert "weather" in caplog.text and "RuntimeError" in caplog.text
     assert SECRET not in caplog.text
+
+
+async def _activate(harness: Harness, session: SessionData) -> ToolManager:
+    """Leave a session-owned server exactly as ``POST /{agent}/mcp-servers`` does."""
+    manager = ToolManager()
+    session["stable_tool_manager"] = manager
+    await manager.add_mcp_server(integration.MCPServerConfig(**WEATHER))
+    return manager
+
+
+async def _turn(harness: Harness, session: SessionData) -> list[str]:
+    """Run one chat turn and return the tools it executed with."""
+    post = await harness.handler("POST", QUERY, session)
+    response = await post.post()
+    assert response.status == 200
+    return json.loads(response.body)["output"]
+
+
+async def _assert_removable(harness: Harness, session: SessionData) -> None:
+    """The stored manager still lists the server and closes its client exactly once."""
+    manager = session["stable_tool_manager"]
+    client = harness.clients[0]
+    assert manager.list_mcp_servers() == ["weather"]
+    assert "mcp_weather_ping" in manager.list_tools()
+    client.disconnect.assert_not_awaited()
+    assert await manager.remove_mcp_server("weather")
+    client.disconnect.assert_awaited_once()
+    assert "mcp_weather_ping" not in manager.list_tools()
+
+
+@pytest.mark.parametrize("descriptor", [False, True])
+async def test_session_owned_server_serves_turns(harness: Harness, session: SessionData, descriptor: bool) -> None:
+    """A server activated on the session stays usable, alone or next to a PATCH descriptor."""
+    await _activate(harness, session)
+    if descriptor:
+        patch = await harness.handler("PATCH", {"mcp_servers": [{**WEATHER, "name": "other"}]}, session)
+        assert (await patch.patch()).status == 200
+    for _ in range(2):
+        output = await _turn(harness, session)
+        assert "mcp_weather_ping" in output
+        assert ("mcp_other_ping" in output) is descriptor
+    assert harness.clients[0].call_tool.await_count == 2
+    for client in harness.clients[1:]:
+        client.disconnect.assert_awaited_once()
+    await _assert_removable(harness, session)
+
+
+async def test_committed_patch_hands_over_session_clients(harness: Harness, session: SessionData) -> None:
+    """The manager replacing the stored one owns the live clients."""
+    original = await _activate(harness, session)
+    patch = await harness.handler("PATCH", {"mcp_servers": [{**WEATHER, "name": "other"}]}, session)
+    assert (await patch.patch()).status == 200
+    assert session["stable_tool_manager"] is not original
+    assert "mcp_weather_ping" in await _turn(harness, session)
+    await _assert_removable(harness, session)
+
+
+async def test_rejected_patch_keeps_previous_owner(harness: Harness, session: SessionData) -> None:
+    """A refused write leaves the stored manager and its clients untouched."""
+    original = await _activate(harness, session)
+    names = original.list_tools()
+    harness.storage.save_session.return_value = False
+    patch = await harness.handler("PATCH", {"mcp_servers": [{**WEATHER, "name": "other"}]}, session)
+    with pytest.raises(web.HTTPServiceUnavailable):
+        await patch.patch()
+    assert session["stable_tool_manager"] is original and original.list_tools() == names
+    await _assert_removable(harness, session)
+
+
+async def test_descriptor_shadows_session_server(harness: Harness, session: SessionData) -> None:
+    """A same-name descriptor wins for the request without closing the session client."""
+    await _activate(harness, session)
+    patch = await harness.handler("PATCH", DIRECT, session)
+    assert (await patch.patch()).status == 200
+    assert "mcp_weather_ping" in await _turn(harness, session)
+    harness.clients[0].call_tool.assert_not_awaited()
+    harness.clients[-1].call_tool.assert_awaited_once()
+    for client in harness.clients[1:]:
+        client.disconnect.assert_awaited_once()
+    await _assert_removable(harness, session)
+
+
+async def test_restore_route_keeps_session_clients(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preference restore neither reconnects a live session server nor orphans its client."""
+    original = await _activate(harness, session)
+    harness.bot.enable_mcp_restore = True
+    saved = [UserMCPServerConfig(user_id="user", agent_id="bot", server_name=name) for name in ("weather", "saved")]
+    monkeypatch.setattr(handlers._MCPPersistenceService, "load_user_mcp_configs", AsyncMock(return_value=saved))
+    monkeypatch.setattr("parrot.security.vault_utils.get_vault_keyring", lambda: object())
+    factories = {
+        "saved": lambda: integration.MCPServerConfig(name="saved", url=WEATHER["url"]),
+        "weather": lambda: pytest.fail("A live session server must not be connected again"),
+    }
+    monkeypatch.setattr(handlers, "_get_factory_map", lambda: factories)
+    ordinary = await harness.handler("PATCH", {"tools": []}, session)
+    assert (await ordinary.patch()).status == 200
+    assert session["stable_tool_manager"] is not original
+    assert {"mcp_weather_ping", "mcp_saved_ping"} <= set(await _turn(harness, session))
+    assert [client.config.name for client in harness.clients] == ["weather", "saved", "saved"]
+    for client in harness.clients[1:]:
+        client.disconnect.assert_awaited_once()
+    await _assert_removable(harness, session)
+
+
+async def test_discarded_session_manager_closes_its_clients(harness: Harness, session: SessionData) -> None:
+    """A failed ordinary PATCH drops the stored manager only after closing its clients."""
+    await _activate(harness, session)
+    patch = await harness.handler("PATCH", {"tools": []}, session)
+    patch._restrict_configured_tools = AsyncMock(side_effect=web.HTTPServiceUnavailable())
+    with pytest.raises(web.HTTPServiceUnavailable):
+        await patch.patch()
+    assert "stable_tool_manager" not in session
+    harness.clients[0].disconnect.assert_awaited_once()
