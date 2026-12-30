@@ -152,6 +152,31 @@ def resolve_servers(
     return result
 
 
+async def guard_session_destinations(
+    configs: list[dict[str, Any]], servers: list[SessionServer], app: Any, tenant: str | None
+) -> list[dict[str, Any]]:
+    """Check user-chosen URLs after policy resolution and mark them for guarded connections."""
+    policy = get_tenant_tooling_policy(app)
+    supplied_urls = {server.name: server.url for server in servers}
+    admitted = []
+    for config in configs:
+        name = config["name"]
+        url = supplied_urls[name]
+        host = policy.mcp_servers.get(name)
+        if host is not None:
+            user_controls_url = "url" in host.tenant_fields
+        else:
+            user_controls_url = tenant is None and not policy.apply_to_global
+        if url is not None and user_controls_url:
+            try:
+                await resolve_check(url)
+            except (OSError, ValueError):  # Includes EgressBlocked and malformed destinations.
+                continue
+            config = {**config, PUBLIC_ONLY_ATTR: True}
+        admitted.append(config)
+    return admitted
+
+
 def resolve_preference(config: MCPServerConfig, app: Any, tenant: str | None, user_id: str) -> MCPServerConfig | None:
     """Check the factory's actual destination after PBAC and vault hydration, before opening a client."""
     name = config.name

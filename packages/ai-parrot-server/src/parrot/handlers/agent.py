@@ -47,6 +47,7 @@ from ..models.responses import AIMessage, AgentResponse
 from ..models.datasets import DatasetContextRequest
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
+from ..mcp.transports.websocket import PUBLIC_ONLY_ATTR
 from ..tools.context_bound import local_attributes, tool_manager_targets
 from ..tools.manager import ToolManager, get_toolkit_owner
 from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
@@ -988,7 +989,12 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         """
         for config_dict in mcp_configs:
             try:
-                await session_mcp.connect_server(tool_manager, MCPServerConfig(**config_dict))
+                kwargs = dict(config_dict)
+                public_only = kwargs.pop(PUBLIC_ONLY_ATTR, False)
+                config = MCPServerConfig(**kwargs)
+                if public_only:
+                    setattr(config, PUBLIC_ONLY_ATTR, True)
+                await session_mcp.connect_server(tool_manager, config)
             except Exception as exc:
                 self.logger.warning("MCP connection failed: %s", type(exc).__name__)
                 raise web.HTTPBadGateway(reason="MCP connection failed") from None
@@ -1690,6 +1696,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         inherited = session_mcp.inherited_names(getattr(agent, "tool_manager", None))
         allowed = [server for server in allowed if server.name not in inherited]
         configs = session_mcp.resolve_servers(allowed, self.request.app, tenant, user_id, writing=writing)
+        if configs:
+            configs = await session_mcp.guard_session_destinations(configs, allowed, self.request.app, tenant)
         if writing and len(configs) != len(servers):
             raise web.HTTPForbidden(reason="MCP configuration is not permitted")
         return configs

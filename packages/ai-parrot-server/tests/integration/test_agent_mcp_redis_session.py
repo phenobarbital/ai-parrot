@@ -10,11 +10,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-from aiohttp import web
+from aiohttp import ClientRequest, ClientSession, TCPConnector, web
 from aiohttp.test_utils import TestServer, make_mocked_request
 from navigator_session import SessionData
 from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_STORAGE
@@ -27,6 +27,8 @@ from parrot.handlers.scope import RequestScope
 from parrot.mcp import integration
 from parrot.mcp.client import MCPConnectionError
 from parrot.mcp.registry import UserMCPServerConfig
+from parrot.mcp.transports.http import HttpMCPSession
+from parrot.mcp.transports.sse import SseMCPSession
 from parrot.mcp.transports.websocket import PUBLIC_ONLY_ATTR, WebSocketMCPSession
 from parrot.models.responses import AIMessage
 from parrot.tools import egress
@@ -82,7 +84,7 @@ class Bot:
 class _FakeDNS:
     """Answer DNS from a table, so destination checks never touch the network."""
 
-    answers = {"public.example": "93.184.216.34", "internal.example": "10.0.0.7"}
+    answers = {"example.org": "93.184.216.34", "public.example": "93.184.216.34", "internal.example": "10.0.0.7"}
 
     async def resolve(self, host: str, port: int = 0, family: int = socket.AF_INET) -> list[dict[str, Any]]:
         """Resolve a known name or fail like the system resolver."""
@@ -381,6 +383,75 @@ async def test_denied_patch_and_revoked_get(harness: Harness, session: SessionDa
     assert not json.loads((await listing.get()).body)["mcp_servers"]
     assert len(harness.clients) == 1
     harness.storage.save_session.assert_awaited_once()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "169.254.169.254", "internal.example"])
+async def test_patch_refuses_nonpublic_destination(harness: Harness, session: SessionData, host: str) -> None:
+    """Refuse the entire update before saving or connecting any of its servers."""
+    harness.tenant = None
+    before = session.session_data().copy()
+    body = {"mcp_servers": [WEATHER, {"name": "internal", "url": f"https://{host}/mcp"}]}
+    patch = await harness.handler("PATCH", body, session)
+
+    with pytest.raises(web.HTTPForbidden, match="MCP configuration is not permitted"):
+        await patch.patch()
+
+    assert session.session_data() == before
+    assert "stable_tool_manager" not in session
+    harness.storage.save_session.assert_not_awaited()
+    assert not harness.clients
+
+
+async def test_saved_destination_is_rechecked(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A previously public host disappears from GET and chat when its DNS changes."""
+    harness.tenant = None
+    patch = await harness.handler("PATCH", DIRECT, session)
+    assert (await patch.patch()).status == 200
+    assert getattr(harness.clients[0].config, PUBLIC_ONLY_ATTR, False)
+    monkeypatch.setitem(_FakeDNS.answers, "example.org", "10.0.0.7")
+
+    listing = await harness.handler("GET", {}, session)
+    assert json.loads((await listing.get()).body)["mcp_servers"] == []
+    assert "mcp_weather_ping" not in await _turn(harness, session)
+    assert len(harness.clients) == 1
+    harness.storage.save_session.assert_awaited_once()
+
+
+async def test_patch_keeps_policy_endpoints_and_operator_hosts(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicit allowlist or fixed host configuration can still authorize a private endpoint."""
+    url = "https://127.0.0.1/mcp"
+    policy = TenantToolingPolicy(
+        mcp_endpoints=(url,),
+        mcp_servers={"host": HostMCPServer(name="host", config={"url": url})},
+    )
+    monkeypatch.setattr(handlers.session_mcp, "get_tenant_tooling_policy", lambda app: policy)
+    body = {"mcp_servers": [{"name": "listed", "url": url}, {"name": "host"}]}
+    patch = await harness.handler("PATCH", body, session)
+    assert (await patch.patch()).status == 200
+    assert [client.config.url for client in harness.clients] == [url, url]
+    assert not any(getattr(client.config, PUBLIC_ONLY_ATTR, False) for client in harness.clients)
+
+
+async def test_patch_checks_user_url_on_named_host(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A named host that delegates its URL still requires a public destination for overrides."""
+    policy = TenantToolingPolicy(
+        mcp_servers={"host": HostMCPServer(name="host", config={"url": WEATHER["url"]}, tenant_fields={"url"})},
+    )
+    monkeypatch.setattr(handlers.session_mcp, "get_tenant_tooling_policy", lambda app: policy)
+    body = {"mcp_servers": [{"name": "host", "url": "https://internal.example/mcp"}]}
+    patch = await harness.handler("PATCH", body, session)
+
+    with pytest.raises(web.HTTPForbidden, match="MCP configuration is not permitted"):
+        await patch.patch()
+
+    harness.storage.save_session.assert_not_awaited()
+    assert not harness.clients
 
 
 async def test_preferences_and_oauth_survive(
@@ -1476,3 +1547,77 @@ async def test_websocket_transport_refuses_internal_redirect(monkeypatch: pytest
         with pytest.raises(MCPConnectionError, match="egress refused"):
             await WebSocketMCPSession(config, logging.getLogger("ws-test")).connect()
     assert seen == ["/mcp"]
+
+
+@pytest.mark.parametrize("session_class", [HttpMCPSession, SseMCPSession])
+@pytest.mark.parametrize("destination", ["redirect", "dns", "public"])
+async def test_http_and_sse_guard_user_destinations(
+    monkeypatch: pytest.MonkeyPatch, session_class: type[HttpMCPSession], destination: str
+) -> None:
+    """Exercise aiohttp DNS and redirect handling with an in-memory remote peer."""
+    public = "93.184.216.34"
+    reached: list[tuple[str, str]] = []
+    sessions: list[ClientSession] = []
+    loop = asyncio.get_running_loop()
+
+    def track_session(**kwargs: Any) -> ClientSession:
+        """Keep the real guarded session so its closure can be verified."""
+        session = egress.guarded_session(**kwargs)
+        sessions.append(session)
+        return session
+
+    async def connect_socket(
+        connector: TCPConnector, protocol_factory: Any, *, req: ClientRequest, addr_infos: list[Any], **kwargs: Any
+    ) -> tuple[asyncio.Transport, asyncio.Protocol]:
+        """Record the socket target and feed the protocol one HTTP response."""
+        address = addr_infos[0][4][0]
+        reached.append((req.method, address))
+        body = b""
+        headers = b"HTTP/1.1 404 Not Found\r\n"
+        if address == public and destination == "redirect":
+            headers = b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1/mcp\r\n"
+        elif address == public and req.method == "GET":
+            headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+            body = b": heartbeat\n\n"
+        elif address == public:
+            headers = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            body = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        response = headers + f"Connection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body
+        protocol = protocol_factory()
+        transport = MagicMock(spec=asyncio.Transport)
+        transport.is_closing.return_value = False
+        transport.close.side_effect = lambda: loop.call_soon(protocol.connection_lost, None)
+        transport.write.side_effect = lambda data: loop.call_soon(protocol.data_received, response)
+        protocol.connection_made(transport)
+        return transport, protocol
+
+    monkeypatch.setattr(TCPConnector, "_wrap_create_connection", connect_socket)
+    monkeypatch.setattr(egress.aiohttp, "ThreadedResolver", _FakeDNS)
+    monkeypatch.setattr("aiohttp.connector.DefaultResolver", lambda **kwargs: _FakeDNS())
+    monkeypatch.setitem(_FakeDNS.answers, "internal.example", "127.0.0.1")
+    monkeypatch.setattr("parrot.mcp.transports.http.guarded_session", track_session)
+    monkeypatch.setattr("parrot.mcp.transports.sse.guarded_session", track_session)
+    host = "internal.example" if destination == "dns" else public
+    config = integration.MCPServerConfig(name="test", url=f"http://{host}/mcp", timeout=0.25)
+    setattr(config, PUBLIC_ONLY_ATTR, True)
+    client = session_class(config, logging.getLogger("mcp-egress-test"))
+
+    methods = ["GET", "POST"] if session_class is SseMCPSession else ["POST"]
+    if destination == "public":
+        try:
+            await client.connect()
+            assert all(not session.closed for session in sessions)
+        finally:
+            await client.disconnect()
+        methods.append("POST")  # The initialized notification also uses the guarded POST session.
+    else:
+        with pytest.raises(MCPConnectionError) as raised:
+            await client.connect()
+        cause: BaseException | None = raised.value
+        while cause is not None and not isinstance(cause, egress.EgressBlocked):
+            cause = cause.__cause__
+        assert isinstance(cause, egress.EgressBlocked)
+
+    assert reached == ([] if destination == "dns" else [(method, public) for method in methods])
+    assert len(sessions) == (2 if session_class is SseMCPSession else 1)
+    assert all(session.closed for session in sessions)
