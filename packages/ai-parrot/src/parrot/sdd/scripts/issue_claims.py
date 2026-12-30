@@ -372,7 +372,7 @@ async def adopt_worker(
 
 
 async def bind_claim(*, repo_root: Path, binding: ClaimBinding) -> ClaimBinding:
-    """Verify ownership and execution identity before persisting a binding or handoff."""
+    """Verify ownership and execution identity before updating an existing binding."""
     if in_sandbox():
         raise PermissionError("Claim binding requires the host.")
     binding = ClaimBinding.model_validate(binding.model_dump(), strict=True)
@@ -393,39 +393,39 @@ async def bind_claim(*, repo_root: Path, binding: ClaimBinding) -> ClaimBinding:
         try:
             previous, previous_hash = await asyncio.to_thread(store._read_binding, path)
         except FileNotFoundError:
-            previous = None
-            previous_hash = None
-        if previous is not None:
-            if previous.issue_id != binding.issue_id or previous.expectation != binding.expectation:
-                raise ValueError("claim binding was reassigned")
-            allowed = {
-                "launch_pending": {"launch_pending", "handed_off"},
-                "running": {"running", "launch_pending", "handed_off", "finished"},
-                "handed_off": {"handed_off", "finished"},
-                "finished": {"finished"},
-            }
-            if binding.phase not in allowed[previous.phase]:
-                raise ValueError("claim binding lifecycle transition is invalid")
-            # The supervisor of a running claim may name the execution that will close it (a FEAT id).
-            rekeyed = (
-                binding.phase == "running"
-                and binding.model_copy(update={"execution_key": previous.execution_key}) == previous
-                and await asyncio.to_thread(_supervisor_owns, previous)
-            )
+            raise ValueError(
+                "claim binding conflict: this claim has no binding; only --action claim writes the first one"
+            ) from None
+        if previous.issue_id != binding.issue_id or previous.expectation != binding.expectation:
+            raise ValueError("claim binding was reassigned")
+        allowed = {
+            "launch_pending": {"launch_pending", "handed_off"},
+            "running": {"running", "launch_pending", "handed_off", "finished"},
+            "handed_off": {"handed_off", "finished"},
+            "finished": {"finished"},
+        }
+        if binding.phase not in allowed[previous.phase]:
+            raise ValueError("claim binding lifecycle transition is invalid")
+        # The supervisor of a running claim may name the execution that will close it (a FEAT id).
+        rekeyed = (
+            binding.phase == "running"
+            and binding.model_copy(update={"execution_key": previous.execution_key}) == previous
+            and await asyncio.to_thread(_supervisor_owns, previous)
+        )
+        if (
+            binding.phase == previous.phase
+            and binding.phase != "launch_pending"
+            and binding != previous
+            and not rekeyed
+        ):
+            raise ValueError("claim binding cannot replace another owner in the same phase")
+        if binding != previous and not await asyncio.to_thread(_supervisor_owns, previous):
+            # A dead launcher may still have a live child, so launch_pending only yields to its owner.
             if (
-                binding.phase == previous.phase
-                and binding.phase != "launch_pending"
-                and binding != previous
-                and not rekeyed
+                previous.phase == "launch_pending"
+                or await asyncio.to_thread(_probe_binding, previous) != "inactive"
             ):
-                raise ValueError("claim binding cannot replace another owner in the same phase")
-            if binding != previous and not await asyncio.to_thread(_supervisor_owns, previous):
-                # A dead launcher may still have a live child, so launch_pending only yields to its owner.
-                if (
-                    previous.phase == "launch_pending"
-                    or await asyncio.to_thread(_probe_binding, previous) != "inactive"
-                ):
-                    raise ValueError("claim binding cannot replace another owner that may be live")
+                raise ValueError("claim binding cannot replace another owner that may be live")
         data = _binding_bytes(binding)
         if len(data) > _MANIFEST_LIMIT:
             raise ValueError("claim binding exceeds size limit")

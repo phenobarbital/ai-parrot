@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from parrot.knowledge.wiki.ledger.resolution_models import ClaimBinding
 from parrot.sdd.scripts.close_resolved_issues import _ACTIONS, main
 from parrot.sdd.scripts.worktree_signing import SIGNING_DEFERRED_KEY
 
@@ -83,15 +84,28 @@ def _status(case: _Case, issue: str) -> str:
     return asyncio.run(case.service.issue_expectation(issue)).status
 
 
-def _new_claim(case: _Case, title: str) -> str:
-    """Open and claim one more synthetic issue."""
+def _new_claim(case: _Case, title: str, *, claim: bool = True) -> str:
+    """Open a synthetic issue and optionally leave it unbound for recovery tests."""
 
     async def run() -> str:
         issue = await case.service.open_issue(title, "body", discovered_from="spec:FEAT-0", actor=_ACTOR)
-        assert await case.service.claim(issue, _ACTOR)
+        if claim:
+            assert await case.service.claim(issue, _ACTOR)
         return issue
 
     return asyncio.run(run())
+
+
+def _claim(
+    capsys: pytest.CaptureFixture[str], case: _Case, issue: str, key: str, path: Path
+) -> Path:
+    """Claim the issue through the host CLI and keep its binding file for withdrawal."""
+    code, report = _cli(
+        capsys, "claim", root=case.repo, issue=issue, actor=_ACTOR, execution_key=key,
+        supervisor_pid=os.getpid(), binding_file=path,
+    )
+    assert code == 0, report
+    return path
 
 
 def _binding(case: _Case, issue: str, key: str, path: Path, *, pid: int | None = None, phase: str = "running") -> Path:
@@ -181,7 +195,7 @@ class TestClosureWorkflowContract:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], lane: str
     ) -> None:
         """all three lanes stay claimed before merge and close exactly once after confirmed integration"""
-        case = asyncio.run(_case(tmp_path, monkeypatch, inline=lane == "inline", bound_to=None))
+        case = asyncio.run(_case(tmp_path, monkeypatch, inline=lane == "inline", bound_to=None, claimed=False))
         index = _index(case)
         assertion = index["issue_resolutions"].pop(case.issue)
         if lane == "brief":
@@ -193,9 +207,7 @@ class TestClosureWorkflowContract:
             assert not case.index_path.exists()
         _write(case.worktree, str(case.index_path.relative_to(case.worktree)), json.dumps(index))
         key = index["feature_id"]
-        binding = _binding(case, case.issue, key, tmp_path / "binding.json")
-        code, report = _cli(capsys, "bind-claim", root=case.repo, binding_file=binding)
-        assert code == 0, report
+        _claim(capsys, case, case.issue, key, tmp_path / "binding.json")
 
         resolution = _write(tmp_path, "resolution.json", json.dumps({"issue_id": case.issue, **assertion}))
         code, report = _cli(
@@ -258,10 +270,8 @@ class TestClosureWorkflowContract:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """Only refreshed proof for the final signed range may authorize closure."""
-        case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=None))
-        binding = _binding(case, case.issue, "FEAT-900", tmp_path / "binding.json")
-        code, report = _cli(capsys, "bind-claim", root=case.repo, binding_file=binding)
-        assert code == 0, report
+        case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=None, claimed=False))
+        _claim(capsys, case, case.issue, "FEAT-900", tmp_path / "binding.json")
 
         _git(case.worktree, "config", SIGNING_DEFERRED_KEY, "true")
         code, report = _prepare(capsys, tmp_path, case)
@@ -316,7 +326,7 @@ class TestClosureWorkflowContract:
         other_session: int,
     ) -> None:
         """The verified supervisor can cancel without weakening abandoned-claim recovery."""
-        case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=None))
+        case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=None, claimed=False))
 
         def release(issue: str, revision: str, **extra: object) -> tuple[int, dict]:
             return _cli(
@@ -335,14 +345,16 @@ class TestClosureWorkflowContract:
         # A binding copied from another live session neither cancels nor recovers its claim.
         foreign = _new_claim(case, "other session")
         copied = _binding(case, foreign, "BRIEF-KEY-1", tmp_path / "foreign.json", pid=other_session)
-        assert _cli(capsys, "bind-claim", root=case.repo, binding_file=copied)[0] == 0
+        foreign_binding = ClaimBinding.model_validate_json(copied.read_bytes(), strict=True)
+        asyncio.run(case.store.bind_claim(foreign_binding, expected_binding_hash=None))
         for extra in ({"owner_binding": copied}, {}, {"reviewed_orphan": True}):
             code, report = release(foreign, revision_of(foreign), **extra)
             assert code == 3, (extra, report)
             assert _status(case, foreign) == "claimed"
 
         # A launch in flight, then a handed-off worker, are not the supervisor's to cancel.
-        handed = _new_claim(case, "handed off")
+        handed = _new_claim(case, "handed off", claim=False)
+        _claim(capsys, case, handed, "BRIEF-KEY-2", tmp_path / "handed.json")
         for phase, refused_default in (("launch_pending", "handoff_pending"), ("handed_off", "active_owner")):
             bound = _binding(case, handed, "BRIEF-KEY-2", tmp_path / "handed.json", phase=phase)
             assert _cli(capsys, "bind-claim", root=case.repo, binding_file=bound)[0] == 0
@@ -353,9 +365,8 @@ class TestClosureWorkflowContract:
             assert _status(case, handed) == "claimed"
 
         # The verified running supervisor withdraws; its stale binding cannot touch a later claim.
-        mine = _new_claim(case, "plan cancel")
-        owner = _binding(case, mine, "BRIEF-KEY-3", tmp_path / "mine.json")
-        assert _cli(capsys, "bind-claim", root=case.repo, binding_file=owner)[0] == 0
+        mine = _new_claim(case, "plan cancel", claim=False)
+        owner = _claim(capsys, case, mine, "BRIEF-KEY-3", tmp_path / "mine.json")
         first = revision_of(mine)
         with pytest.raises(SystemExit):
             main(["--action", "release-claim", "--unknown-flag"])
@@ -369,9 +380,7 @@ class TestClosureWorkflowContract:
             assert code == 3 and _status(case, mine) == "claimed", report
 
         # A prepared closure outranks cancellation.
-        binding = _binding(case, case.issue, "FEAT-900", tmp_path / "binding.json")
-        code, report = _cli(capsys, "bind-claim", root=case.repo, binding_file=binding)
-        assert code == 0, report
+        binding = _claim(capsys, case, case.issue, "FEAT-900", tmp_path / "binding.json")
         code, report = _prepare(capsys, tmp_path, case)
         assert code == 0, report
         code, report = release(case.issue, revision_of(case.issue), owner_binding=binding)
@@ -382,10 +391,8 @@ class TestClosureWorkflowContract:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """partial timing fixes never close and unknown activity never authorizes release"""
-        case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=None))
-        binding = _binding(case, case.issue, "FEAT-900", tmp_path / "binding.json")
-        code, report = _cli(capsys, "bind-claim", root=case.repo, binding_file=binding)
-        assert code == 0, report
+        case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=None, claimed=False))
+        _claim(capsys, case, case.issue, "FEAT-900", tmp_path / "binding.json")
         original = _index(case)
 
         def dry_row(validation_file: Path) -> dict:

@@ -321,6 +321,38 @@ async def test_live_owner_binding_is_not_replaced(
     assert not store.writes
 
 
+def test_unbound_claim_cannot_be_bound(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A live process cannot take an unbound claim using the audit's public expectation."""
+    monkeypatch.delenv("PARROT_SDD_SANDBOX_BACKEND", raising=False)
+    service = issue_claims.LedgerService.from_root(tmp_path)
+    issue = asyncio.run(service.open_issue("unbound claim", "body", discovered_from="spec:FEAT-10", actor=ACTOR))
+    assert asyncio.run(service.claim(issue, ACTOR))
+
+    def report() -> dict:
+        """Decode the CLI report even when ledger initialization emitted a banner."""
+        out = capsys.readouterr().out
+        return json.loads(out[out.index("{"):])
+
+    assert main(["--action", "audit-claims", "--root", str(tmp_path)]) == 4
+    [audit] = report()["audits"]
+    assert audit["binding"] is None
+    _, _, store = issue_claims._storage(tmp_path)
+    binding_file = tmp_path / "detached.json"
+    payload = _binding().model_dump(mode="json")
+    payload.update(
+        issue_id=issue, expectation=audit["expectation"], pid=os.getpid(),
+        host_id=audit["observations"]["host"], boot_id=issue_claims._local_boot_id(),
+        process_start=issue_claims._process_start(os.getpid()),
+    )
+    binding_file.write_text(json.dumps(payload))
+    assert main(["--action", "bind-claim", "--root", str(tmp_path), "--binding-file", str(binding_file)]) == 3
+    assert "only --action claim" in report()["error"]
+    assert not store._claim_path(issue, audit["expectation"]["lifecycle_event_id"]).exists()
+    assert asyncio.run(service.issue_expectation(issue)).model_dump(mode="json") == audit["expectation"]
+
+
 @pytest.mark.asyncio
 async def test_dead_delegated_claim_can_be_released(fake_runtime: tuple[_Service, _Store, Path]) -> None:
     """A handed-off binding with no live process is positively inactive."""

@@ -19,6 +19,14 @@ import yaml
 from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.test_scope.verdict import verdict_from_json
+from parrot.knowledge.wiki.ledger.closure_store import (
+    ClosureScan,
+    ClosureStore,
+    _git,
+    commit_id,
+    repository_id,
+    tree_entry,
+)
 from parrot.knowledge.wiki.ledger.resolution_models import (
     ClaimBinding,
     ClosureValidation,
@@ -32,8 +40,8 @@ _ISSUE_MENTION_RE = re.compile(r"(?<![\w-])issue:[^\s`,;\"'<>\[\](){}]*")
 _TASK_ID_RE = re.compile(r"(?:TASK|HOTFIX-[A-Za-z0-9][A-Za-z0-9._-]*)-[0-9]{1,5}")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _INLINE_KEY_RE = re.compile(r"inline:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-_OPERATION_ID_RE = re.compile(r"[0-9a-f]{64}")
 _VERDICT_MEDIA_TYPE = "application/vnd.parrot.closure-verdict+json"
+_PENDING_PHASES = {"prepared", "pending_merge", "confirmed", "applied", "pending_delivery"}
 _ACTIONS = (
     "plan",
     "record-resolution",
@@ -42,9 +50,12 @@ _ACTIONS = (
     "retry",
     "supersede",
     "status",
+    "claim",
     "bind-claim",
+    "adopt-worker",
     "audit-claims",
     "release-claim",
+    "quarantine",
 )
 
 #: A task file's link line: ``**Discovered-from**: ...`` or ``discovered_from: ...``.
@@ -337,52 +348,6 @@ def _assertions(index: dict[str, object], associations: set[str]) -> dict[str, I
     return assertions
 
 
-def _git(worktree: Path, *args: str) -> str:
-    """Run Git against literal paths and underlying object IDs of exactly this worktree."""
-    env = os.environ.copy()
-    # An inherited selector (for example from a hook) would silently point at another repository.
-    for name in (
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    ):
-        env.pop(name, None)
-    return subprocess.run(
-        ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(worktree), *args],
-        capture_output=True,
-        check=True,
-        env=env,
-    ).stdout.decode("utf-8", errors="surrogateescape")
-
-
-def _commit(worktree: Path, ref: str) -> str:
-    """Resolve a base or head ref to the immutable commit it names."""
-    sha = _git(worktree, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").strip()
-    if not _SHA_RE.fullmatch(sha):
-        raise ValueError(f"expected a full SHA-1 commit for {ref!r}")
-    return sha
-
-
-def _repository(worktree: Path) -> str:
-    """Identify the shared Git directory of the repository."""
-    common_dir = _git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n")
-    return str(Path(common_dir).resolve(strict=True))
-
-
-def _tree_entry(worktree: Path, head_sha: str, path: str) -> tuple[str, str] | None:
-    """Return a regular file's mode and blob, or absence at this revision."""
-    output = _git(worktree, "ls-tree", "-z", "--full-tree", head_sha, "--", path)
-    if not output:
-        return None
-    mode, kind, sha = output.split("\t", 1)[0].split()
-    if kind != "blob" or mode not in {"100644", "100755"}:
-        raise ValueError(f"{path!r} is not a regular Git file at {head_sha}")
-    return mode, sha
-
-
 def _changed_paths(worktree: Path, before: str, after: str) -> set[str]:
     """Read a tree diff including deletions and both sides of renames."""
     return set(_git(worktree, "diff", "--name-only", "--no-renames", "-z", before, after, "--").split("\0")) - {""}
@@ -415,7 +380,7 @@ def _resolution_problem(
         changed.update(output.split("\0"))
     for path in resolution.resolution_files:
         _confined(worktree, path)
-        if path not in changed or _tree_entry(worktree, head_sha, path) == _tree_entry(worktree, base_sha, path):
+        if path not in changed or tree_entry(worktree, head_sha, path) == tree_entry(worktree, base_sha, path):
             return "resolution_file_not_changed"
     return None
 
@@ -428,7 +393,7 @@ def collect_resolution_plan(
     inline = _inline_path(root, index)
     if inline is not None and _read_closure_index(root, inline) != index:
         raise ValueError("inline index differs from the canonical run index")
-    if not all(_SHA_RE.fullmatch(sha) and _commit(root, sha) == sha for sha in (base_sha, head_sha)):
+    if not all(_SHA_RE.fullmatch(sha) and commit_id(root, sha) == sha for sha in (base_sha, head_sha)):
         raise ValueError("base_sha and head_sha must be full commit IDs")
 
     links, tasks = _collect_associations(root, index)
@@ -466,7 +431,7 @@ def collect_resolution_plan(
         )
     return ResolutionPlan.model_validate(
         {
-            "repository": _repository(root),
+            "repository": str(repository_id(root)),
             "feature_key": index.get("feature_id") or index.get("feature"),
             "base_sha": base_sha,
             "head_sha": head_sha,
@@ -490,9 +455,9 @@ def _record_base(worktree: Path, index: dict[str, object]) -> str:
         raise ValueError("a base_branch is required to record resolution evidence")
     _git(worktree, "check-ref-format", f"refs/heads/{branch}")
     try:
-        return _commit(worktree, f"refs/remotes/origin/{branch}")
+        return commit_id(worktree, f"refs/remotes/origin/{branch}")
     except subprocess.CalledProcessError:
-        return _commit(worktree, f"refs/heads/{branch}")
+        return commit_id(worktree, f"refs/heads/{branch}")
 
 
 def _unverified(attributed: set[str], tasks: dict[str, dict]) -> list[str]:
@@ -529,7 +494,7 @@ def record_resolution(
             raise ValueError("a resolved assertion must cover every attributed task")
         has_evidence = resolution.commit_shas or resolution.resolution_files
         if index.get("type") == "inline" or resolution.outcome == "resolved" or has_evidence:
-            base_sha, head_sha = _record_base(root, index), _commit(root, "HEAD")
+            base_sha, head_sha = _record_base(root, index), commit_id(root, "HEAD")
             commit_range = set(_git(root, "rev-list", f"{base_sha}..{head_sha}").splitlines())
             comparison_base = _git(root, "merge-base", base_sha, head_sha).strip()
             problem = _resolution_problem(root, resolution, comparison_base, head_sha, commit_range)
@@ -591,6 +556,9 @@ def _verified_artifacts(worktree: Path, validation: ClosureValidation) -> None:
             review = json.loads(content, object_pairs_hook=_unique_keys)
             if not isinstance(review, dict) or review.get("head_sha") != validation.head_sha:
                 raise ValueError("stale_review")
+            summary = review.get("summary")
+            if not isinstance(summary, str) or not summary.strip():
+                raise ValueError("empty_review")
         if ref.media_type == _VERDICT_MEDIA_TYPE:
             verdict = json.loads(content, object_pairs_hook=_unique_keys)
             expected = {"schema_version": 1, "head_sha": validation.head_sha, "verdict": validation.verdict}
@@ -598,6 +566,7 @@ def _verified_artifacts(worktree: Path, validation: ClosureValidation) -> None:
                 raise ValueError("invalid_verdict_artifact")
     if validation.verdict is not None:
         normalized = verdict_from_json(validation.verdict)
+        baseline_runners = {failure.runner for failure in normalized.failures if failure.verdict == "baseline_red"}
         executed = any(
             runner.status in {"ok", "passed", "failed"} and runner.passed + runner.failed + runner.errors > 0
             for runner in normalized.runners
@@ -607,15 +576,20 @@ def _verified_artifacts(worktree: Path, validation: ClosureValidation) -> None:
             or normalized.status != "passed"
             or not executed
             or any(failure.verdict != "baseline_red" for failure in normalized.failures)
+            or any(
+                runner.runner not in baseline_runners
+                and (runner.failed + runner.errors > 0 or runner.status == "failed")
+                for runner in normalized.runners
+            )
         ):
             raise ValueError("validation_not_executed_or_passing")
 
 
 def _check_validation(worktree: Path, plan: ResolutionPlan, validation: ClosureValidation) -> None:
     """Check evidence lineage and compare the manifest against both Git revisions."""
-    if _repository(worktree) != plan.repository:
+    if str(repository_id(worktree)) != plan.repository:
         raise ValueError("repository_mismatch")
-    if _commit(worktree, validation.head_sha) != validation.head_sha:
+    if commit_id(worktree, validation.head_sha) != validation.head_sha:
         raise ValueError("stale_validation_head")
     _git(worktree, "merge-base", "--is-ancestor", validation.head_sha, plan.head_sha)
     later_commits = _git(worktree, "rev-list", f"{validation.head_sha}..{plan.head_sha}").splitlines()
@@ -625,8 +599,8 @@ def _check_validation(worktree: Path, plan: ResolutionPlan, validation: ClosureV
             raise ValueError("non_bookkeeping_descendant")
     for path, checked_sha in validation.checked_files.items():
         _confined(worktree, path)
-        checked = _tree_entry(worktree, validation.head_sha, path)
-        if (checked[1] if checked else None) != checked_sha or _tree_entry(worktree, plan.head_sha, path) != checked:
+        checked = tree_entry(worktree, validation.head_sha, path)
+        if (checked[1] if checked else None) != checked_sha or tree_entry(worktree, plan.head_sha, path) != checked:
             raise ValueError("stale_checked_file")
 
     comparison_base = _git(worktree, "merge-base", plan.base_sha, validation.head_sha).strip()
@@ -704,7 +678,7 @@ def close_resolved_issues(
                 IssueOutcome(issue_id=issue_id, outcome="skipped", tasks=sorted(attributed), detail=", ".join(reasons))
             )
         return report
-    plan = collect_resolution_plan(root, index, base_sha=_commit(root, base), head_sha=_commit(root, "HEAD"))
+    plan = collect_resolution_plan(root, index, base_sha=commit_id(root, base), head_sha=commit_id(root, "HEAD"))
     for row in plan.candidates:
         report.issues.append(
             IssueOutcome(
@@ -748,9 +722,12 @@ def _require_action_args(action: str, values: argparse.Namespace) -> str | None:
         "retry": ("root",),
         "supersede": ("root", "operation", "reason"),
         "status": ("root",),
+        "claim": ("root", "issue", "actor", "execution_key", "supervisor_pid", "binding_file"),
         "bind-claim": ("root", "binding_file"),
+        "adopt-worker": ("root", "issue", "expected_revision", "tmux_session", "reason"),
         "audit-claims": ("root",),
         "release-claim": ("root", "issue", "expected_revision", "reason"),
+        "quarantine": ("root", "entry", "reason"),
     }
     missing = [name.replace("_", "-") for name in requirements[action] if getattr(values, name) is None]
     if missing:
@@ -768,7 +745,9 @@ def _reject_action_args(action: str, values: argparse.Namespace) -> str | None:
         "retry": {"root", "operation", "dry_run"},
         "supersede": {"root", "operation", "reason", "pr", "dry_run"},
         "status": {"root"},
+        "claim": {"root", "issue", "actor", "execution_key", "supervisor_pid", "binding_file", "dry_run"},
         "bind-claim": {"root", "binding_file", "dry_run"},
+        "adopt-worker": {"root", "issue", "expected_revision", "tmux_session", "reason", "dry_run"},
         "audit-claims": {"root"},
         "release-claim": {
             "root",
@@ -779,6 +758,7 @@ def _reject_action_args(action: str, values: argparse.Namespace) -> str | None:
             "owner_binding",
             "dry_run",
         },
+        "quarantine": {"root", "entry", "reason", "dry_run"},
     }
     provided = {
         name
@@ -805,7 +785,10 @@ def _exception_report(action: str, exc: BaseException) -> tuple[dict, int]:
     elif any(token in lowered for token in ("conflict", "stale", "ambiguous", "contradictory", "already_terminal")):
         status, code = "conflict", 3
     elif isinstance(exc, (TimeoutError, subprocess.TimeoutExpired, BlockingIOError)) or any(
-        token in lowered for token in ("pending", "transient", "network", "lock", "retry", "incomplete")
+        token in lowered
+        for token in (
+            "pending", "transient", "network", "lock", "retry", "incomplete", "timed out", "temporarily unavailable"
+        )
     ):
         status, code = "pending", 4
     else:
@@ -831,7 +814,7 @@ def _receipt_report(action: str, receipt: object) -> tuple[dict, int]:
         code = 3
     elif action == "prepare" and phase == "prepared" and not data.get("error_code"):
         code = 0
-    elif phase in {"prepared", "pending_merge", "confirmed", "applied", "pending_delivery"}:
+    elif phase in _PENDING_PHASES:
         code = 4
     else:
         code = 0
@@ -856,57 +839,115 @@ def _claim_report(action: str, result: object) -> tuple[dict, int]:
     return {"action": action, "status": status, "result": data, **data}, code
 
 
-def _closure_store_for_cli(root: Path) -> tuple[object | None, Path]:
-    """Locate closure storage without creating its directory or store records."""
-    from parrot.knowledge.wiki.ledger.closure_store import ClosureStore
-    from parrot.knowledge.wiki.project import find_shared_root, load_effective_config
-
-    shared = find_shared_root(root) or root
-    ledger_dir = load_effective_config(shared).config.ledger_path(shared)
-    closure_root = ledger_dir / "closure"
-    if not closure_root.is_dir():
-        return None, closure_root
-    return ClosureStore(ledger_dir), closure_root
-
-
-def _operation_ids(operations: Path) -> list[str]:
-    """Enumerate regular closure operation names without following symlinks."""
-    if not operations.is_dir():
-        return []
-    result = []
-    for path in sorted(operations.iterdir(), key=lambda item: item.name):
-        name = path.name
-        operation_id = name[1:-8] if name.startswith(".") and name.endswith(".staging") else name
-        if not _OPERATION_ID_RE.fullmatch(operation_id):
-            raise ValueError(f"invalid closure operation entry: {name}")
-        if path.is_symlink():
-            raise ValueError(f"closure operation entry is a symlink: {name}")
-        if name != operation_id and not ((path / "manifest.json").exists() or (operations / operation_id).exists()):
-            continue  # A crash during staging published nothing.
-        result.append(operation_id)
-    return sorted(set(result))
+async def _scan_for_cli(store: ClosureStore) -> ClosureScan:
+    """Report a failure to enumerate the closure root as unreadable storage."""
+    try:
+        return await store.scan()
+    except (OSError, ValueError) as exc:
+        return ClosureScan(operations={}, unreadable={".": str(exc)})
 
 
 def _status_report(root: Path) -> tuple[dict, int]:
-    """Read every visible closure receipt without opening a create-on-read store."""
-    store, closure_root = _closure_store_for_cli(root.resolve(strict=True))
-    if store is None:
-        return {"action": "status", "status": "empty", "operations": [], "pending": [], "counts": {}}, 0
-    operation_ids = _operation_ids(closure_root / "operations")
+    """Report readable receipts and unreadable entries without creating closure storage."""
+    from parrot.sdd.scripts.issue_closure import _storage
 
-    async def load_all() -> list[tuple[str, object]]:
-        """Load a stable read-only receipt snapshot."""
-        return [(operation_id, (await store.load(operation_id))[1]) for operation_id in operation_ids]
-
-    receipts = asyncio.run(load_all())
-    rows = [{"operation_id": operation_id, **receipt.model_dump(mode="json")} for operation_id, receipt in receipts]
+    _, directory, store = _storage(root.resolve(strict=True))
+    scan = asyncio.run(_scan_for_cli(store))
+    rows = [receipt.model_dump(mode="json") for _, (_, receipt) in sorted(scan.operations.items())]
     counts: dict[str, int] = {}
     for row in rows:
         counts[row["phase"]] = counts.get(row["phase"], 0) + 1
-    pending = [row["operation_id"] for row in rows if row["phase"] not in {"complete", "blocked", "superseded"}]
-    code = 3 if any(row["phase"] == "blocked" for row in rows) else 4 if pending else 0
-    status = "conflict" if code == 3 else "pending" if code == 4 else "ready"
-    return {"action": "status", "status": status, "operations": rows, "pending": pending, "counts": counts}, code
+    pending = [row["operation_id"] for row in rows if row["phase"] in _PENDING_PHASES]
+    if scan.unreadable:
+        status, code = "pending", 4
+    elif "blocked" in counts:
+        status, code = "conflict", 3
+    elif pending:
+        status, code = "pending", 4
+    else:
+        status, code = ("ready" if (directory / "closure").is_dir() else "empty"), 0
+    return {
+        "action": "status",
+        "status": status,
+        "operations": rows,
+        "pending": pending,
+        "counts": counts,
+        "unreadable": scan.unreadable,
+    }, code
+
+
+def _claim_action(root: Path, args: argparse.Namespace) -> tuple[dict, int]:
+    """Reserve the operator's binding file before the ledger claim can change."""
+    from parrot.sdd.scripts.issue_claims import claim_and_bind
+
+    path = args.binding_file
+    if path.exists() or path.is_symlink():
+        return _invalid_cli_report("claim", "--binding-file must name a new file")
+    if args.dry_run:
+        return {"action": "claim", "status": "would-claim", "issue": args.issue, "binding_file": str(path)}, 0
+    try:
+        handle = path.open("x", encoding="utf-8")
+    except FileExistsError:
+        return _invalid_cli_report("claim", "--binding-file must name a new file")
+    try:
+        with handle:
+            binding = asyncio.run(
+                claim_and_bind(
+                    repo_root=root,
+                    issue_id=args.issue,
+                    actor=args.actor,
+                    execution_key=args.execution_key,
+                    supervisor_pid=args.supervisor_pid,
+                )
+            )
+            if binding is not None:
+                handle.write(binding.model_dump_json() + "\n")
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    if binding is None:
+        path.unlink(missing_ok=True)
+        return {"action": "claim", "status": "conflict", "error": "issue is not open"}, 3
+    return {"action": "claim", "status": "claimed", "binding": binding.model_dump(mode="json")}, 0
+
+
+async def _retry_action(root: Path, args: argparse.Namespace) -> tuple[dict, int]:
+    """Report every result and keep unreadable operations visible beside healthy ones."""
+    from parrot.sdd.scripts.issue_closure import _storage, _unreadable_operation_id, retry_report
+
+    _, directory, store = await asyncio.to_thread(_storage, root)
+    if args.dry_run:
+        scan = await _scan_for_cli(store)
+        ids = sorted(scan.operations)
+        if args.operation and (directory / "closure").is_dir():
+            ids = [args.operation]
+        return {"action": "retry", "status": "would-retry", "operations": ids, "unreadable": scan.unreadable}, 0
+
+    reports = await retry_report(repo_root=root, operation_id=args.operation)
+    # Retry rows carry error text. The scan identifies corrupt records independently of that text.
+    scan = await _scan_for_cli(store)
+    unreadable = {}
+    for entry, error in scan.unreadable.items():
+        if not entry.startswith("operations/"):
+            continue
+        key = _unreadable_operation_id(entry) or entry
+        if args.operation is None or args.operation == key:
+            unreadable[key] = error
+    by_operation = {row["operation_id"]: row for row in reports}
+    for key, error in unreadable.items():
+        by_operation[key] = {"operation_id": key, "phase": "error", "error": error}
+    rows = [by_operation[key] for key in sorted(by_operation)]
+    codes = set()
+    for row in rows:
+        if row["operation_id"] in unreadable or row["phase"] == "blocked":
+            codes.add(3)
+        elif row["phase"] == "error":
+            codes.add(_exception_report("retry", ValueError(str(row["error"])))[1])
+        else:
+            codes.add(4 if row["phase"] in _PENDING_PHASES else 0)
+    code = 3 if 3 in codes else 4 if 4 in codes else 2 if codes == {2} else 0
+    status = {0: "complete", 2: "invalid", 3: "conflict", 4: "pending"}[code]
+    return {"action": "retry", "status": status, "receipts": rows}, code
 
 
 def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tuple[dict, int]:
@@ -953,13 +994,53 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
         bound = asyncio.run(bind_claim(repo_root=args.root.resolve(strict=True), binding=binding))
         return {"action": action, "status": "bound", "binding": bound.model_dump(mode="json")}, 0
 
+    if action == "claim":
+        return _claim_action(args.root.resolve(strict=True), args)
+
+    if action == "adopt-worker":
+        from parrot.sdd.scripts.issue_claims import adopt_worker
+
+        root = args.root.resolve(strict=True)
+        if args.dry_run:
+            return {
+                "action": action, "status": "would-adopt", "issue": args.issue, "tmux_session": args.tmux_session,
+            }, 0
+        binding = asyncio.run(
+            adopt_worker(
+                repo_root=root,
+                issue_id=args.issue,
+                expected_revision=args.expected_revision,
+                tmux_session=args.tmux_session,
+                reason=args.reason,
+            )
+        )
+        return {"action": action, "status": "adopted", "binding": binding.model_dump(mode="json")}, 0
+
+    if action == "quarantine":
+        from parrot.sdd.scripts.issue_claims import _validate_reason
+        from parrot.sdd.scripts.issue_closure import _host_only, _storage
+
+        reason = _validate_reason(args.reason)
+        _, _, store = _storage(args.root.resolve(strict=True))
+        if args.dry_run:
+            if args.entry not in asyncio.run(store.scan()).unreadable:
+                return _invalid_cli_report(action, "unknown or readable closure entry")
+            return {"action": action, "status": "would-quarantine", "entry": args.entry}, 0
+        _host_only()
+        destination = asyncio.run(store.quarantine(args.entry, reason=reason))
+        return {"action": action, "status": "quarantined", "entry": args.entry, "path": str(destination)}, 0
+
     if action == "audit-claims":
         from parrot.sdd.scripts.issue_claims import audit_claims
+        from parrot.sdd.scripts.issue_closure import _storage
 
-        audits = asyncio.run(audit_claims(repo_root=args.root.resolve(strict=True)))
+        root = args.root.resolve(strict=True)
+        _, _, store = _storage(root)
+        scan = asyncio.run(_scan_for_cli(store))
+        audits = asyncio.run(audit_claims(repo_root=root))
         rows = [audit.model_dump(mode="json") for audit in audits]
         # An unreadable closure operation may own any claim, so the audit is incomplete whatever the owner's state.
-        pending = any(
+        pending = bool(scan.unreadable) or any(
             row["state"] in {"unknown", "handoff_pending", "closure_pending"}
             or "closure_storage_error" in row["observations"]
             for row in rows
@@ -968,6 +1049,7 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
             "action": action,
             "status": "pending" if pending else "audited",
             "audits": rows,
+            "unreadable": scan.unreadable,
         }, (4 if pending else 0)
 
     if action == "release-claim":
@@ -1001,7 +1083,9 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
     if action == "plan":
         root = args.worktree.resolve(strict=True)
         _, index = _index_for_cli(root, args.index)
-        plan = collect_resolution_plan(root, index, base_sha=_commit(root, args.base), head_sha=_commit(root, "HEAD"))
+        plan = collect_resolution_plan(
+            root, index, base_sha=commit_id(root, args.base), head_sha=commit_id(root, "HEAD")
+        )
         return _plan_report(action, plan, migration_warning=migration_warning), 0
 
     if action == "record-resolution":
@@ -1035,7 +1119,7 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
         validation = ClosureValidation.model_validate(_read_cli_json(args.validation_file))
         if args.dry_run:
             plan = collect_resolution_plan(
-                root, index, base_sha=_commit(root, args.base), head_sha=_commit(root, "HEAD")
+                root, index, base_sha=commit_id(root, args.base), head_sha=commit_id(root, "HEAD")
             )
             checked = validate_closure_evidence(root, plan, validation)
             return {"action": action, "status": "would-prepare", "plan": checked.model_dump(mode="json")}, 0
@@ -1059,9 +1143,9 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
 
     if action == "confirm":
         if args.dry_run:
-            store, _ = _closure_store_for_cli(root)
-            if store is None:
-                raise FileNotFoundError(f"closure operation not found: {args.operation}")
+            from parrot.sdd.scripts.issue_closure import _storage
+
+            _, _, store = _storage(root)
             receipt = asyncio.run(store.load(args.operation))[1]
             return _receipt_report(action, receipt)
         from parrot.sdd.scripts.issue_closure import confirm_closure
@@ -1069,30 +1153,7 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
         receipt = asyncio.run(confirm_closure(repo_root=root, operation_id=args.operation, pr_number=args.pr))
         return _receipt_report(action, receipt)
 
-    if args.dry_run:
-        store, closure_root = _closure_store_for_cli(root)
-        if store is None:
-            return {"action": action, "status": "would-retry", "operations": []}, 0
-        operation_ids = [args.operation] if args.operation else _operation_ids(closure_root / "operations")
-        return {"action": action, "status": "would-retry", "operations": operation_ids}, 0
-    from parrot.sdd.scripts.issue_closure import retry_closures
-
-    receipts = asyncio.run(retry_closures(repo_root=root, operation_id=args.operation))
-    reports = [receipt.model_dump(mode="json") for receipt in receipts]
-    code = (
-        3
-        if any(row["phase"] == "blocked" for row in reports)
-        else (
-            4
-            if any(
-                row["phase"] in {"prepared", "pending_merge", "confirmed", "applied", "pending_delivery"}
-                for row in reports
-            )
-            else 0
-        )
-    )
-    status = "conflict" if code == 3 else "pending" if code == 4 else "complete"
-    return {"action": action, "status": status, "receipts": reports}, code
+    return asyncio.run(_retry_action(root, args))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1110,6 +1171,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--operation", default=None)
     parser.add_argument("--pr", type=int, default=None)
     parser.add_argument("--binding-file", type=Path, default=None)
+    parser.add_argument("--execution-key")
+    parser.add_argument("--supervisor-pid", type=int)
+    parser.add_argument("--tmux-session")
+    parser.add_argument("--entry")
     parser.add_argument("--issue", default=None)
     parser.add_argument("--expected-revision", default=None)
     parser.add_argument("--reason", default=None)

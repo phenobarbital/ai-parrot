@@ -103,7 +103,7 @@ def _validation(worktree: Path, head: str) -> ClosureValidation:
             },
             "verdict": verdict,
             "documentation_only": False,
-            "review": _artifact(worktree, "review.json", {"head_sha": head}),
+            "review": _artifact(worktree, "review.json", {"head_sha": head, "summary": "Reviewed the synthetic fix."}),
             "artifacts": [
                 _artifact(
                     worktree,
@@ -171,7 +171,12 @@ class _Case:
 
 
 async def _case(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inline: bool = False, bound_to: str | None = "FEAT-900"
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    inline: bool = False,
+    bound_to: str | None = "FEAT-900",
+    claimed: bool = True,
 ) -> _Case:
     """Create an isolated host, a bare remote and an explicit resolution candidate."""
     monkeypatch.delenv("PARROT_SDD_SANDBOX_BACKEND", raising=False)
@@ -206,7 +211,8 @@ async def _case(
     service = LedgerService.from_root(repo)
     issue = await service.open_issue("synthetic fix", "body", discovered_from="spec:FEAT-0", actor=_ACTOR)
     excluded = await service.open_issue("synthetic excluded", "body", discovered_from="spec:FEAT-0", actor=_ACTOR)
-    assert await service.claim(issue, _ACTOR)
+    if claimed:
+        assert await service.claim(issue, _ACTOR)
     index = {
         "feature_id": _INLINE if inline else "FEAT-900",
         "base_branch": "dev",
@@ -232,7 +238,7 @@ async def _case(
     name = f"sdd/state/.brief/{_INLINE[7:]}/closure.index.json" if inline else "sdd/tasks/index/test.json"
     index_path = _write(worktree, name, json.dumps(index))
     case = _Case(repo, worktree, remote, service, issue, excluded, base, head, index_path, _validation(worktree, head))
-    if bound_to and not inline:
+    if bound_to and not inline and claimed:
         await _bind(case, await service.issue_expectation(issue), bound_to)
     return case
 
@@ -942,18 +948,24 @@ def test_binding_that_could_not_be_read_back_is_refused(
     issue = case.excluded if problem == "open" else case.issue
     expected = asyncio.run(case.service.issue_expectation(issue))
     monkeypatch.setattr(issue_claims, "_probe_process", lambda binding: "active")
+    if problem == "oversized":
+        asyncio.run(_bind(case, expected, "FEAT-900"))
+        monkeypatch.setattr(issue_claims, "_supervisor_owns", lambda binding: True)
+        monkeypatch.setattr(issue_claims, "_MANIFEST_LIMIT", 4)
+    path = case.store._claim_path(issue, expected.lifecycle_event_id)
+    original = path.read_bytes() if path.exists() else None
     binding = ClaimBinding(
         issue_id=issue,
         expectation=expected,
         execution_key="FEAT-900",
-        host_id="h" if problem == "open" else "é" * 400_000,
+        host_id="h",
         boot_id=None,
         pid=1,
         process_start=None,
         tmux_session=None,
         tmux_pane=None,
-        phase="running",
+        phase="launch_pending",
     )
     with pytest.raises(ValueError, match="claimed issue" if problem == "open" else "size limit"):
         asyncio.run(issue_claims.bind_claim(repo_root=case.repo, binding=binding))
-    assert not case.store._claim_path(issue, expected.lifecycle_event_id).exists()
+    assert (path.read_bytes() if path.exists() else None) == original
