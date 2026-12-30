@@ -814,7 +814,8 @@ parrot sdd closeout resolve-issues --action prepare --worktree "$PWD" --index <i
 ```
 
 Run `prepare` with `--dry-run` first: when its plan has no `eligible: true` row, do not prepare; report each row's
-`reason_codes`. Exit 0 with `phase: prepared` means the evidence is durable; keep its `operation_id`. Exit 2, 3 or
+`reason_codes`. Exit 3 with `unowned_claims` means those issues stay claimed and will not close: keep the
+worktree and report each one. Exit 0 with `phase: prepared` means the evidence is durable; keep its `operation_id`. Exit 2, 3 or
 4 means it is not: keep the worktree, report the error and the exact retry, and do not claim the issue is handled.
 
 #### 8.2. Push
