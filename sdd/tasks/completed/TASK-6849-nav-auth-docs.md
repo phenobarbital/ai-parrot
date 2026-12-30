@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
 **Depends-on**: TASK-6842, TASK-6844, TASK-6845, TASK-6846, TASK-6847, TASK-6848, TASK-6909, TASK-6910
@@ -140,4 +140,17 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6849
+- Feature: navigator-auth-1
+- Implementation SHA: a078f2b11b0be44f5edc579798f7d1d0c09fb0e6
+- Closed at (UTC): 2026-12-30T14:29:40+00:00
+- Fix commits: a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review | Manual implementation review. Independent review outstanding. |
+| scope | Reviewed the migration guide against the deployment conditions. Only the check command appears before cutover. Backup verification and write suspension precede the destructive migration. Client recreation, joint recovery, legacy HITL pauses and public delegation restrictions are documented. No deployment or migration was performed. |
+| tested_head | a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f |
+| tests | 1080 feature and regression tests, 41 observer tests, 6 UI tests passed. Ruff and techwiki passed. |
