@@ -223,21 +223,16 @@ class TestStreamRoutesRejectAnonymous:
 
 
 class TestWsSubprotocolPreauth:
-    async def test_valid_subprotocol_token_no_longer_401(
-        self, aiohttp_client, anon_app
-    ):
-        idp = anon_app["auth"]._idp
-        token, _refresh, _exp, _scheme = idp.create_token(
-            data={"username": "tester", "user_id": "tester"}, expiration=3600
-        )
-        client = await aiohttp_client(anon_app)
+    async def test_valid_subprotocol_token_no_longer_401(self, aiohttp_client, tmp_path, monkeypatch) -> None:
+        """A real JWT for a fixture user reaches bot lookup without a local tester account."""
+        from .test_stream_ws_subprotocol_abac import POLICIES, WS_PATH, _build_app, _token
 
-        resp = await client.get(
-            "/bots/bot-1/stream/ws",
-            headers={"Sec-WebSocket-Protocol": f"jwt, {token}"},
-        )
+        app = _build_app(tmp_path, monkeypatch, POLICIES)
+        client = await aiohttp_client(app)
+        resp = await client.get(WS_PATH, headers={"Sec-WebSocket-Protocol": f"jwt, {_token(app)}"})
 
-        assert resp.status != 401
+        assert resp.status == 404
+        app["bot_manager"].get_bot.assert_awaited_once_with("bot-1")
 
     async def test_no_credentials_still_401(self, aiohttp_client, anon_app):
         client = await aiohttp_client(anon_app)
