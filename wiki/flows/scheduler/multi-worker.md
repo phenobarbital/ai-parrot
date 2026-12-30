@@ -191,7 +191,7 @@ CREATE TABLE IF NOT EXISTS navigator.service_scheduler (
     target_kind VARCHAR NOT NULL,                 -- agent | crew | service
     target_name VARCHAR NOT NULL,
     target_id VARCHAR,
-    tenant VARCHAR,                               -- reserved; enforcement is §8 Q1
+    tenant VARCHAR,                               -- crew lookups use it; NULL means the default tenant
     prompt TEXT,
     method_name VARCHAR,
     schedule_type VARCHAR NOT NULL,
@@ -220,6 +220,15 @@ CREATE TABLE IF NOT EXISTS navigator.service_scheduler (
 CREATE INDEX idx_service_scheduler_enabled ON navigator.service_scheduler(enabled);
 CREATE INDEX idx_service_scheduler_target ON navigator.service_scheduler(target_kind, target_name);
 ```
+
+`tenant` selects whose crew a `crew` schedule runs, both when it is created and
+at every fire. A schedule created from a saved crew execution stores that
+execution's tenant. Without one the crew is looked up in the default tenant
+(`global`), which includes every row saved before the lookup used this column:
+re-create those schedules if they should run a tenant's crew. The HTTP API
+answers 400 when a request names a tenant that is not the caller's, or changes
+the target of another tenant's schedule. `agent` and `service` targets have no
+tenant and ignore the column.
 
 After validating the new table, drop `navigator.agents_scheduler`. Redis keys
 also changed to include the registered scheduler name. Existing armed
