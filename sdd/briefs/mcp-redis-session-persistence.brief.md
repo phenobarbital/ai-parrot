@@ -28,7 +28,7 @@ En FEAT-1089 (f8a0908fbd), `packages/ai-parrot-server/src/parrot/handlers/agent.
 
 ## Research findings
 
-Dependencia de implementación. El dev inspeccionado aún llama a _add_mcp_servers sobre el agente en `packages/ai-parrot-server/src/parrot/handlers/agent.py:1790`. Actualizar el worktree desde dev cuando incluya el aislamiento de fbc04ef174 o su equivalente y verificar el test de aislamiento de FEAT-1089 antes de cambiar el handler. Conservar ese aislamiento. No revertir el cambio ni tomar la rama en desarrollo como base de publicación.
+Dependencia de implementación. El dev inspeccionado aún llama a _add_mcp_servers sobre el agente en `packages/ai-parrot-server/src/parrot/handlers/agent.py:1790`. La rama local de ejecución ya incluye fbc04ef174. Verificar el test de aislamiento de FEAT-1089 antes de cambiar el handler. Conservar ese aislamiento. No revertir el cambio ni tomar la rama en desarrollo como base de publicación.
 
 El test de FEAT-1089 usa un dict en una sola petición. El servicio persistente de preferencias usa usuario, agente y nombre en `packages/ai-parrot-server/src/parrot/handlers/mcp_persistence.py:56`. Reutilizar ese ámbito para PATCH compartiría preferencias entre sesiones. La sesión Navigator ya ofrece un ciclo de vida y un almacén para descriptores serializables. La resolución de tenants y la autenticación MCP autónoma se tratan por separado.
 
@@ -45,7 +45,7 @@ El test de FEAT-1089 usa un dict en una sola petición. El servicio persistente 
 
 ## Validation commands
 
-Ejecutar tras integrar FEAT-1089, con el entorno compartido activo y los directorios src de ai-parrot-server y ai-parrot del worktree en PYTHONPATH. Guardar los registros en `artifacts/logs/`.
+Validar ahora sobre la revisión local 9b774ce9f4 de FEAT-1089, con el entorno compartido activo y los directorios src de ai-parrot-server y ai-parrot del worktree en PYTHONPATH. Guardar los registros en `artifacts/logs/`.
 
 - `pytest packages/ai-parrot-server/tests/unit/test_session_mcp_descriptors.py -q`
 - `pytest packages/ai-parrot-server/tests/unit/test_mcp_persistence_redis.py -q`

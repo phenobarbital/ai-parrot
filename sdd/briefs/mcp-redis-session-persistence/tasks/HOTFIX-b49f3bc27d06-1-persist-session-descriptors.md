@@ -88,7 +88,7 @@ Crear casos parametrizados para la matriz de aceptación y pruebas de regresión
 
 ## Agent Instructions
 
-Trabajar en la rama del brief tras integrar FEAT-1089 en dev y actualizar la base del worktree. Revisar dependencias en `sdd/briefs/mcp-redis-session-persistence.index.json`. Verificar rutas y firmas antes de implementar. Usar el entorno compartido con PYTHONPATH del worktree, registrar resultados en `artifacts/logs/` y cerrar con el flujo SDD del repositorio.
+Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-1089 en 9b774ce9f4. Revalidar contra dev antes de publicar. Revisar dependencias en `sdd/briefs/mcp-redis-session-persistence.index.json`. Verificar rutas y firmas antes de implementar. Usar el entorno compartido con PYTHONPATH del worktree, registrar resultados en `artifacts/logs/` y cerrar con el flujo SDD del repositorio.
 
 ## Completion Note
 
