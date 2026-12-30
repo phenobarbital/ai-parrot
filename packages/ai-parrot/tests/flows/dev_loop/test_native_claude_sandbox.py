@@ -124,7 +124,14 @@ def test_native_settings_allow_research_root(linked: tuple[Path, Path]) -> None:
     assert allow == list(map(str, (feature, git_dir, scratch, feature.parent, ledger, evidence, experience, research)))
     assert research.is_dir()
     assert native._prefix_writable_roots(feature) == (
-        feature, git_dir / "worktrees" / "feat", main, ledger, evidence, experience, research, scratch
+        feature,
+        git_dir / "worktrees" / "feat",
+        main,
+        ledger,
+        evidence,
+        experience,
+        research,
+        scratch,
     )
     assert not (main / "artifacts" / "private").exists()
 
@@ -157,7 +164,13 @@ def test_redirected_research_is_never_writable(tmp_path: Path, monkeypatch: pyte
             allow = native.native_sandbox_settings(feature)["sandbox"]["filesystem"]["allowWrite"]
             assert allow == list(map(str, (feature, git_dir, scratch, evidence, *experience_grant)))
             assert native._prefix_writable_roots(feature) == (
-                feature, git_admin, main, (main / ".parrot" / "ledger").resolve(), evidence, experience, scratch
+                feature,
+                git_admin,
+                main,
+                (main / ".parrot" / "ledger").resolve(),
+                evidence,
+                experience,
+                scratch,
             )
             argv = policy.protected_argv(feature, ["true"])
             binds = (scratch, feature, git_dir, evidence, *experience_grant)
