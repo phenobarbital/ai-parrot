@@ -19,6 +19,7 @@ The native filesystem policy and the shell-prefix inventory must consume the sam
 - Extend native_sandbox_settings and _prefix_writable_roots.
 - Extend the exact linked bind list after experience.
 - Check native grants, prefix roots and Bubblewrap together.
+- Owner-approved extension: make experience_dirs refuse a redirected or non-directory component (.parrot or .parrot/experience), with no creation and no grant (issue:edc6dd089d47).
 
 **NOT in scope** — Changes beyond the declared files, new dependencies, migration of operator data or history rewrites.
 
@@ -27,6 +28,7 @@ The native filesystem policy and the shell-prefix inventory must consume the sam
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py` | MODIFY | Extend native_sandbox_settings and _prefix_writable_roots |
+| `packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py` | MODIFY | Owner-approved: validate components in experience_dirs only |
 | `packages/ai-parrot/tests/flows/dev_loop/test_worktree_environment.py` | MODIFY | Extend the exact linked bind list after experience |
 | `packages/ai-parrot/tests/flows/dev_loop/test_native_claude_sandbox.py` | MODIFY | Check native grants, prefix roots and Bubblewrap together |
 
@@ -44,6 +46,8 @@ Keep `from . import worktree_environment as _we` and the bare sibling fallback. 
 - `packages/ai-parrot/tests/flows/dev_loop/test_worktree_environment.py:463` — `def test_linked_checkout_without_admin_dir_binds_nothing_extra(checkout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, scratch_root: Path) -> None`
 - `packages/ai-parrot/tests/flows/dev_loop/test_native_claude_sandbox.py:48` — `def linked(tmp_path: Path) -> tuple[Path, Path]`
 - `packages/ai-parrot/tests/flows/dev_loop/test_native_claude_sandbox.py:87` — `def test_protected_argv_binds_experience(linked: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, scratch_root: Path) -> None`
+- `packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py:293` — `def experience_dirs(root: Path, git_dir: Path | None) -> tuple[Path, ...]`
+- `packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py:332` — `def _directory_components_valid(base: Path, path: Path, *, allow_missing: bool=False) -> bool`
 - `packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py:439` — `def protected_argv(cwd: Path, argv: Sequence[str], *, derive_pythonpath: bool=False) -> list[str]`
 
 ### Does NOT Exist
@@ -56,6 +60,10 @@ Keep `from . import worktree_environment as _we` and the bare sibling fallback. 
 {
   "schema_version": 1,
   "targets": [
+    {
+      "path": "packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py",
+      "action": "MODIFY"
+    },
     {
       "path": "packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py",
       "action": "MODIFY"
@@ -70,6 +78,7 @@ Keep `from . import worktree_environment as _we` and the bare sibling fallback. 
     }
   ],
   "contract_symbols": [
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py#experience_dirs",
     "sym:packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py#native_sandbox_settings",
     "sym:packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py#_prefix_writable_roots",
     "sym:packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py#_native_roots",
@@ -142,6 +151,10 @@ def test_redirected_research_is_never_writable(tmp_path: Path, monkeypatch: pyte
 ```
 
 **Why** — The linked fixture returns feature first. Existing prefix entries include primary for policy checks, so check the change in that inventory separately from actual write permissions.
+
+### `packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py` (MODIFY, owner-approved)
+
+In experience_dirs, check the literal path `primary / EXPERIENCE_PLANE_DIR` with `_directory_components_valid(primary, ..., allow_missing=True)` before resolving or creating it, and return `()` when it is unsafe or the check raises OSError. Never raise. Keep the existing normal-layout behaviour and test_experience_dirs_contract. Add tests for .parrot and .parrot/experience redirected to a sibling, an external path and a dangling target: no grant and nothing created at the target. Change no other function in this file.
 
 ### FILL IN checklist
 
