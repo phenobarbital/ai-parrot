@@ -367,8 +367,18 @@ def _resolution_problem(
     changed = set()
     for sha in set(resolution.commit_shas):
         output = _git(
-            worktree, "diff-tree", "--root", "-m", "--first-parent", "--no-commit-id", "--name-only",
-            "--no-renames", "-r", "-z", sha, "--",
+            worktree,
+            "diff-tree",
+            "--root",
+            "-m",
+            "--first-parent",
+            "--no-commit-id",
+            "--name-only",
+            "--no-renames",
+            "-r",
+            "-z",
+            sha,
+            "--",
         )
         changed.update(output.split("\0"))
     for path in resolution.resolution_files:
@@ -412,14 +422,24 @@ def collect_resolution_plan(
                 problem = _resolution_problem(root, resolution, comparison_base, head_sha, commit_range)
                 if problem:
                     reasons.append(problem)
-        candidates.append({
-            "issue_id": issue_id, "sources": sorted(sources), "task_ids": sorted(attributed), "resolution": resolution,
-            "eligible": False, "reason_codes": reasons or ["missing_validation"],
-        })
+        candidates.append(
+            {
+                "issue_id": issue_id,
+                "sources": sorted(sources),
+                "task_ids": sorted(attributed),
+                "resolution": resolution,
+                "eligible": False,
+                "reason_codes": reasons or ["missing_validation"],
+            }
+        )
     return ResolutionPlan.model_validate(
         {
-            "repository": _repository(root), "feature_key": index.get("feature_id") or index.get("feature"),
-            "base_sha": base_sha, "head_sha": head_sha, "candidates": candidates, "valid": True,
+            "repository": _repository(root),
+            "feature_key": index.get("feature_id") or index.get("feature"),
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "candidates": candidates,
+            "valid": True,
         }
     )
 
@@ -446,7 +466,8 @@ def _record_base(worktree: Path, index: dict[str, object]) -> str:
 def _unverified(attributed: set[str], tasks: dict[str, dict]) -> list[str]:
     """Return attributed tasks without a complete, verified outcome."""
     return sorted(
-        task for task in attributed
+        task
+        for task in attributed
         if tasks[task].get("status") != "done" or tasks[task].get("verification") != "verified"
     )
 
@@ -506,10 +527,15 @@ def record_resolution(
 def _is_bookkeeping(path: str) -> bool:
     """Recognize tracked index and task records allowed after validation."""
     return (
-        path.startswith("sdd/tasks/index/") and path.endswith(".json")
-        or path.startswith(("sdd/tasks/active/", "sdd/tasks/completed/")) and path.endswith(".md")
-        or path.startswith("sdd/briefs/") and path.endswith(".index.json")
-        or path.startswith("sdd/briefs/") and "/tasks/" in path and path.endswith(".md")
+        path.startswith("sdd/tasks/index/")
+        and path.endswith(".json")
+        or path.startswith(("sdd/tasks/active/", "sdd/tasks/completed/"))
+        and path.endswith(".md")
+        or path.startswith("sdd/briefs/")
+        and path.endswith(".index.json")
+        or path.startswith("sdd/briefs/")
+        and "/tasks/" in path
+        and path.endswith(".md")
     )
 
 
@@ -545,7 +571,9 @@ def _verified_artifacts(worktree: Path, validation: ClosureValidation) -> None:
             for runner in normalized.runners
         )
         if (
-            normalized.schema != 1 or normalized.status != "passed" or not executed
+            normalized.schema != 1
+            or normalized.status != "passed"
+            or not executed
             or any(failure.verdict != "baseline_red" for failure in normalized.failures)
         ):
             raise ValueError("validation_not_executed_or_passing")
@@ -647,7 +675,9 @@ def close_resolved_issues(
     plan = collect_resolution_plan(root, index, base_sha=_commit(root, base), head_sha=_commit(root, "HEAD"))
     for row in plan.candidates:
         report.issues.append(
-            IssueOutcome(issue_id=row.issue_id, outcome="skipped", tasks=row.task_ids, detail=", ".join(row.reason_codes))
+            IssueOutcome(
+                issue_id=row.issue_id, outcome="skipped", tasks=row.task_ids, detail=", ".join(row.reason_codes)
+            )
         )
     return report
 

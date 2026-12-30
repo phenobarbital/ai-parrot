@@ -106,8 +106,12 @@ def test_compatibility_planner_never_writes(worktree: Path, dry_run: bool, statu
     _with_jira_block(worktree)
     ledger = FakeLedger({ISSUE_A: _issue(status, "pkg/a.py")}, close_rc=1, close_err="read-only file system")
     report = close_resolved_issues(
-        worktree=worktree, index_path=Path(INDEX), base="origin/dev", changed_files={"pkg/a.py"},
-        ledger=ledger, dry_run=dry_run,
+        worktree=worktree,
+        index_path=Path(INDEX),
+        base="origin/dev",
+        changed_files={"pkg/a.py"},
+        ledger=ledger,
+        dry_run=dry_run,
     )
     by_id = {row.issue_id: row for row in report.issues}
     assert set(by_id) == {ISSUE_A, ISSUE_B, ISSUE_SPEC}
@@ -147,8 +151,14 @@ def test_jira_helper_skips_unconfigured_worktree(worktree: Path) -> None:
     assert ledger.calls == []
 
 
-@pytest.mark.parametrize("output,stderr,detail", [("", "jira boom", "jira boom"), ("not json", "", "not json"),
-    ("", "x" * 300 + "RealCause: boom", ("x" * 300 + "RealCause: boom")[-200:])])
+@pytest.mark.parametrize(
+    "output,stderr,detail",
+    [
+        ("", "jira boom", "jira boom"),
+        ("not json", "", "not json"),
+        ("", "x" * 300 + "RealCause: boom", ("x" * 300 + "RealCause: boom")[-200:]),
+    ],
+)
 def test_jira_helper_preserves_failure_detail(worktree: Path, output: str, stderr: str, detail: str) -> None:
     _with_jira_block(worktree)
     ledger = FakeLedger({})
@@ -185,8 +195,12 @@ def test_brief_done_task_requires_verification(tmp_path: Path) -> None:
     task_id = "HOTFIX-demo-1"
     task_file = "sdd/briefs/demo/tasks/HOTFIX-demo-1-fix.md"
     _write(tmp_path / task_file, f"# Brief task\n\n**Discovered-from**: `{ISSUE_A}`\n")
-    index = {"feature_id": "BRIEF-demo", "type": "brief", "ledger_issues": [ISSUE_A, ISSUE_B],
-             "tasks": [{"id": task_id, "status": "done", "file": task_file}]}
+    index = {
+        "feature_id": "BRIEF-demo",
+        "type": "brief",
+        "ledger_issues": [ISSUE_A, ISSUE_B],
+        "tasks": [{"id": task_id, "status": "done", "file": task_file}],
+    }
     index_path = tmp_path / "sdd/briefs/demo.index.json"
     ledger = FakeLedger({ISSUE_A: _issue("open", "pkg/a.py")})
     _write(index_path, json.dumps(index))
