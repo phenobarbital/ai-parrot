@@ -753,7 +753,7 @@ def _reject_action_args(action: str, values: argparse.Namespace) -> str | None:
         "prepare": {"worktree", "index", "base", "validation_file", "feature_id", "actor", "dry_run"},
         "confirm": {"root", "operation", "pr", "dry_run"},
         "retry": {"root", "operation", "dry_run"},
-        "supersede": {"root", "operation", "reason", "dry_run"},
+        "supersede": {"root", "operation", "reason", "pr", "dry_run"},
         "status": {"root"},
         "bind-claim": {"root", "binding_file", "dry_run"},
         "audit-claims": {"root"},
@@ -1026,7 +1026,9 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
             return {"action": action, "status": "would-supersede", "operation": args.operation}, 0
         from parrot.sdd.scripts.issue_closure import supersede_closure
 
-        receipt = asyncio.run(supersede_closure(repo_root=root, operation_id=args.operation, reason=args.reason))
+        receipt = asyncio.run(
+            supersede_closure(repo_root=root, operation_id=args.operation, reason=args.reason, pr_number=args.pr)
+        )
         return _receipt_report(action, receipt)
 
     if action == "confirm":

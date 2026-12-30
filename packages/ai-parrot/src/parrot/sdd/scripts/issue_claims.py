@@ -252,8 +252,11 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
         (binding.issue_id, binding.expectation.lifecycle_event_id): binding for binding in await store.bindings()
     }
     pending: dict[tuple[str, str], str] = {}
+    retirable: set[str] = set()
     for operation_id in await store.pending():
         intent, receipt = await store.load(operation_id)
+        if receipt.phase in {"prepared", "pending_merge"}:
+            retirable.add(operation_id)
         if receipt.phase not in {"complete", "blocked", "superseded"}:
             for owned, expected in intent.expectations.items():
                 pending[(owned, expected.lifecycle_event_id)] = operation_id
@@ -283,9 +286,15 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
                         "closure": "pending",
                         "operation": operation_id,
                         "recovery": f"parrot sdd closeout resolve-issues --action retry --root {repo_root}",
-                        "if_it_will_never_merge": (
-                            "parrot sdd closeout resolve-issues --action supersede "
-                            f"--root {repo_root} --operation {operation_id} --reason '<reason>'"
+                        **(
+                            {
+                                "if_it_will_never_merge": (
+                                    "parrot sdd closeout resolve-issues --action supersede "
+                                    f"--root {repo_root} --operation {operation_id} --reason '<reason>'"
+                                )
+                            }
+                            if operation_id in retirable
+                            else {}
                         ),
                     },
                     release_eligible=False,

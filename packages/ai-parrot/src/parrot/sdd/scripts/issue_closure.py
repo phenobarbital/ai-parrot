@@ -61,6 +61,14 @@ class _ProofPending(RuntimeError):
     """An integration proof may become available on a later pass."""
 
 
+class _NotIntegrated(_ProofPending):
+    """The fetched base does not contain the prepared head."""
+
+    def __init__(self, message: str, *, content_present: bool) -> None:
+        super().__init__(message)
+        self.content_present = content_present
+
+
 def _host_only() -> None:
     """Reject coordinator mutations in worker sandboxes."""
     if in_sandbox():
@@ -355,8 +363,12 @@ def _verify_integration(root: Path, intent: ClosureIntent, origin: str, number: 
     integration = tip
     if number is None:
         if not _is_ancestor(root, intent.head_sha, tip):
-            raise _ProofPending(
-                "The prepared head is absent from the intended base. Supply a merged PR number if needed."
+            present = bool(intent.file_manifest) and all(
+                _tree_entry(root, tip, path) == expected for path, expected in intent.file_manifest.items()
+            )
+            raise _NotIntegrated(
+                "The prepared head is absent from the intended base. Supply a merged PR number if needed.",
+                content_present=present,
             )
         integration = _integrating_commit(root, intent.head_sha, tip)
     else:
@@ -551,7 +563,26 @@ async def _confirm(
     return await _save(store, receipt, phase=phase, error_code=error, detail=json.dumps(outcomes, sort_keys=True))
 
 
-async def supersede_closure(*, repo_root: Path, operation_id: str, reason: str) -> ClosureReceipt:
+def _refuse_integrated(root: Path, intent: ClosureIntent, number: int | None) -> None:
+    """Raise unless a freshly fetched base shows that the prepared work was not integrated."""
+    try:
+        _prove(root, intent, number)
+    except _NotIntegrated as exc:
+        if exc.content_present:
+            raise ValueError(
+                "supersede conflict: the base already has these files; confirm with the merged PR number instead"
+            ) from exc
+        return
+    except (_ProofBlocked, subprocess.CalledProcessError):
+        return
+    except (_ProofPending, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"supersede pending: integration cannot be ruled out ({exc})") from exc
+    raise ValueError("supersede conflict: the work is already integrated; run confirm instead")
+
+
+async def supersede_closure(
+    *, repo_root: Path, operation_id: str, reason: str, pr_number: int | None = None
+) -> ClosureReceipt:
     """Retire an operation that will never merge, so that it stops holding its claims."""
     from parrot.sdd.scripts.issue_claims import _validate_reason
 
@@ -559,12 +590,14 @@ async def supersede_closure(*, repo_root: Path, operation_id: str, reason: str) 
     reason = _validate_reason(reason)
     root = await asyncio.to_thread(repo_root.resolve, strict=True)
     shared, _, store = await asyncio.to_thread(_storage, root)
-    intent, _ = await store.load(operation_id)
+    intent, receipt = await store.load(operation_id)
     repository = Path(intent.repository)
     if repository != await asyncio.to_thread(_repository, root) or repository != await asyncio.to_thread(
         _repository, shared
     ):
         raise ValueError("Closure repository identity mismatch.")
+    if receipt.phase in {"prepared", "pending_merge"}:
+        await asyncio.to_thread(_refuse_integrated, shared, intent, pr_number or receipt.pr_number)
     return await store.supersede(operation_id, reason=reason)
 
 

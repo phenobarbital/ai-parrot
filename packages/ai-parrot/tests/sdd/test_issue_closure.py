@@ -564,3 +564,29 @@ async def test_interrupted_preparation_can_be_superseded(tmp_path: Path, monkeyp
     retired = await supersede_closure(repo_root=case.repo, operation_id=prepared.operation_id, reason="crashed")
     assert retired.phase == "superseded"
     assert await case.store.pending() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["ancestry", "merge", "squash", "rebase"])
+async def test_merged_but_unconfirmed_work_cannot_be_superseded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Retiring a merged operation would strand its closure, so the fetched base is checked first."""
+    case = await _case(tmp_path, monkeypatch)
+    prepared = await case.prepare()
+    case.merge(kind)
+    case.publish()
+    with pytest.raises(ValueError, match="supersede conflict"):
+        await supersede_closure(repo_root=case.repo, operation_id=prepared.operation_id, reason="stale")
+    assert await case.store.pending() == [prepared.operation_id]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_remote_blocks_supersede(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the base, integration cannot be ruled out."""
+    case = await _case(tmp_path, monkeypatch)
+    prepared = await case.prepare()
+    case.remote.rename(tmp_path / "unavailable")
+    with pytest.raises(ValueError, match="supersede pending"):
+        await supersede_closure(repo_root=case.repo, operation_id=prepared.operation_id, reason="stale")
+    assert await case.store.pending() == [prepared.operation_id]

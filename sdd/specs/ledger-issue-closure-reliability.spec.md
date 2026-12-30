@@ -258,7 +258,7 @@ parrot sdd closeout resolve-issues --action record-resolution --worktree PATH --
 parrot sdd closeout resolve-issues --action prepare --worktree PATH --index PATH --base REF --validation-file JSON
 parrot sdd closeout resolve-issues --action confirm --root PATH --operation ID [--pr NUMBER]
 parrot sdd closeout resolve-issues --action retry --root PATH [--operation ID]
-parrot sdd closeout resolve-issues --action supersede --root PATH --operation ID --reason TEXT
+parrot sdd closeout resolve-issues --action supersede --root PATH --operation ID --reason TEXT [--pr NUMBER]
 parrot sdd closeout resolve-issues --action status --root PATH
 parrot sdd closeout resolve-issues --action bind-claim --root PATH --binding-file JSON
 parrot sdd closeout resolve-issues --action audit-claims --root PATH
@@ -267,7 +267,9 @@ parrot sdd closeout resolve-issues --action release-claim --root PATH --issue ID
 
 **Added after code review (issue:916fadcfe056, issue:d992b81fbdd3).** `supersede` is a host-only tenth action
 that retires a `prepared` or `pending_merge` operation that will never merge, records the reason and is terminal;
-it refuses once integration is proven. No workflow runs it automatically. A pending operation holds a claim only
+it fetches the intended base first and refuses when the head (or the PR given with `--pr`) is merged, when the base
+already holds every checked file, or when the remote cannot be read. It cannot detect a squash merge whose files
+changed again if no PR number is known. No workflow runs it automatically. A pending operation holds a claim only
 for the exact lifecycle revision in its expectations. Outside the inline lane, preparation takes a claimed issue
 only with a matching `claim_actor` or a claim binding for that revision; a binding whose `execution_key` is not the
 index `feature_id` refuses it even when the actor matches.
