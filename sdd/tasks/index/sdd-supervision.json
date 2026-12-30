@@ -43,7 +43,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -58,7 +58,7 @@
       "parallel": true,
       "parallelism_notes": "Creates the shared helper and test fixtures. No predecessor writes either path.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6916-supervision-sampling.md"
     },
@@ -69,7 +69,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -83,7 +83,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6916 supplies WorkerSample, Runner, FakeRun and both files extended here.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6917-supervision-reports.md"
     },
@@ -94,7 +94,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -112,7 +112,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6917 extends supervision.py and test_supervision.py. Append to both after its report changes to preserve a single writer.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6918-supervision-ownership.md"
     },
@@ -123,7 +123,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -154,7 +154,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6918 provides the locked launch, claim, status, revocation and ownership checks in supervision.py and the control tests. Both files are shared writers.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6919-supervision-watch.md"
     },
@@ -165,7 +165,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -179,7 +179,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6919 supplies supervision.main, required by the mount test and lazy verb dispatch.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6920-supervision-cli.md"
     },
@@ -190,7 +190,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -203,7 +203,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6920 registers parrot sdd supervision arm, status and cancel used by both command bodies.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6921-supervision-commands.md"
     },
@@ -214,7 +214,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -227,7 +227,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6921 verifies the host-applied .claude/commands/sdd-supervision.md that SKILL.md must link and creates the matching Antigravity workflow.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6922-supervision-skill.md"
     },
@@ -238,7 +238,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -254,7 +254,7 @@
       "parallel": false,
       "parallelism_notes": "TASK-6921 verifies the tracked Claude source and creates the Antigravity workflow. TASK-6922 supplies the shared SKILL.md. Exclusive because check_asset_sync.py --write rewrites the entire shared _assets directory.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6923-supervision-package.md"
     },
@@ -265,7 +265,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -279,7 +279,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6923 creates the packaged command text and manifest that _collect_invocations scans after installation.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6924-supervision-wheel.md"
     },
@@ -290,7 +290,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -304,7 +304,7 @@
       "parallel": false,
       "parallelism_notes": "TASK-6923 provides the shipped command and updated manifest. Exclusive because check_asset_sync.py --write rewrites shared _assets, including that manifest.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6925-supervision-workflows.md"
     },
@@ -315,7 +315,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -329,7 +329,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6919 defines main and the run lifecycle, TASK-6920 mounts its CLI verbs and TASK-6923 ships the command and skill documented here.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T15:12:17+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6926-supervision-docs.md"
     }
