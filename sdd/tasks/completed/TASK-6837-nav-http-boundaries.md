@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6834, TASK-6835, TASK-6836, TASK-6910
@@ -128,4 +128,17 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6837
+- Feature: navigator-auth-1
+- Implementation SHA: 0b5f81051b2fa6b77f0c14c3b6c8598c3a8e21f6
+- Closed at (UTC): 2026-12-30T14:29:35+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review | Manual implementation review. Independent review outstanding. |
+| scope | The HTTP tests exercise refused MCP registration, missing and malformed decisions after listing, the shared history writer, tenant mismatches, and authorized and cancelled dispatch. Reviewed the streaming tests alongside the handler framing regressions and the new partial-turn tests. |
+| tested_head | a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f |
+| tests | 1080 feature and regression tests, 41 observer tests, 6 UI tests passed. Ruff and techwiki passed. |
