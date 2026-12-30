@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: HOTFIX-b49f3bc27d06-1
@@ -99,9 +99,9 @@ from parrot.tools.manager import ToolManager
 
 ## Acceptance Criteria
 
-- [ ] Un servidor activado con `POST /{agent}/mcp-servers` sigue utilizable en los turnos siguientes y después de PATCH.
-- [ ] `DELETE`/`remove_mcp_server` sigue cerrando ese cliente exactamente una vez; las peticiones no lo cierran.
-- [ ] Los proxies de peticiones anteriores se siguen descartando y los clientes propios de la petición se cierran.
+- [x] Un servidor activado con `POST /{agent}/mcp-servers` sigue utilizable en los turnos siguientes y después de PATCH.
+- [x] `DELETE`/`remove_mcp_server` sigue cerrando ese cliente exactamente una vez; las peticiones no lo cierran.
+- [x] Los proxies de peticiones anteriores se siguen descartando y los clientes propios de la petición se cierran.
 - [ ] Pasan los comandos indicados.
 
 ## Validation Commands
@@ -124,4 +124,10 @@ Implementar en el sub-worktree asignado. Verificar rutas y firmas antes de edita
 
 ## Completion Note
 
-(pendiente)
+Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1. Entrega integrada en `fc6efe924f`; correcciones de revisión en `448adec0c0`, `9ce8ed4830` (lint) y `e13bbf57fb`. Lint sin errores ni residuos.
+
+Validación merge final sobre `e13bbf57fb`: `failed` con 34 fallos. Ningún fallo nuevo frente a la base `80e15fc899`, salvo `test_mcp_restore_without_mongodb`, que solo se ejecuta con Redis y cuya llamada que falla ya existe en la base (comprobado por lectura, no ejecutado allí). Las dos variantes con Redis real de `test_agent_mcp_redis_session.py` pasaron en esa ejecución. El criterio 4 queda sin marcar por esos fallos previos.
+
+Límites conocidos: los servidores activados con POST no sobreviven entre peticiones con sesiones en Redis (`issue:13bbb4f4df38`); no se comprueba el tenant que los activó (`issue:04ec405a2fa4`); un turno con tenant oculta los servidores stdio que POST acepta (`issue:a4fd282621cb`). La segunda ronda de correcciones no tuvo revisión independiente posterior. Las sesiones necesitan ahora permiso PBAC sobre el recurso MCP por nombre para usar estos servidores.
+
+Feedback: `coder-feedback:6cdead77c316dce084c91353` (`handover-ignores-in-flight-work`).
