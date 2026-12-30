@@ -78,7 +78,7 @@
       "feature_id": "BRIEF-b49f3bc27d06",
       "feature": "mcp-redis-session-persistence",
       "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -87,7 +87,8 @@
       "parallel": false,
       "parallelism_notes": "Corrige issue:04ec405a2fa4 e issue:a4fd282621cb.",
       "assigned_to": "sdd-worker",
-      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-4-bind-session-servers-tenant.md"
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-4-bind-session-servers-tenant.md",
+      "completed_at": "2026-12-30T11:15:15Z"
     }
   ]
 }

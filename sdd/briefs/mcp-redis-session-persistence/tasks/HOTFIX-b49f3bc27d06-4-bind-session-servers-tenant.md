@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: HOTFIX-b49f3bc27d06-1
@@ -87,10 +87,10 @@ from parrot.handlers import session_mcp
 
 ## Acceptance Criteria
 
-- [ ] Con políticas idénticas, un servidor activado bajo un tenant no se lista ni ejecuta bajo otro, y su cliente sigue abierto.
-- [ ] POST de un servidor stdio para un tenant responde 403 sin Vault, sin persistencia y sin cliente. Sin tenant sigue funcionando como antes.
-- [ ] POST bajo otro tenant de un servidor ya activo lo sustituye y cierra el anterior una sola vez.
-- [ ] Un fallo al resolver el ámbito responde 503 sin efectos.
+- [x] Con políticas idénticas, un servidor activado bajo un tenant no se lista ni ejecuta bajo otro, y su cliente sigue abierto.
+- [x] POST de un servidor stdio para un tenant responde 403 sin Vault, sin persistencia y sin cliente. Sin tenant sigue funcionando como antes.
+- [x] POST bajo otro tenant de un servidor ya activo lo sustituye y cierra el anterior una sola vez.
+- [x] Un fallo al resolver el ámbito responde 503 sin efectos.
 - [ ] Pasan los comandos indicados.
 
 ## Validation Commands
@@ -111,4 +111,8 @@ Implementar en el sub-worktree asignado. Verificar rutas y firmas antes de edita
 
 ## Completion Note
 
-(pendiente)
+Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1. Entrega integrada en `a8b5670169`; correcciones de revisión en `93ce3aa240` y `c33a6acec6` (lint). Lint sin errores; el formateador omitió `mcp_helper.py` por salir de las líneas autorizadas.
+
+Validación merge final sobre `c33a6acec6`: `failed` con 37 fallos. Ningún fallo nuevo por este trabajo: 34 ya se habían contrastado con la base `80e15fc899` (uno solo por lectura) y 3 de `test_mcp_route_registration.py` buscan un archivo que tampoco existe en la base. El criterio 5 queda sin marcar por ellos.
+
+Límites conocidos: en la práctica POST y DELETE responden 401 porque `mcp_helper` lee `handler._session` (`issue:43a50dd8292c`, anterior a este trabajo; las pruebas lo asignan a mano). Preferencias y credenciales Vault sin tenant, incluida la carrera en la que el POST perdedor sobrescribe la credencial del ganador y el cierre del cliente anterior si la sustitución falla (`issue:fcdf25acdf61`). Un servidor stdio registrado por el host con el mismo comando sigue permitido para un tenant. Los usuarios que el resolvedor por defecto deja sin tenant pueden activar stdio. Los cambios de POST y GET respetan ahora también la política global.
