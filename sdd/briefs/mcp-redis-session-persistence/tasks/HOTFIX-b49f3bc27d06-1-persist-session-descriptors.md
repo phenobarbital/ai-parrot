@@ -2,11 +2,11 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
-**Assigned-to**: unassigned
+**Assigned-to**: sdd-worker
 
 ## Context
 
@@ -72,10 +72,10 @@ El dev de referencia todavía carece de AgentTalk._add_session_mcp_servers. Sess
 
 ## Acceptance Criteria
 
-- [ ] Reconstruir SessionData exclusivamente con session_data() serializado. Los descriptores sobreviven y los gestores no aparecen en los datos persistidos.
-- [ ] Variar tenant, usuario, agente y sesión de uno en uno. Ningún ámbito ajeno puede restaurar una configuración. Probar revocación, expiración, versión desconocida y copia dañada.
-- [ ] Las dos formas de entrada producen descriptores equivalentes. Probar actualización repetida, omisión y lista vacía. Inspeccionar que datos persistidos, excepciones y logs excluyan secretos.
-- [ ] Pasan los comandos indicados y la revisión de lint de los archivos afectados.
+- [x] Reconstruir SessionData exclusivamente con session_data() serializado. Los descriptores sobreviven y los gestores no aparecen en los datos persistidos.
+- [x] Variar tenant, usuario, agente y sesión de uno en uno. Ningún ámbito ajeno puede restaurar una configuración. Probar revocación, expiración, versión desconocida y copia dañada.
+- [x] Las dos formas de entrada producen descriptores equivalentes. Probar actualización repetida, omisión y lista vacía. Inspeccionar que datos persistidos, excepciones y logs excluyan secretos.
+- [x] Pasan los comandos indicados y la revisión de lint de los archivos afectados.
 
 ## Validation Commands
 
@@ -92,4 +92,10 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 
 ## Completion Note
 
-Pendiente de implementación y verificación.
+Implementación en `ca192d5e5e292e16b3e75b490b7d69c470b806a1`.
+
+Se validaron 26 casos de descriptores y 2 de preferencias con Redis real. La prueba de aislamiento de FEAT-1089 pasó antes de modificar el handler. La revisión de lint no produjo cambios, errores ni omisiones. Evidencias locales en `artifacts/logs/b49f3bc27d06-task1.log` y `artifacts/logs/b49f3bc27d06-task1-lint.log`.
+
+Reuse Assessment | `UserObjectsHandler.configure_tool_manager` (user_objects.py, líneas 276–315) fija la precedencia de la forma anidada. Su copia de parámetros sin filtrar no sirve para la persistencia.
+Decision | Se reutilizan `agent_tooling_ref` y la reasignación de `SessionData`. El modelo Pydantic v2 aplica la misma lista de campos permitidos al escribir y leer. El almacén de preferencias no aísla sesiones.
+Close | La omisión conserva la configuración y una lista vacía la borra. La tarea 2 resuelve referencias y comprueba la autorización antes de conectar.

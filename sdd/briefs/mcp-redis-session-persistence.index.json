@@ -21,7 +21,7 @@
       "feature_id": "BRIEF-b49f3bc27d06",
       "feature": "mcp-redis-session-persistence",
       "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -29,7 +29,7 @@
       "parallelism_notes": "La integraci\u00f3n utiliza el contrato y las pruebas de la primera tarea.",
       "assigned_to": "sdd-worker",
       "started_at": "2026-12-30T00:42:37Z",
-      "completed_at": null,
+      "completed_at": "2026-12-30T00:45:04Z",
       "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-1-persist-session-descriptors.md"
     },
     {
