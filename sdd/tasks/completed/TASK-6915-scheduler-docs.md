@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1099 — Scheduler Manager Fixes
 **Spec**: `sdd/specs/scheduler-manager-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S
 **Depends-on**: TASK-6912, TASK-6913, TASK-6914
@@ -97,4 +97,8 @@ Covers: AC9
 
 ## Completion Note
 
-*(filled in when done)*
+**Completed by**: /sdd-fix inline session
+**Date**: 2026-12-30
+**Notes**: Both pages updated; the fixed chatbot_id workaround was removed from the multi-repo example. techwiki check: ok.
+
+**Deviations from spec**: none

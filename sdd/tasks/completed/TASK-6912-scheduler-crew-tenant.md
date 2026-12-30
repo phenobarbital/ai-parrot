@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1099 — Scheduler Manager Fixes
 **Spec**: `sdd/specs/scheduler-manager-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -160,4 +160,8 @@ Covers: AC1, AC2, AC3, AC4, AC10
 
 ## Completion Note
 
-*(filled in when done)*
+**Completed by**: /sdd-fix inline session
+**Date**: 2026-12-30
+**Notes**: resolve() takes an optional tenant; add_schedule and _execute_job pass it when set; saved executions store it. Server scheduler suite: 397 passed, 2 failed (test_models.py address_their_own_row; same two fail on origin/dev code).
+
+**Deviations from spec**: none

@@ -43,7 +43,7 @@
       "feature_id": "FEAT-1099",
       "feature": "scheduler-manager-fixes",
       "spec": "sdd/specs/scheduler-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -58,8 +58,9 @@
       "parallelism_notes": "no dependency; owns scheduler/base.py, scheduler/manager.py and saved_execution_service.py",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6912-scheduler-crew-tenant.md"
+      "completed_at": "2026-12-30T02:08:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6912-scheduler-crew-tenant.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6913",
@@ -68,7 +69,7 @@
       "feature_id": "FEAT-1099",
       "feature": "scheduler-manager-fixes",
       "spec": "sdd/specs/scheduler-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -81,8 +82,9 @@
       "parallelism_notes": "no dependency; touches only the HTTP handler and its helper's docstring",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6913-scheduler-api-tenant-check.md"
+      "completed_at": "2026-12-30T02:08:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6913-scheduler-api-tenant-check.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6914",
@@ -91,7 +93,7 @@
       "feature_id": "FEAT-1099",
       "feature": "scheduler-manager-fixes",
       "spec": "sdd/specs/scheduler-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -106,8 +108,9 @@
       "parallelism_notes": "after TASK-6912: both modify scheduler/manager.py",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6914-report-variable-name.md"
+      "completed_at": "2026-12-30T02:08:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6914-report-variable-name.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6915",
@@ -116,7 +119,7 @@
       "feature_id": "FEAT-1099",
       "feature": "scheduler-manager-fixes",
       "spec": "sdd/specs/scheduler-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -131,8 +134,9 @@
       "parallelism_notes": "documents the behaviour of TASK-6912 (tenant lookup), TASK-6913 (400 on a foreign tenant) and TASK-6914 (variable name)",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6915-scheduler-docs.md"
+      "completed_at": "2026-12-30T02:08:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6915-scheduler-docs.md",
+      "verification": "verified"
     }
   ]
 }

@@ -60,7 +60,7 @@ let a caller run another tenant's crew.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:0751fc8366bbba24ab8d877f1b679586c39582189ffc9a9cb4f4d75280ac3e19 evaluation_digest=sha256:cba29ff6662225bb1f38ccc518b80582028c4fcf21f46b36fc504a380d7297e8 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d7a87ed1d37844022439d7dd0edc63b027a6903557cbe5220c33d134c8bf7eb2 evaluation_digest=sha256:f1ec26d2ab4fda8013707dd073d83fd2953445261e9182d309b7c9ed118cf65a rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -296,7 +296,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:0751fc8366bbba24ab8d877f1b679586c39582189ffc9a9cb4f4d75280ac3e19 evaluation_digest=sha256:cba29ff6662225bb1f38ccc518b80582028c4fcf21f46b36fc504a380d7297e8 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d7a87ed1d37844022439d7dd0edc63b027a6903557cbe5220c33d134c8bf7eb2 evaluation_digest=sha256:f1ec26d2ab4fda8013707dd073d83fd2953445261e9182d309b7c9ed118cf65a rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -341,10 +341,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/scheduler-manager-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:cba29ff6662225bb1f38ccc518b80582028c4fcf21f46b36fc504a380d7297e8",
+  "evaluation_digest": "sha256:f1ec26d2ab4fda8013707dd073d83fd2953445261e9182d309b7c9ed118cf65a",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:0751fc8366bbba24ab8d877f1b679586c39582189ffc9a9cb4f4d75280ac3e19",
+  "input_digest": "sha256:d7a87ed1d37844022439d7dd0edc63b027a6903557cbe5220c33d134c8bf7eb2",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",

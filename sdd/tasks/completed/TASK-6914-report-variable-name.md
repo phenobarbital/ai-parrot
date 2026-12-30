@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1099 — Scheduler Manager Fixes
 **Spec**: `sdd/specs/scheduler-manager-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6912
@@ -98,4 +98,8 @@ Covers: AC7, AC8, AC10
 
 ## Completion Note
 
-*(filled in when done)*
+**Completed by**: /sdd-fix inline session
+**Date**: 2026-12-30
+**Notes**: chatbot_id names the variable only when supplied. Tests live in test_resolvers.py: test_scheduler_report_decorators.py has six tests that already fail on origin/dev.
+
+**Deviations from spec**: none
