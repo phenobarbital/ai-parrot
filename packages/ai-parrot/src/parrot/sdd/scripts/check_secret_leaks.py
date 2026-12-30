@@ -144,6 +144,8 @@ def published_patches(worktree: Path, base: str) -> Iterator[tuple[str, str]]:
             "--cc",
             "--find-renames",
             "--unified=0",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",

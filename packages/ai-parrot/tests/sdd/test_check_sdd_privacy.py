@@ -131,6 +131,27 @@ def test_email_allowlist_and_versions() -> None:
     assert [finding.kind for finding in guard.scan_lines(blocked, terms=[], secrets=[])] == ["email"]
 
 
+@pytest.mark.parametrize("address", ["person@private.co.", "person@123.co", "person@10.example.co"])
+def test_disallowed_email_boundaries(address: str) -> None:
+    """Sentence punctuation and numeric domain labels must not hide an address."""
+    findings = guard.scan_lines([("sdd/specs/doc.md", 1, f"Contact {address}")], terms=[], secrets=[])
+    assert [(finding.kind, finding.blocking) for finding in findings] == [("email", True)]
+
+
+@pytest.mark.parametrize("setting", ["diff.mnemonicPrefix", "diff.noPrefix"])
+def test_patch_prefix_settings(repo: Path, setting: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user's diff formatting must not change the path seen by either guard mode."""
+    monkeypatch.setenv(guard.TERMS_ENV, "Synthetic Customer")
+    _git(repo, "config", setting, "true")
+    document = repo / "sdd" / "doc.md"
+    document.parent.mkdir()
+    document.write_text("Synthetic Customer\n", encoding="utf-8")
+    _git(repo, "add", "sdd/doc.md")
+    assert guard.main(["--staged"]) == 1
+    _git(repo, "commit", "-m", "synthetic")
+    assert guard.main(["--base", "origin/dev"]) == 1
+
+
 def test_history_detects_reverted_addition_and_missing_base(
     repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

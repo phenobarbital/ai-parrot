@@ -19,7 +19,7 @@ TERMS_FILE = Path(".parrot") / "private-terms.txt"
 TERMS_ENV = "SDD_PRIVATE_TERMS"
 
 _EMAIL_RE = re.compile(
-    r"(?<![\w.+-])([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+)@" r"([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?![\w.-])"
+    r"(?<![\w.+-])([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+)@" r"([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?![\w-]|\.[\w-])"
 )
 
 
@@ -133,7 +133,7 @@ def _allowed_email(local: str, domain: str) -> bool:
     if domain.endswith((".example.com", ".example.net", ".example.org", ".example", ".test", ".invalid", ".localhost")):
         return True
     # Package metadata commonly uses ``name@1.2.3.js``; it is not an email address.
-    return bool(domain.split(".", 1)[0].isdigit())
+    return re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}(?:\.js)?", domain) is not None
 
 
 def _has_disallowed_email(text: str) -> bool:
@@ -290,6 +290,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "diff",
                 "--cached",
                 "--patch",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
                 "--binary",
                 "--unified=0",
                 "--find-renames",
