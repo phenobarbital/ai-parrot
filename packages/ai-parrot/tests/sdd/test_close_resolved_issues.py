@@ -329,7 +329,9 @@ def test_each_action_reports_missing_required_arguments(action: str, capsys: pyt
     assert output["status"] == "invalid"
 
 
-def test_record_resolution_dry_run_reads_the_confined_index_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_record_resolution_dry_run_reads_the_confined_index_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     index_path = tmp_path / INDEX
     resolution_path = tmp_path / "resolution.json"
     _write(index_path, json.dumps({"feature_id": "FEAT-1", "tasks": []}))
@@ -370,7 +372,9 @@ def test_record_resolution_dry_run_reads_the_confined_index_only(tmp_path: Path,
     assert index_path.read_bytes() == original
 
 
-def test_confirm_and_retry_propagate_phase_exit_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_confirm_and_retry_propagate_phase_exit_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     operation = "a" * 64
     pending = ClosureReceipt(
         operation_id=operation,
@@ -403,7 +407,9 @@ def test_confirm_and_retry_propagate_phase_exit_precedence(tmp_path: Path, monke
     assert retry_output["status"] == "conflict"
 
 
-def test_status_is_read_only_and_uses_its_report_exit_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_status_is_read_only_and_uses_its_report_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     seen: list[Path] = []
 
     def fake_status(root: Path) -> tuple[dict, int]:

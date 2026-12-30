@@ -898,12 +898,16 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
         _, index = _index_for_cli(root, args.index)
         validation = ClosureValidation.model_validate(_read_cli_json(args.validation_file))
         if args.dry_run:
-            plan = collect_resolution_plan(root, index, base_sha=_commit(root, args.base), head_sha=_commit(root, "HEAD"))
+            plan = collect_resolution_plan(
+                root, index, base_sha=_commit(root, args.base), head_sha=_commit(root, "HEAD")
+            )
             checked = validate_closure_evidence(root, plan, validation)
             return {"action": action, "status": "would-prepare", "plan": checked.model_dump(mode="json")}, 0
         from parrot.sdd.scripts.issue_closure import prepare_closure
 
-        receipt = asyncio.run(prepare_closure(worktree=root, index_path=args.index, base=args.base, validation=validation))
+        receipt = asyncio.run(
+            prepare_closure(worktree=root, index_path=args.index, base=args.base, validation=validation)
+        )
         return _receipt_report(action, receipt)
 
     root = args.root.resolve(strict=True)
@@ -929,9 +933,18 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
 
     receipts = asyncio.run(retry_closures(repo_root=root, operation_id=args.operation))
     reports = [receipt.model_dump(mode="json") for receipt in receipts]
-    code = 3 if any(row["phase"] == "blocked" for row in reports) else 4 if any(
-        row["phase"] in {"prepared", "pending_merge", "confirmed", "applied", "pending_delivery"} for row in reports
-    ) else 0
+    code = (
+        3
+        if any(row["phase"] == "blocked" for row in reports)
+        else (
+            4
+            if any(
+                row["phase"] in {"prepared", "pending_merge", "confirmed", "applied", "pending_delivery"}
+                for row in reports
+            )
+            else 0
+        )
+    )
     status = "conflict" if code == 3 else "pending" if code == 4 else "complete"
     return {"action": action, "status": status, "receipts": reports}, code
 
