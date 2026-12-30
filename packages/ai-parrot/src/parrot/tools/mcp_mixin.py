@@ -168,7 +168,7 @@ class MCPToolManagerMixin:
                 return registered_tools
 
             except Exception as e:
-                self._mcp_logger.error("Failed to add MCP server %s: %s", config.name, e)
+                self._mcp_logger.error("Failed to add MCP server %s: %s", config.name, type(e).__name__)
                 await self._cleanup_failed_mcp_client(config.name, client)
                 raise
     
@@ -355,7 +355,7 @@ class MCPToolManagerMixin:
         try:
             await client.disconnect()
         except Exception as e:
-            self._mcp_logger.debug(f"Error during cleanup disconnect: {e}")
+            self._mcp_logger.debug("Error during cleanup disconnect of %s: %s", name, type(e).__name__)
         
         self._mcp_clients.pop(name, None)
         self._mcp_configs.pop(name, None)
@@ -402,7 +402,7 @@ class MCPToolManagerMixin:
                 await client.disconnect()
             except Exception as e:
                 self._mcp_logger.warning(
-                    "Error disconnecting from %s: %s", server_name, e
+                    "Error disconnecting from %s: %s", server_name, type(e).__name__
                 )
 
             # Clean up registries
@@ -448,7 +448,7 @@ class MCPToolManagerMixin:
                 await self.remove_mcp_server(name)
                 self._mcp_logger.debug("Disconnected from %s", name)
             except Exception as e:
-                self._mcp_logger.warning("Error disconnecting from %s: %s", name, e)
+                self._mcp_logger.warning("Error disconnecting from %s: %s", name, type(e).__name__)
     
     def list_mcp_servers(self) -> List[str]:
         """List all connected MCP server names.

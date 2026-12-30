@@ -49,6 +49,7 @@ def _make_self() -> MagicMock:
     """Mock the AgentTalk instance (self) for method calls."""
     handler = MagicMock()
     handler.logger = MagicMock()
+    handler._filter_mcp_servers_for_user = AsyncMock(side_effect=lambda configs: configs)
     return handler
 
 
