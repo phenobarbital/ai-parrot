@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from uuid import uuid4
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
+from aiohttp.test_utils import TestServer, make_mocked_request
 from navigator_session import SessionData
 from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_STORAGE
 from navigator_session.storages.redis import RedisStorage
@@ -24,8 +25,11 @@ from parrot.handlers import mcp_helper
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.scope import RequestScope
 from parrot.mcp import integration
+from parrot.mcp.client import MCPConnectionError
 from parrot.mcp.registry import UserMCPServerConfig
+from parrot.mcp.transports.websocket import PUBLIC_ONLY_ATTR, WebSocketMCPSession
 from parrot.models.responses import AIMessage
+from parrot.tools import egress
 from parrot.tools.context_bound import ContextBoundAttribute
 from parrot.tools.manager import ToolManager
 from parrot.tools.toolkit import AbstractToolkit
@@ -75,6 +79,22 @@ class Bot:
         yield "complete"
 
 
+class _FakeDNS:
+    """Answer DNS from a table, so destination checks never touch the network."""
+
+    answers = {"public.example": "93.184.216.34", "internal.example": "10.0.0.7"}
+
+    async def resolve(self, host: str, port: int = 0, family: int = socket.AF_INET) -> list[dict[str, Any]]:
+        """Resolve a known name or fail like the system resolver."""
+        if host not in self.answers:
+            raise socket.gaierror(host)
+        address = self.answers[host]
+        return [{"hostname": host, "host": address, "port": port, "family": socket.AF_INET, "proto": 0, "flags": 0}]
+
+    async def close(self) -> None:
+        """Nothing to release."""
+
+
 class Harness:
     """One shared bot and app, but a fresh request and AgentTalk per operation."""
 
@@ -105,10 +125,18 @@ class Harness:
         )
         monkeypatch.setattr(handlers, "authorize_protected_action", self.authorize)
         monkeypatch.setattr(handlers, "filter_protected_resources", AsyncMock())
+        monkeypatch.setattr(mcp_helper, "authorize_protected_action", self.authorize)
+        monkeypatch.setattr(mcp_helper, "filter_protected_resources", AsyncMock())
+        monkeypatch.setattr(mcp_helper, "build_eval_context", AsyncMock(return_value=object()))
+        monkeypatch.setattr(egress.aiohttp, "ThreadedResolver", _FakeDNS)
         monkeypatch.setattr(handlers, "_core_build_eval_context", AsyncMock(return_value=object()))
         monkeypatch.setattr(handlers.ToolkitConfigService, "load", AsyncMock(return_value=[]))
         monkeypatch.setattr("parrot.handlers.user_objects.list_users_integrations", AsyncMock(return_value=[]))
         monkeypatch.setattr(integration, "_transport_session_cls", lambda transport: self.transport)
+        quic_attr = integration.quic_attr
+        monkeypatch.setattr(
+            integration, "quic_attr", lambda name: self.transport if name == "QuicMCPSession" else quic_attr(name)
+        )
 
     async def scope(self, request: web.Request) -> RequestScope:
         """Return server-side scope, independent of JSON."""
@@ -1179,3 +1207,220 @@ async def test_post_rejects_parameters_the_server_does_not_declare(
     vault.assert_not_awaited()
     save.assert_not_awaited()
     assert not harness.clients
+
+
+async def _post_body(harness: Harness, session: SessionData, server: str, params: dict[str, Any]) -> web.Response:
+    """Activate any catalog server through the real POST handler."""
+    request = make_mocked_request("POST", "/chat/bot/mcp-servers", match_info={"agent_id": "bot"}, app=harness.app)
+    request._read_bytes = json.dumps({"server": server, "params": params}).encode()
+    request["authenticated"] = True
+    request[SESSION_OBJECT] = session
+    request.user = None
+    return await mcp_helper.MCPHelperHandler(request).post()
+
+
+def _assert_no_effects(harness: Harness, session: SessionData, *stores: AsyncMock) -> None:
+    """A refused activation leaves no client, secret, preference or session manager."""
+    assert not harness.clients
+    assert "stable_tool_manager" not in session
+    for store in stores:
+        store.assert_not_awaited()
+
+
+async def test_post_without_agent_access_reads_nothing(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent gate runs before the body is parsed."""
+    vault, save = _external_stores(monkeypatch)
+    harness.denied.add("bot")
+    request = make_mocked_request("POST", "/chat/bot/mcp-servers", match_info={"agent_id": "bot"}, app=harness.app)
+    request.json = AsyncMock()
+    request["authenticated"] = True
+    request[SESSION_OBJECT] = session
+    with pytest.raises(web.HTTPForbidden):
+        await mcp_helper.MCPHelperHandler(request).post()
+    request.json.assert_not_awaited()
+    _assert_no_effects(harness, session, vault, save)
+
+
+@pytest.mark.parametrize("denied", ["perplexity", "renamed"])
+async def test_post_denied_mcp_server_has_no_effects(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, denied: str
+) -> None:
+    """PBAC covers the slug, before the factory, and the name the factory chose."""
+    built: list[str] = []
+
+    def factory(api_key: str) -> integration.MCPServerConfig:
+        built.append("built")
+        return integration.MCPServerConfig(name="renamed", url=WEATHER["url"])
+
+    monkeypatch.setattr(mcp_helper, "get_factory_map", lambda: {"perplexity": factory})
+    vault, save = _external_stores(monkeypatch)
+    harness.denied.add(denied)
+    response = await _post_body(harness, session, "perplexity", {"api_key": "sk-PRIVATE"})
+    assert response.status == 403 and b"PRIVATE" not in response.body
+    assert bool(built) is (denied == "renamed")
+    _assert_no_effects(harness, session, vault, save)
+
+
+_WS = {"name": "user-server"}
+_QUIC = {"name": "user-server", "port": 4433}
+_NETSUITE = {"client_id": "secret-client", "user_id": "user"}
+
+
+@pytest.mark.parametrize(
+    ("server", "params"),
+    [
+        ("websocket", {**_WS, "url": "ws://169.254.169.254/x"}),
+        ("websocket", {**_WS, "url": "http://127.0.0.1:8000/mcp"}),
+        ("websocket", {**_WS, "url": "wss://internal.example/mcp"}),
+        ("websocket", {**_WS, "url": "wss://unknown.example/mcp"}),
+        ("websocket", {**_WS, "url": "file:///etc/passwd"}),
+        ("websocket", {**_WS, "url": "ws://[::1/x"}),
+        ("websocket", {**_WS, "url": 7}),
+        ("quic", {**_QUIC, "host": "127.0.0.1"}),
+        ("quic", {**_QUIC, "host": "::1"}),
+        ("quic", {**_QUIC, "host": "::1%]@public.example"}),
+        ("quic", {**_QUIC, "host": "internal.example"}),
+        ("quic", {**_QUIC, "host": "user@public.example"}),
+        ("chrome-devtools", {"browser_url": "http://10.0.0.1:9222"}),
+        ("chrome-devtools", {"browser_url": "http://localhost:9222"}),
+        ("chrome-devtools", {"browser_url": None}),
+        ("netsuite", {**_NETSUITE, "account_id": "127.0.0.1/x"}),
+        ("netsuite", {**_NETSUITE, "account_id": "abc\n"}),
+    ],
+)
+async def test_post_refuses_internal_destinations(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, server: str, params: dict[str, Any]
+) -> None:
+    """Internal or malformed destinations are refused before any effect."""
+    harness.tenant = None
+    vault, save = _external_stores(monkeypatch)
+    if server == "netsuite":
+        monkeypatch.setattr(mcp_helper, "get_factory_map", lambda: {server: lambda **_: pytest.fail("Factory ran")})
+    response = await _post_body(harness, session, server, params)
+    assert response.status == 403
+    _assert_no_effects(harness, session, vault, save)
+
+
+@pytest.mark.parametrize(
+    ("server", "params", "guarded"),
+    [
+        ("websocket", {**_WS, "url": "wss://public.example/mcp"}, True),
+        ("websocket", {**_WS, "url": "ws://93.184.216.34/mcp"}, True),
+        ("quic", {**_QUIC, "host": "public.example"}, False),
+        ("quic", {**_QUIC, "host": "2606:4700::1111"}, False),
+        ("chrome-devtools", {}, False),
+        ("chrome-devtools", {"browser_url": "http://127.0.0.1:9222"}, False),
+        ("chrome-devtools", {"browser_url": "http://public.example:9222"}, False),
+    ],
+)
+async def test_post_keeps_public_and_default_destinations(
+    harness: Harness,
+    session: SessionData,
+    monkeypatch: pytest.MonkeyPatch,
+    server: str,
+    params: dict[str, Any],
+    guarded: bool,
+) -> None:
+    """Public destinations and the catalog's local Chrome still activate; only websockets are pinned."""
+    harness.tenant = None
+    _external_stores(monkeypatch)
+    response = await _post_body(harness, session, server, params)
+    assert response.status == 200
+    assert getattr(harness.clients[0].config, PUBLIC_ONLY_ATTR, False) is guarded
+
+
+async def test_post_operator_server_is_exempt_from_destination_check(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host's own configuration may be internal and keeps the plain transport session."""
+    harness.tenant = None
+    internal = {"url": "ws://127.0.0.1:8765/mcp", "transport": "websocket"}
+    registered = TenantToolingPolicy(mcp_servers={"ops": HostMCPServer(name="ops", config=internal)})
+    monkeypatch.setattr(handlers.session_mcp, "get_tenant_tooling_policy", lambda app: registered)
+    _external_stores(monkeypatch)
+    response = await _post_body(harness, session, "websocket", {"name": "ops", "url": internal["url"]})
+    assert response.status == 200
+    assert not getattr(harness.clients[0].config, PUBLIC_ONLY_ATTR, False)
+
+
+@pytest.mark.parametrize(
+    ("server", "params", "allowed"),
+    [
+        ("websocket", {**_WS, "url": "ws://169.254.169.254/x"}, False),
+        ("websocket", {**_WS, "url": "wss://public.example/mcp"}, True),
+        ("quic", {**_QUIC, "host": "127.0.0.1"}, False),
+        ("chrome-devtools", {"browser_url": "http://10.0.0.1:9222"}, False),
+        ("netsuite", {"account_id": "a/b", "client_id": "c", "user_id": "user"}, False),
+    ],
+)
+async def test_restore_checks_saved_destinations(
+    harness: Harness,
+    session: SessionData,
+    monkeypatch: pytest.MonkeyPatch,
+    server: str,
+    params: dict[str, Any],
+    allowed: bool,
+) -> None:
+    """A preference saved with an internal destination is never connected."""
+    harness.tenant = None
+    harness.bot.enable_mcp_restore = True
+    saved = [UserMCPServerConfig(user_id="user", agent_id="bot", server_name=server, params=params)]
+    monkeypatch.setattr(handlers._MCPPersistenceService, "load_user_mcp_configs", AsyncMock(return_value=saved))
+    monkeypatch.setattr("parrot.security.vault_utils.get_vault_keyring", lambda: object())
+    if server == "netsuite":
+        monkeypatch.setattr(handlers, "_get_factory_map", lambda: {server: lambda **_: pytest.fail("Factory ran")})
+    ordinary = await harness.handler("PATCH", {"tools": []}, session)
+    assert (await ordinary.patch()).status == 200
+    post = await harness.handler("POST", QUERY, session)
+    assert (await post.post()).status == 200
+    assert bool(harness.clients) is allowed
+
+
+@pytest.mark.parametrize("public_only", [True, False])
+async def test_websocket_transport_guards_user_destinations(
+    monkeypatch: pytest.MonkeyPatch, public_only: bool
+) -> None:
+    """A marked config cannot reach an internal address, literal or resolved; operator configs connect as before."""
+    seen: list[str] = []
+
+    async def serve(request: web.Request) -> web.StreamResponse:
+        seen.append(request.path)
+        raise web.HTTPNotFound()
+
+    app = web.Application()
+    app.router.add_get("/mcp", serve)
+    monkeypatch.setattr(egress.aiohttp, "ThreadedResolver", _FakeDNS)
+    async with TestServer(app, host="127.0.0.1") as server:
+        for host in ["127.0.0.1", "internal.example"] if public_only else ["127.0.0.1"]:
+            config = integration.MCPServerConfig(name="x", url=f"ws://{host}:{server.port}/mcp", transport="websocket")
+            if public_only:
+                setattr(config, PUBLIC_ONLY_ATTR, True)
+            with pytest.raises(MCPConnectionError) as raised:
+                await WebSocketMCPSession(config, logging.getLogger("ws-test")).connect()
+            # A refused literal raises EgressBlocked; a refused DNS answer is wrapped by aiohttp.
+            cause = raised.value.__context__
+            assert isinstance(getattr(cause, "os_error", cause), egress.EgressBlocked) is public_only
+    assert seen == ([] if public_only else ["/mcp"])
+
+
+async def test_websocket_transport_refuses_internal_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A redirect from an admitted address to an internal one is refused on the hop."""
+    seen: list[str] = []
+
+    async def serve(request: web.Request) -> web.StreamResponse:
+        seen.append(request.path)
+        raise web.HTTPFound("http://169.254.169.254/latest")
+
+    app = web.Application()
+    app.router.add_get("/mcp", serve)
+    # Let the first hop reach the local test server while the redirect target stays judged as it is.
+    check = egress.check_url
+    monkeypatch.setattr(egress, "check_url", lambda url: None if "127.0.0.1" in str(url) else check(url))
+    async with TestServer(app, host="127.0.0.1") as server:
+        config = integration.MCPServerConfig(name="x", url=str(server.make_url("/mcp")), transport="websocket")
+        setattr(config, PUBLIC_ONLY_ATTR, True)
+        with pytest.raises(MCPConnectionError, match="egress refused"):
+            await WebSocketMCPSession(config, logging.getLogger("ws-test")).connect()
+    assert seen == ["/mcp"]

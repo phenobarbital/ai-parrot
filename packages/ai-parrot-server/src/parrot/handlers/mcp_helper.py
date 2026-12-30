@@ -25,13 +25,16 @@ from typing import Any, Dict, List
 from aiohttp import web
 from navconfig.logging import logging
 from navigator.views import BaseView
+from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.decorators import is_authenticated, user_session
 from navigator_session import get_session
 from pydantic import ValidationError
 
+from parrot.auth.eval_context import build_eval_context
 from parrot.auth.session_identity import resolve_user_id
 from parrot.handlers import session_mcp
 from parrot.handlers.mcp_persistence import MCPPersistenceService
+from parrot.handlers.navigator_access import authorize_protected_action, filter_protected_resources
 from parrot.handlers.scope import get_scope_resolver
 from parrot.handlers.vault_utils import (
     delete_vault_credential,
@@ -116,6 +119,20 @@ async def _get_tool_manager(request: web.Request, agent_id: str) -> ToolManager:
     return ToolManager()
 
 
+async def _is_mcp_server_permitted(request: web.Request, name: str) -> bool:
+    """Apply the PBAC MCP server filter to one server name, failing closed."""
+    return bool(
+        await session_mcp.filter_mcp_servers(
+            request,
+            [{"name": name}],
+            admit=filter_protected_resources,
+            build_context=lambda: build_eval_context(request),
+            resource_type=ResourceType.MCP,
+            logger=logger,
+        )
+    )
+
+
 # ---------------------------------------------------------------------------
 # MCPHelperHandler — catalog and activation
 # ---------------------------------------------------------------------------
@@ -153,11 +170,16 @@ class MCPHelperHandler(BaseView):
         Returns:
             200 JSON with registered tool names.
             400 if params validation fails.
-            403 if the tenant tooling policy refuses the server.
+            403 if the caller may not configure the agent or use the server, the
+            tenant tooling policy refuses it, or its destination is not public.
             502 if the MCP server fails to connect.
             503 if the request scope cannot be resolved.
             500 on Vault or config-build errors.
         """
+        # Same gate as PATCH, before anything of the request is read.
+        agent_id = self.request.match_info.get("agent_id", "")
+        await authorize_protected_action(self.request, action="agent:configure", resource_name=agent_id)
+
         try:
             user_id = _get_user_id_from_handler(self)
         except web.HTTPUnauthorized as exc:
@@ -179,8 +201,6 @@ class MCPHelperHandler(BaseView):
             validated_params = _registry.validate_params(req.server, req.params)
         except ValueError as exc:
             return self.error(str(exc), status=400)
-
-        agent_id = self.request.match_info.get("agent_id", "")
 
         # Separate secret params from non-secret params
         desc = _registry.get_server(req.server)
@@ -215,6 +235,15 @@ class MCPHelperHandler(BaseView):
                 status=400,
             )
 
+        if not await _is_mcp_server_permitted(self.request, req.server):
+            return self.json_response(
+                {"message": f"MCP server '{req.server}' is not permitted."}, status=403
+            )
+        if not session_mcp.valid_account_id(req.server, factory_kwargs):
+            return self.json_response(
+                {"message": f"Destination of MCP server '{req.server}' is not permitted."}, status=403
+            )
+
         try:
             candidate = factory_fn(**factory_kwargs)
         except Exception as exc:
@@ -244,6 +273,18 @@ class MCPHelperHandler(BaseView):
         if mcp_config is None:
             return self.json_response(
                 {"message": f"MCP server '{req.server}' is not permitted."}, status=403
+            )
+
+        if mcp_config.name != req.server and not await _is_mcp_server_permitted(self.request, mcp_config.name):
+            return self.json_response(
+                {"message": f"MCP server '{req.server}' is not permitted."}, status=403
+            )
+        # A user-chosen destination must be public. Operator-registered servers replace the candidate.
+        if mcp_config is candidate and not await session_mcp.admit_destination(
+            req.server, factory_kwargs, candidate
+        ):
+            return self.json_response(
+                {"message": f"Destination of MCP server '{req.server}' is not permitted."}, status=403
             )
 
         # --- Duplicate-activation guard ---

@@ -657,37 +657,14 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         """
         if not mcp_server_configs:
             return mcp_server_configs
-
-        # Admission only (identity, scopes, PDP); MCP servers are their own resource type.
-        await filter_protected_resources(self.request, action="tool:execute", resource_names=())
-        try:
-            named = []
-            for cfg in mcp_server_configs:
-                name = cfg.get("name") if isinstance(cfg, dict) else getattr(cfg, "name", None)
-                if isinstance(name, str) and name not in ("", "*"):
-                    named.append((name, cfg))
-            if not named:
-                return []
-            eval_ctx = await self._build_eval_context()
-            if eval_ctx is None:
-                raise RuntimeError("Evaluation context is missing")
-            evaluator = self.request.app["abac"].evaluator
-            filtered = evaluator.filter_resources(
-                eval_ctx, ResourceType.MCP, [name for name, _ in named], "tool:execute"
-            )
-            allowed = filtered.allowed
-            if not isinstance(allowed, (list, tuple, set, frozenset)) or not all(
-                isinstance(name, str) for name in allowed
-            ):
-                raise TypeError("Malformed PDP filter result")
-        except Exception as exc:  # noqa: BLE001 - never connect to an unfiltered server
-            self.logger.error("PBAC MCP server filtering failed (fail-closed): %s", type(exc).__name__)
-            raise web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable") from exc
-
-        permitted = [cfg for name, cfg in named if name in allowed]
-        if len(permitted) != len(mcp_server_configs):
-            self.logger.info("PBAC filtered %d MCP servers for user", len(mcp_server_configs) - len(permitted))
-        return permitted
+        return await session_mcp.filter_mcp_servers(
+            self.request,
+            mcp_server_configs,
+            admit=filter_protected_resources,
+            build_context=self._build_eval_context,
+            resource_type=ResourceType.MCP,
+            logger=self.logger,
+        )
 
     async def _session_identity(self) -> Optional["PermissionContext"]:
         """Identity ``agent.session()`` evaluates instead of the HTTP session (FEAT-975).
@@ -2117,6 +2094,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
                 # Build MCP config and register on ToolManager
                 factory_kwargs = {**config.params, **secret_params}
+                if not session_mcp.valid_account_id(config.server_name, factory_kwargs):
+                    self.logger.warning("MCP restore: destination of '%s' refused, skipping", config.server_name)
+                    continue
                 candidate = factory_fn(**factory_kwargs)
                 # Factories may accept aliases. The registry slug grants no permission
                 # to connect to a different or already occupied server name.
@@ -2126,6 +2106,12 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     continue
                 mcp_config = session_mcp.resolve_preference(candidate, self.request.app, tenant, user_id)
                 if mcp_config is None:
+                    continue
+                # Operator-registered servers replace the candidate and are exempt.
+                if mcp_config is candidate and not await session_mcp.admit_destination(
+                    config.server_name, factory_kwargs, candidate
+                ):
+                    self.logger.warning("MCP restore: destination of '%s' refused, skipping", config.server_name)
                     continue
                 tools = await session_mcp.connect_server(tool_manager, mcp_config)
                 occupied.add(mcp_config.name)

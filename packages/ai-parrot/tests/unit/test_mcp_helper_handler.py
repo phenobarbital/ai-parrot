@@ -36,8 +36,20 @@ def _make_mock_request(
     req.json = AsyncMock(return_value=body or {})
     req.session = session or {}
     resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(tenant=None)))
-    req.app = {"scope_resolver": resolver}
+    evaluator = SimpleNamespace(filter_resources=lambda context, kind, names, action: SimpleNamespace(allowed=names))
+    req.app = {"scope_resolver": resolver, "abac": SimpleNamespace(evaluator=evaluator)}
     return req
+
+
+@pytest.fixture(autouse=True)
+def _grant_access():
+    """Simulate Navigator identity and PDP admission; denials are covered by the integration tests."""
+    with (
+        patch("parrot.handlers.mcp_helper.authorize_protected_action", new_callable=AsyncMock),
+        patch("parrot.handlers.mcp_helper.filter_protected_resources", new_callable=AsyncMock),
+        patch("parrot.handlers.mcp_helper.build_eval_context", new_callable=AsyncMock, return_value=object()),
+    ):
+        yield
 
 
 def _make_handler(
@@ -257,6 +269,7 @@ class TestMCPHelperHandlerPost:
         handler = _make_handler(MCPHelperHandler, req)
 
         mock_config = MagicMock()
+        mock_config.name = "perplexity"
         mock_factory_fn = MagicMock(return_value=mock_config)
         patched_map = dict(get_factory_map())
         patched_map["perplexity"] = mock_factory_fn
@@ -291,7 +304,9 @@ class TestMCPHelperHandlerPost:
         )
         handler = _make_handler(MCPHelperHandler, req)
 
-        mock_factory_fn = MagicMock(return_value=MagicMock())
+        mock_config = MagicMock()
+        mock_config.name = "perplexity"
+        mock_factory_fn = MagicMock(return_value=mock_config)
         patched_map = {"perplexity": mock_factory_fn}
 
         with (
@@ -322,7 +337,9 @@ class TestMCPHelperHandlerPost:
         )
         handler = _make_handler(MCPHelperHandler, req)
 
-        mock_factory_fn = MagicMock(return_value=MagicMock())
+        mock_config = MagicMock()
+        mock_config.name = "perplexity"
+        mock_factory_fn = MagicMock(return_value=mock_config)
         patched_map = {"perplexity": mock_factory_fn}
 
         with (
