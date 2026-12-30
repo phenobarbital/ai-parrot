@@ -94,9 +94,9 @@ comm-center = [
 ]
 
 # Passkey (WebAuthn) sign-in for the Admin UI (FEAT-772): navigator-auth's
-# PasskeyAuth backend + py_webauthn. 0.28.9 is the first release shipping it.
+# PasskeyAuth backend + py_webauthn. Floor 1.1.1 matches the core (see there).
 passkey = [
-    "navigator-auth[passkey]>=0.28.9",
+    "navigator-auth[passkey]>=1.1.1,<2",
 ]
 
 # Aggregator: all server extras

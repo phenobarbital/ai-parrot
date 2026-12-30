@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
+import json
+
 import pytest
 from aiohttp import web
 from navigator_session.data import SessionData
@@ -14,6 +16,22 @@ from parrot.memory.file import FileConversationMemory
 from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
 from parrot.tools import tool
 from parrot.tools.manager import ToolManager
+from parrot.auth.permission import build_principal_context
+
+
+@pytest.fixture(autouse=True)
+def navigator_grants(monkeypatch):
+    """These tests cover A2UI transport: grant every action unless a test lists it in the returned set."""
+    denied: set[str] = set()
+
+    async def _authorize(request, *, action, resource_name):
+        if action in denied:
+            raise web.HTTPForbidden(reason="Access denied")
+        return build_principal_context(principal="u-1", channel="a2ui")
+
+    monkeypatch.setattr("parrot.handlers.a2ui.authorize_protected_action", _authorize)
+    monkeypatch.setattr("parrot.handlers.agent.authorize_protected_action", _authorize)
+    return denied
 
 
 @web.middleware
@@ -237,3 +255,36 @@ class TestRouting:
             json={"query": "hi", "user_id": "u-1", "session_id": "sess-3"},
         )
         assert r.status != 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["agent:chat", "tool:execute"])
+async def test_denied_action_runs_no_tool(client, navigator_grants, monkeypatch, action):
+    """Neither a refused agent nor a refused tool may reach the tool body."""
+    calls: list[str] = []
+    tool_manager = client.app["_test_agent"].tool_manager
+    tool = tool_manager.get_tool("get_weather")
+    original = tool.function
+
+    def _spy(location: str) -> str:
+        calls.append(location)
+        return original(location)
+
+    monkeypatch.setattr(tool, "function", _spy)
+    navigator_grants.add(action)
+
+    response = await client.post(
+        "/api/v1/agents/test-agent/a2ui", data=json.dumps(_call_agent_function()), params=_auth_params()
+    )
+
+    assert response.status == 403
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_event_stream_requires_agent_chat(client, navigator_grants):
+    navigator_grants.add("agent:chat")
+
+    response = await client.get("/api/v1/agents/test-agent/a2ui", params=_auth_params())
+
+    assert response.status == 403

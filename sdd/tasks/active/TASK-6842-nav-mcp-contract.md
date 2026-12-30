@@ -93,7 +93,7 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 ### `packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py` (MODIFY)
 
 ```python
-# AFTER — `async def test_request_identity_requires_membership() -> None:` en packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py (alta de TASK-6826)
+# AFTER — `async def test_request_identity_requires_membership(` (firma multilínea con fixtures) en packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py (alta de TASK-6826)
 # occurrences: 1 prevista al integrar la dependencia. Verificar con grep -Fxc antes de editar.
 # El archivo no existe en la base. Si cambia la firma, reconciliar con la tarea creadora.
 async def test_delegated_mount_session_isolation() -> None:

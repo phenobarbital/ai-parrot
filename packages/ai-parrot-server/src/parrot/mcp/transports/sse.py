@@ -29,6 +29,7 @@ class SseMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
         self.runner = None
         self.site = None
         self.sessions: Dict[str, asyncio.Queue] = {}
+        self._session_owners: Dict[str, str] = {}
         self._external_setup = parent_app is not None
         self.app.router.add_post(self.base_path, self._handle_http_request)
         # Alias GET on base path to the SSE stream for clients that connect at /mcp
@@ -106,8 +107,13 @@ class SseMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
             return auth_response
 
         session_id = self._get_session_id(request)
+        owner = self._session_owner(request)
+        if self._session_owners.get(session_id, owner) != owner:
+            self.logger.warning("Refusing a live session id presented by another principal")
+            session_id = str(uuid.uuid4())
         queue: asyncio.Queue = asyncio.Queue()
         self.sessions[session_id] = queue
+        self._session_owners[session_id] = owner
         self.logger.info("SSE client connected: %s", session_id)
 
         response = web.StreamResponse(
@@ -120,13 +126,13 @@ class SseMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
             },
         )
 
-        await response.prepare(request)
-        # Send endpoint event (Standard MCP)
-        await response.write(self._format_sse_event(self.base_path, event="endpoint"))
-        # Send connection event (Legacy/Compat)
-        await response.write(self._format_sse_event({"type": "connected", "session": session_id}, event="connection"))
-
         try:
+            await response.prepare(request)
+            # Send endpoint event (Standard MCP)
+            await response.write(self._format_sse_event(self.base_path, event="endpoint"))
+            # Send connection event (Legacy/Compat)
+            await response.write(self._format_sse_event({"type": "connected", "session": session_id}, event="connection"))
+
             while True:
                 try:
                     message = await asyncio.wait_for(queue.get(), timeout=15)
@@ -149,7 +155,10 @@ class SseMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
         except (asyncio.CancelledError, ConnectionResetError, ConnectionError):
             self.logger.info("SSE client disconnected: %s", session_id)
         finally:
-            self.sessions.pop(session_id, None)
+            # A reconnection may already have replaced this entry: never remove the new one.
+            if self.sessions.get(session_id) is queue:
+                self.sessions.pop(session_id)
+                self._session_owners.pop(session_id, None)
             with contextlib.suppress(Exception):
                 await response.write_eof()
 
@@ -179,6 +188,12 @@ class SseMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
             params = data.get("params", {})
             request_id = data.get("id")
             session_id = request.headers.get("X-Session-Id") or request.query.get("session")
+            owner = self._session_owner(request)
+            if self._session_owners.get(session_id, owner) != owner:
+                self.logger.warning("Refusing a request for another principal's session")
+                return web.json_response({"error": "forbidden"}, status=403)
+            # The only stream this response may reach: one opened while the request runs is another caller's.
+            queue = self.sessions.get(session_id)
 
             self.logger.info("SSE HTTP request: %s (session %s)", method, session_id or 'none')
 
@@ -225,7 +240,8 @@ class SseMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
                     }
                 }
 
-            await self._push_to_session(session_id, response)
+            if queue is not None and self.sessions.get(session_id) is queue:
+                await self._push_to_session(session_id, response)
             return web.json_response(response)
 
         except Exception as e:

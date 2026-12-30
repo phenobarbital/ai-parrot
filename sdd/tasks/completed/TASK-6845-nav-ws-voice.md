@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6843
@@ -198,4 +198,14 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6845
+- Feature: navigator-auth-1
+- Implementation SHA: cfe9c943d09e27eb49885e9d79b0ce87bdb5dc76
+- Closed at (UTC): 2026-12-29T20:36:01+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 385s · Tokens: 171980 total. Audio inside an open turn and idle sockets are rechecked only at the next turn; live IdP run not done; 2 older lint findings in voice/handler.py |

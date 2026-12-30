@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6836
@@ -176,4 +176,14 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6843
+- Feature: navigator-auth-1
+- Implementation SHA: 5f3533337c85e18887ae45521e26b5ecb03d9f56
+- Closed at (UTC): 2026-12-29T20:20:12+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (codex gpt-6.2-sol stopped on the M3 client-resource gap, issue:5a354ef8d09f) · Duration: 560s · Tokens: 219655 total. Formatter skipped core/ws_auth.py (out_of_scope). 78 older stream test failures outside the task list; formdesigner audio_ws: issue:dd186321343e |

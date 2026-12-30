@@ -15,9 +15,12 @@ instances and require `_pctx_var` to already be published, which is
 import json
 
 import pytest
+from aiohttp import web
+from parrot.auth.context import _pctx_var
 from parrot.auth.permission import PermissionContext, UserSession
+from parrot.mcp.agent_mount import AgentMCPMount
 from parrot.mcp.agent_tools import build_exposure_set, mcp_tool
-from parrot.mcp.config import MCPServerConfig
+from parrot.mcp.config import AgentMCPMountConfig, MCPServerConfig
 from parrot.mcp.principal_guard import PBACGuard, resource_for, resource_from_aggregate
 from parrot.mcp.transports.streamable_http import StreamableHttpMCPServer
 from pydantic import BaseModel
@@ -167,3 +170,145 @@ class TestPBACGuard:
     async def test_permitted_call_executes_and_returns_result(self, guard, ok_pctx):
         resp = await guard.tools_call({"name": "forecast", "arguments": {"q": "x"}}, ok_pctx)
         assert resp.get("isError") in (False, None)
+
+
+class _BotManager:
+    def __init__(self):
+        self.bots = {"finance": _FinanceAgent()}
+
+    def get_bots(self) -> dict:
+        return dict(self.bots)
+
+
+class _Grants:
+    """Mutable resolver: denies any resource listed in `denied`."""
+
+    def __init__(self):
+        self.denied: set[str] = set()
+
+    async def can_execute(self, pctx, resource: str, required_permissions) -> bool:
+        return resource not in self.denied
+
+
+def _mounted(resolver, policy_filter=None):
+    bots = _BotManager()
+    config = AgentMCPMountConfig(agents=["finance"], resource_server_url="https://h/x", aggregate_enabled=True)
+    mount = AgentMCPMount(bots, config, pbac_resolver=resolver, policy_filter=policy_filter)
+    mount.setup(web.Application())
+    return mount, bots
+
+
+async def _views(mount) -> tuple[list[str], list[str], list[str]]:
+    """Return the direct list, aggregate list and catalog resource as bare tool names."""
+    direct = mount._servers["finance"]
+    listed = await direct.handle_tools_list({})
+    aggregated = await mount._servers["__aggregate__"].handle_tools_list({})
+    try:
+        read = await direct.handle_resources_read({"uri": "agent://finance/tools"})
+        catalog = json.loads(read["contents"][0]["text"])["tools"]
+    except ValueError:
+        catalog = []
+    return (
+        sorted(t["name"] for t in listed["tools"]),
+        sorted(t["name"].removeprefix("finance__") for t in aggregated["tools"]),
+        sorted(catalog),
+    )
+
+
+async def _calls(mount, tool: str = "forecast") -> list[bool]:
+    """Call `tool` by both names and return each `isError`."""
+    results = []
+    for server, name in (("finance", tool), ("__aggregate__", f"finance__{tool}")):
+        resp = await mount._servers[server].handle_tools_call({"name": name, "arguments": {"q": "x"}})
+        results.append(bool(resp.get("isError")))
+    return results
+
+
+def _publish(pctx: PermissionContext) -> None:
+    """Publish `pctx`; each async test runs in its own context copy, so nothing leaks."""
+    _pctx_var.set(pctx)
+
+
+_BOTH = ["forecast", "restricted_tool"]
+
+
+class TestMountGrant:
+    async def test_grant_revoked_after_list(self):
+        grants = _Grants()
+        mount, _ = _mounted(grants.can_execute)
+        _publish(_pctx("u"))
+        assert await _views(mount) == (_BOTH, _BOTH, _BOTH)
+        assert await _calls(mount) == [False, False]
+
+        grants.denied.add(resource_for("finance", "forecast"))
+        assert await _calls(mount) == [True, True]
+        only = ["restricted_tool"]
+        assert await _views(mount) == (only, only, only)
+
+    async def test_agent_denial_hides_everything(self):
+        grants = _Grants()
+        grants.denied.add("mcp:agent:finance")
+        mount, _ = _mounted(grants.can_execute)
+        _publish(_pctx("u"))
+        direct = mount._servers["finance"]
+        assert await _views(mount) == ([], [], [])
+        assert await _calls(mount) == [True, True]
+        assert await direct.handle_resources_list({}) == {"resources": []}
+        with pytest.raises(ValueError):
+            await direct.handle_resources_read({"uri": "agent://finance/identity"})
+
+    @pytest.mark.parametrize(
+        ("scopes", "listed", "error"),
+        [((), [], True), (("read",), [], True), (("write",), [], False), (("read", "write"), _BOTH, False)],
+    )
+    async def test_delegated_scopes(self, scopes, listed, error):
+        mount, _ = _mounted(_Grants().can_execute)
+        pctx = _pctx("u")
+        pctx.extra.update(credential_type="oauth", client_id="c", scopes=frozenset(scopes))
+        _publish(pctx)
+        assert await _views(mount) == (listed, listed, listed)
+        assert await _calls(mount) == [error, error]
+
+    async def test_custom_filter_narrows_every_surface_and_fails_closed(self):
+        mount, _ = _mounted(_Grants().can_execute, policy_filter=lambda agent, tool: tool != "forecast")
+        _publish(_pctx("u"))
+        only = ["restricted_tool"]
+        assert await _views(mount) == (only, only, only)
+        assert await _calls(mount) == [True, True]
+
+        def _broken(agent, tool):
+            raise RuntimeError("boom")
+
+        broken, _ = _mounted(_Grants().can_execute, policy_filter=_broken)
+        assert await _views(broken) == ([], [], [])
+        assert await _calls(broken) == [True, True]
+
+    async def test_custom_filter_cannot_widen_and_no_resolver_denies(self):
+        mount, _ = _mounted(None, policy_filter=lambda agent, tool: True)
+        _publish(_pctx("u"))
+        assert await _views(mount) == ([], [], [])
+        assert await _calls(mount) == [True, True]
+
+    @pytest.mark.parametrize("answer", ["yes", RuntimeError("boom")])
+    async def test_bad_resolver_answer_denies(self, answer):
+        def _resolver(pctx, resource, required_permissions):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        mount, _ = _mounted(_resolver)
+        _publish(_pctx("u"))
+        assert await _views(mount) == ([], [], [])
+        assert await _calls(mount) == [True, True]
+
+    async def test_reload_keeps_the_same_decision(self):
+        grants = _Grants()
+        grants.denied.add(resource_for("finance", "forecast"))
+        mount, bots = _mounted(grants.can_execute)
+        _publish(_pctx("u"))
+        bots.bots["finance"] = _FinanceAgent()
+        only = ["restricted_tool"]
+        read = await mount._servers["finance"].handle_resources_read({"uri": "agent://finance/tools"})
+        assert json.loads(read["contents"][0]["text"])["tools"] == only
+        assert await _views(mount) == (only, only, only)
+        assert await _calls(mount) == [True, True]

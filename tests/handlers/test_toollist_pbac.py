@@ -1,7 +1,15 @@
-"""Unit tests for ToolList PBAC filtering (TASK-713)."""
-import pytest
+"""Unit tests for ToolList PBAC filtering (TASK-713, FEAT-1089)."""
+
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_auth.conf import AUTH_BEARER_CONTEXT_KEY
+from navigator_session.conf import SESSION_OBJECT
+
+from parrot.auth.permission import PermissionContext, UserSession
 
 def _fake_resolver(mapping, host=None):
     """Fake ToolkitResolver exposing ``mapping`` (slug -> dotted path) plus optional host (walk/host) entries."""
@@ -15,6 +23,38 @@ def _fake_resolver(mapping, host=None):
     return resolver
 
 
+def _identity_patches(context_user: str = "user"):
+    """Validated identity and a usable evaluation context; the PDP itself is the handler's double."""
+    context = PermissionContext(session=UserSession(user_id=context_user, tenant_id="acme", roles=frozenset()))
+    return (
+        patch("parrot.handlers.navigator_access.navigator_request_identity", AsyncMock(return_value=context)),
+        patch(
+            "parrot.handlers.navigator_access.build_eval_context",
+            AsyncMock(return_value=SimpleNamespace(userinfo={"username": context_user}, user=None)),
+        ),
+    )
+
+
+@pytest.fixture
+def validated_identity():
+    """Apply the identity doubles for one test."""
+    identity, evaluation = _identity_patches()
+    with identity, evaluation:
+        yield
+
+
+def _request(evaluator, *, scopes: list[str] | None = None, has_pdp: bool = True):
+    """A real aiohttp request carrying the PDP, and delegated scopes when given."""
+    app = web.Application()
+    if has_pdp:
+        app["abac"] = SimpleNamespace(evaluator=evaluator)
+    request = make_mocked_request("GET", "/api/v1/catalog", app=app)
+    request[SESSION_OBJECT] = {"session": {}}  # read by the ``user_session`` view decorator
+    if scopes is not None:
+        request[AUTH_BEARER_CONTEXT_KEY] = {"scopes": scopes}
+    return request
+
+
 class TestToolListPBAC:
     """Tests for ToolList.get() PBAC filtering."""
 
@@ -25,141 +65,121 @@ class TestToolListPBAC:
         handler = MagicMock(spec=ToolList)
         handler.logger = MagicMock()  # instance attr — not on class spec, must be set explicitly
 
-        session = MagicMock()
-        session.get = MagicMock(return_value={
-            "username": "user", "groups": ["engineering"],
-            "roles": [], "programs": [],
-        })
-        handler.request = MagicMock()
-        handler.request.session = session
-
-        if has_pdp:
-            mock_result = MagicMock()
-            mock_result.allowed = allowed_tools  # None = all allowed, list = filter
-            mock_evaluator = MagicMock()
-            mock_evaluator.filter_resources = MagicMock(return_value=mock_result)
-            mock_pdp = MagicMock()
-            mock_pdp._evaluator = mock_evaluator
-            handler.request.app.get = MagicMock(return_value=mock_pdp)
-        else:
-            handler.request.app.get = MagicMock(return_value=None)
-
-        handler._get_pbac_evaluator = ToolList._get_pbac_evaluator.__get__(
-            handler, ToolList
+        evaluator = MagicMock()
+        # None = every candidate allowed; a list = exactly those names.
+        evaluator.filter_resources = MagicMock(
+            side_effect=lambda _ctx, _type, names, _action: SimpleNamespace(
+                allowed=list(names) if allowed_tools is None else allowed_tools
+            )
         )
-        handler._build_eval_context = ToolList._build_eval_context.__get__(
-            handler, ToolList
-        )
+        handler.request = _request(evaluator, has_pdp=has_pdp)
+        handler.evaluator = evaluator
+
         handler.get = ToolList.get.__get__(handler, ToolList)
         handler.json_response = MagicMock(return_value={"status": 200})
         handler.error = MagicMock(return_value={"status": 400})
 
         return handler
 
+    @staticmethod
+    async def _get(handler, tools: dict):
+        """Run ``get()`` over the given catalog."""
+        with patch("parrot.handlers.bots.get_toolkit_resolver", return_value=_fake_resolver(tools)):
+            return await handler.get()
+
     @pytest.mark.asyncio
-    async def test_get_no_pbac_returns_all(self):
-        """get() returns all tools when PDP absent (fail-open)."""
+    async def test_get_no_pbac_returns_all(self, validated_identity):
+        """Without a PDP no tool is listed (503)."""
         handler = self._make_handler(has_pdp=False)
 
-        mock_tools = {"tool_a": "path.a", "tool_b": "path.b"}
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await self._get(handler, {"tool_a": "path.a", "tool_b": "path.b"})
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', False), \
-             patch('parrot.handlers.bots.get_toolkit_resolver', return_value=_fake_resolver(mock_tools)):
-            await handler.get()
-
-        handler.json_response.assert_called_once()
-        result = handler.json_response.call_args[0][0]
-        assert "tools" in result
-        assert len(result["tools"]) == 2
+        handler.json_response.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_get_filters_denied_tools(self):
+    async def test_get_filters_denied_tools(self, validated_identity):
         """get() filters out tools denied by PBAC."""
-        handler = self._make_handler(has_pdp=True, allowed_tools=["tool_a"])
+        handler = self._make_handler(allowed_tools=["tool_a", "not_in_catalog"])
 
-        mock_tools = {"tool_a": "path.a", "tool_b": "path.b"}
+        await self._get(handler, {"tool_a": "path.a", "tool_b": "path.b"})
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
-             patch('parrot.handlers.bots._ResourceType', MagicMock(TOOL='TOOL')), \
-             patch('parrot.handlers.bots.get_toolkit_resolver', return_value=_fake_resolver(mock_tools)):
-            await handler.get()
-
-        handler.json_response.assert_called_once()
-        result = handler.json_response.call_args[0][0]
-        # Only tool_a should be in the response
-        assert "tool_a" in result["tools"]
-        assert "tool_b" not in result["tools"]
+        assert set(handler.json_response.call_args[0][0]["tools"]) == {"tool_a"}
+        assert handler.evaluator.filter_resources.call_args[0][3] == "tool:list"
 
     @pytest.mark.asyncio
-    async def test_get_empty_tools(self):
+    async def test_get_empty_tools(self, validated_identity):
         """get() handles empty tool list gracefully."""
-        handler = self._make_handler(has_pdp=True)
+        handler = self._make_handler()
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots.get_toolkit_resolver', return_value=_fake_resolver({})):
-            await handler.get()
+        await self._get(handler, {})
 
-        handler.json_response.assert_called_once()
-        result = handler.json_response.call_args[0][0]
-        assert result["tools"] == {}
+        assert handler.json_response.call_args[0][0]["tools"] == {}
 
     @pytest.mark.asyncio
-    async def test_get_evaluator_error_fails_open(self):
-        """get() returns all tools when evaluator raises (fail-open)."""
-        handler = self._make_handler(has_pdp=True)
-        handler.request.app.get.return_value._evaluator.filter_resources.side_effect = (
-            RuntimeError("Evaluator crashed")
-        )
+    async def test_get_evaluator_error_fails_open(self, validated_identity):
+        """An evaluator failure is a 503, never an unfiltered catalog."""
+        handler = self._make_handler()
+        handler.evaluator.filter_resources.side_effect = RuntimeError("Evaluator crashed")
 
-        mock_tools = {"tool_a": "path.a", "tool_b": "path.b"}
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await self._get(handler, {"tool_a": "path.a", "tool_b": "path.b"})
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
-             patch('parrot.handlers.bots._ResourceType', MagicMock(TOOL='TOOL')), \
-             patch('parrot.handlers.bots.get_toolkit_resolver', return_value=_fake_resolver(mock_tools)):
-            # Should NOT raise — fail-open on evaluator errors
-            await handler.get()
-
-        handler.json_response.assert_called_once()
-        result = handler.json_response.call_args[0][0]
-        # All tools returned (fail-open)
-        assert len(result["tools"]) == 2
+        handler.json_response.assert_not_called()
+        handler.error.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_get_deny_all_returns_empty(self):
-        """get() returns empty tools dict when evaluator returns allowed=[] (deny all).
+    async def test_tool_list_failed_evaluation(self, validated_identity) -> None:
+        """A malformed result does not release the catalog either."""
+        handler = self._make_handler()
+        handler.evaluator.filter_resources.side_effect = None
+        handler.evaluator.filter_resources.return_value = SimpleNamespace()
 
-        Regression test for the `or tool_names` bug: an empty allowed list must
-        mean "deny all", NOT fall back to "allow all".
-        """
-        handler = self._make_handler(has_pdp=True, allowed_tools=[])  # deny all
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await self._get(handler, {"tool_a": "path.a"})
 
-        mock_tools = {"tool_a": "path.a", "tool_b": "path.b"}
+        handler.json_response.assert_not_called()
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
-             patch('parrot.handlers.bots._ResourceType', MagicMock(TOOL='TOOL')), \
-             patch('parrot.handlers.bots.get_toolkit_resolver', return_value=_fake_resolver(mock_tools)):
-            await handler.get()
+    @pytest.mark.asyncio
+    async def test_get_anonymous_is_unauthorized(self) -> None:
+        """A request without Navigator evidence is 401, not a wrapped 400."""
+        handler = self._make_handler()
 
-        handler.json_response.assert_called_once()
-        result = handler.json_response.call_args[0][0]
-        assert result["tools"] == {}, "deny-all must return empty dict, not all tools"
+        with pytest.raises(web.HTTPUnauthorized):
+            await self._get(handler, {"tool_a": "path.a"})
+
+        handler.error.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_get_delegated_without_read_is_forbidden(self, validated_identity) -> None:
+        """A delegated token needs read to list tools."""
+        handler = self._make_handler()
+        handler.request = _request(handler.evaluator, scopes=["default"])
+
+        with pytest.raises(web.HTTPForbidden):
+            await self._get(handler, {"tool_a": "path.a"})
+
+    @pytest.mark.asyncio
+    async def test_get_deny_all_returns_empty(self, validated_identity):
+        """allowed=[] means deny all; the catalog is not repopulated."""
+        handler = self._make_handler(allowed_tools=[])
+
+        await self._get(handler, {"tool_a": "path.a", "tool_b": "path.b"})
+
+        assert handler.json_response.call_args[0][0]["tools"] == {}, "deny-all must return empty dict, not all tools"
 
 
 class TestToolListHostEntries:
     """Pins ``ToolList.get`` behaviour on dev (F7): host/walk entries are never listed, built-ins are."""
 
     @pytest.mark.asyncio
-    async def test_host_and_walk_entries_are_not_listed(self):
-        handler = TestToolListPBAC()._make_handler(has_pdp=False)
+    async def test_host_and_walk_entries_are_not_listed(self, validated_identity):
+        handler = TestToolListPBAC()._make_handler()
         resolver = _fake_resolver(
             {"tool_a": "path.a"},
             host={"acme_declared": ("plugins.tools.a.A", "host"), "acme_walked": (None, "walk")},
         )
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', False), \
-             patch('parrot.handlers.bots.get_toolkit_resolver', return_value=resolver):
+        with patch("parrot.handlers.bots.get_toolkit_resolver", return_value=resolver):
             await handler.get()
 
         tools = handler.json_response.call_args[0][0]["tools"]
@@ -167,19 +187,18 @@ class TestToolListHostEntries:
         assert tools["tool_a"] == {"tool_name": "tool_a", "module_path": "path.a"}
 
     @pytest.mark.asyncio
-    async def test_builtin_entries_are_listed_from_their_class(self):
+    async def test_builtin_entries_are_listed_from_their_class(self, validated_identity):
         from parrot.tools.resolver import ToolkitEntry
 
         class Fake:
             name = "wiki_tool"
             __doc__ = "A wiki."
 
-        handler = TestToolListPBAC()._make_handler(has_pdp=False)
+        handler = TestToolListPBAC()._make_handler()
         resolver = MagicMock()
         resolver.entries.return_value = [ToolkitEntry(slug="wiki", dotted_path=None, source="builtin")]
         resolver.resolve.return_value = Fake
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', False), \
-             patch('parrot.handlers.bots.get_toolkit_resolver', return_value=resolver):
+        with patch("parrot.handlers.bots.get_toolkit_resolver", return_value=resolver):
             await handler.get()
 
         tools = handler.json_response.call_args[0][0]["tools"]
