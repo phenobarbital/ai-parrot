@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1031 — Reliable Ledger Issue Closure and Claim Recovery
 **Spec**: `sdd/specs/ledger-issue-closure-reliability.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6473
@@ -805,4 +805,18 @@ Run the declared existing checker/smoke suite and verify each changed document a
 
 ## Completion Note
 
-Pending implementation; populated by the deterministic finalizer after evidence validation.
+- Task: TASK-6474
+- Feature: ledger-issue-closure-reliability
+- Implementation SHA: 1c7c63877d20031cce3ec77ba8c21422bf917ea4
+- Closed at (UTC): 2026-12-30T11:30:24+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| limitation | A launch_pending claim binding has no automatic exit; a permanently failed launch needs a manual owner decision. |
+| preexisting_reds | test_worker_notification_protocol: 2 tests expect a push step that sdd-worker.md no longer had before this task. |
+| review | Self-review only, no independent reviewer. |
+| seat_summary | Host session, Claude Sonnet 5.6, /sdd-start |
+| validation | Task validation commands: 197 passed. Merge tier: 1 failed (test_wheel_only_foreign_repo, new argv placeholders, scenario owned by TASK-6475). Validation ran on the tree before the commit was split; the tree is identical. |

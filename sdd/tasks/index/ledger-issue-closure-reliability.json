@@ -248,7 +248,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -258,8 +258,8 @@
       "parallelism_notes": "Consumes the complete nine-action CLI from TASK-6473 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and its dependency APIs; owns only the 22 workflow/worker documents and packaged twins (four of them host-applied from a host session) and the four document-contract tests that pin their text.",
       "assigned_to": null,
       "started_at": "2026-12-30T10:57:55+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6474-ledger-closure-workflow-wiring.md",
+      "completed_at": "2026-12-30T11:30:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6474-ledger-closure-workflow-wiring.md",
       "acceptance_criteria": [
         "AC12",
         "AC13",
@@ -270,7 +270,8 @@
         "AC21",
         "AC22",
         "AC23"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6475",
