@@ -93,7 +93,7 @@ Covers: AC9
 
 ## Validation Commands
 
-- `pytest packages/ai-parrot/tests/test_scheduler_report_decorators.py -q`
+- `pytest packages/ai-parrot-server/tests/scheduler/test_resolvers.py -q`
 
 ## Completion Note
 

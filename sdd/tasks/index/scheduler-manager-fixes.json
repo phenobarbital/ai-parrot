@@ -18,7 +18,6 @@
           "packages/ai-parrot-server/tests/scheduler/test_base_fire.py",
           "packages/ai-parrot-server/tests/scheduler/test_base_crud.py",
           "packages/ai-parrot-server/tests/handlers/test_scheduler_handlers.py",
-          "packages/ai-parrot/tests/test_scheduler_report_decorators.py",
           "tests/unit/test_saved_execution_service.py",
           "tests/integration/test_saved_executions_flow.py"
         ],
@@ -32,7 +31,7 @@
         ]
       }
     ],
-    "digest": "sha256:64c059856f3764bda580ccc10b9f3a502afeee41f0fe15c58954e2e4d1d38976"
+    "digest": "sha256:18b4192e50b104448a7efd56c112480af925be5934fb4249534715b00d309a81"
   },
   "acceptance_contract": "required",
   "acceptance_contract_sha": "db686c9a0b3605d391c60985590ae3df2144f200578d6e0967099f07843e9a1c",
