@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6888, TASK-6898
@@ -238,4 +238,14 @@ Skip email checks in ledger and experience exports. Warn for terms there and alw
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6899
+- Feature: private-sdd-research
+- Implementation SHA: e115d437ed2957c90c1214af41e95f1861cdad1f
+- Closed at (UTC): 2026-12-30T01:10:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 679s · Tokens: n/a |
