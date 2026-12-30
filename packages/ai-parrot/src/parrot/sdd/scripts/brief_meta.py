@@ -18,6 +18,7 @@ from typing import Any, Literal, Sequence
 import yaml
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
+from parrot.knowledge.wiki.ledger.resolution_models import IssueResolution
 from parrot.sdd.config import SddConfig, load_sdd_config, worktree_root_setting
 from parrot.sdd.scripts.sdd_meta import WorktreePlan
 
@@ -283,7 +284,7 @@ def write_brief_index(
 
     Args:
         meta: Validated metadata which supplies the index header.
-        tasks: Partial task records containing ``id``, ``slug``, ``title``, and ``file``.
+        tasks: Partial task records with identity, file and optional discovery and resolution fields.
         worktree_root: Root directory in which the brief artifacts are written.
         max_severity: Highest severity from the issues feeding ``decide_review_profile``.
         kinds: Ledger issue kinds feeding ``decide_review_profile``.
@@ -305,6 +306,7 @@ def write_brief_index(
         "claim_actor": meta.claim_actor,
         "tasks": [],
     }
+    resolutions: dict[str, dict[str, Any]] = {}
     for task in tasks:
         entry = {
             "id": task["id"],
@@ -324,7 +326,24 @@ def write_brief_index(
             "completed_at": task.get("completed_at", None),
             "file": task["file"],
         }
+        if "discovered_from" in task:
+            entry["discovered_from"] = task["discovered_from"]
+        supplied = task.get("issue_resolutions", {})
+        if not isinstance(supplied, dict):
+            raise ValueError(f"{task['id']}: issue_resolutions must be an object keyed by issue ID")
+        for issue_id, assertion in supplied.items():
+            if not isinstance(assertion, dict):
+                raise ValueError(f"{task['id']}: invalid assertion for {issue_id!r}")
+            resolution = IssueResolution.model_validate({"issue_id": issue_id, **assertion})
+            if resolution.issue_id != issue_id:
+                raise ValueError(f"{task['id']}: assertion key {issue_id!r} does not match the issue ID")
+            normalized = resolution.model_dump(mode="json")
+            if issue_id in resolutions and resolutions[issue_id] != normalized:
+                raise ValueError(f"conflicting assertions for {issue_id!r}")
+            resolutions[issue_id] = normalized
         header["tasks"].append(entry)
+    if resolutions:
+        header["issue_resolutions"] = resolutions
 
     path = Path(worktree_root) / meta.index_path
     path.parent.mkdir(parents=True, exist_ok=True)
