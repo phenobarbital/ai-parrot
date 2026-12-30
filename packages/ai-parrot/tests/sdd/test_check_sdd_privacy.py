@@ -124,7 +124,7 @@ def test_email_allowlist_and_versions() -> None:
     clean = [
         ("sdd/specs/doc.md", 1, "a@sample.example b@sample.test c@sample.invalid"),
         ("sdd/specs/doc.md", 2, "users.noreply.github.com noreply@anthropic.com git@host"),
-        ("sdd/specs/doc.md", 3, "pkg@1.0.0.js"),
+        ("sdd/specs/doc.md", 3, "pkg@1.0.0.js pkg@1 pkg@1.2.3-rc.1 pkg@2.0.0-beta.2"),
     ]
     blocked = [("sdd/specs/doc.md", 4, "person@private.example.invalid-domain")]
     assert guard.scan_lines(clean, terms=[], secrets=[]) == []

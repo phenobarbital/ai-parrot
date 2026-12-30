@@ -133,7 +133,8 @@ def _allowed_email(local: str, domain: str) -> bool:
     if domain.endswith((".example.com", ".example.net", ".example.org", ".example", ".test", ".invalid", ".localhost")):
         return True
     # Package metadata commonly uses ``name@1.2.3.js``; it is not an email address.
-    return re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}(?:\.js)?", domain) is not None
+    version = r"[0-9]+(?:\.[0-9]+){0,2}(?:-(?:alpha|beta|rc|dev|pre|preview|next|canary)(?:\.?[0-9]+)?)?"
+    return re.fullmatch(version + r"(?:\.js)?", domain) is not None
 
 
 def _has_disallowed_email(text: str) -> bool:
