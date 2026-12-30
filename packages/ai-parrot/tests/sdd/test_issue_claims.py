@@ -218,7 +218,9 @@ class TestClaimRecovery:
         assert active.detail == "active_owner"
         monkeypatch.undo()
 
-    def test_claim_cli_dry_run_and_owner_mode_validation(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_claim_cli_dry_run_and_owner_mode_validation(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """Claim actions use one JSON report and reject conflicting recovery modes before mutation."""
         binding_file = tmp_path / "binding.json"
         binding_file.write_text(json.dumps(_binding().model_dump(mode="json")), encoding="utf-8")

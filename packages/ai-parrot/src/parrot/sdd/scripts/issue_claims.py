@@ -31,9 +31,7 @@ def _storage(repo_root: Path) -> tuple[Path, Path, ClosureStore]:
 
 def _canonical_json(value: object) -> bytes:
     """Encode a claim record in the same canonical form as ClosureStore."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode(
-        "utf-8"
-    )
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
 
 
 def _binding_bytes(binding: ClaimBinding) -> bytes:
@@ -325,9 +323,7 @@ async def release_claim(
     async with store._binding_lock(issue_id, expected_revision):
         expected = await service.issue_expectation(issue_id)
         if expected.lifecycle_event_id != expected_revision or expected.status != "claimed":
-            return GuardedMutationResult(
-                outcome="conflict", event_id=None, detail="claim revision or status changed"
-            )
+            return GuardedMutationResult(outcome="conflict", event_id=None, detail="claim revision or status changed")
         pending = await _pending_closure(store, issue_id)
         if pending:
             from parrot.sdd.scripts.issue_closure import retry_closures

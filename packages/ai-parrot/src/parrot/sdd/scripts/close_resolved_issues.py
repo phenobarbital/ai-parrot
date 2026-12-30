@@ -18,7 +18,12 @@ import yaml
 from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.test_scope.verdict import verdict_from_json
-from parrot.knowledge.wiki.ledger.resolution_models import ClaimBinding, ClosureValidation, IssueResolution, ResolutionPlan
+from parrot.knowledge.wiki.ledger.resolution_models import (
+    ClaimBinding,
+    ClosureValidation,
+    IssueResolution,
+    ResolutionPlan,
+)
 from parrot.sdd.config import load_sdd_config
 
 _ISSUE_RE = re.compile(r"issue:[0-9a-f]{12}")
@@ -928,7 +933,7 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
             "action": action,
             "status": "pending" if pending else "audited",
             "audits": rows,
-        }, 4 if pending else 0
+        }, (4 if pending else 0)
 
     if action == "release-claim":
         if args.reviewed_orphan and args.owner_binding:
