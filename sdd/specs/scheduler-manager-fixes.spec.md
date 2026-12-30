@@ -60,7 +60,7 @@ let a caller run another tenant's crew.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:d7a87ed1d37844022439d7dd0edc63b027a6903557cbe5220c33d134c8bf7eb2 evaluation_digest=sha256:f1ec26d2ab4fda8013707dd073d83fd2953445261e9182d309b7c9ed118cf65a rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:53cb7f4a7a269a13d31fe0950e73e5019ec6a9f96b1fccb4751c10477e6e3f17 evaluation_digest=sha256:3652558c842d70f069fc25fbb1ccb2ca1d37407c5d4e0ad155a1b01fd7304c74 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -75,8 +75,7 @@ which already normalizes `None` to `"global"`. The agent and service resolvers a
 session.
 
 `SchedulerJobsHandler` validates the tenant in force with the crew handlers' `resolve_session_tenant()`: on `POST`
-when the body declares a tenant; on an update `PATCH` when the body changes `tenant` or any `target_*` field and the
-resulting schedule has a tenant. A mismatch is that helper's 400; an unresolvable tenant in SaaS mode is its 403.
+when the body declares a tenant; on every update `PATCH`, for both the declared and the stored tenant. A mismatch is that helper's 400; an unresolvable tenant in SaaS mode is its 403.
 
 The report variable name uses `chatbot_id` only when it was supplied (`_chatbot_id_explicit`, the rule
 `memory_key_id` applies), then `agent_id`, then `name`. An object without that flag keeps its `chatbot_id`.
@@ -176,7 +175,7 @@ Totals: 3 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 | `test_resolver_without_tenant_keyword_still_works` | M1 | old-signature resolver, schedule without tenant |
 | `test_schedule_execution` | M1 | the execution's tenant is stored |
 | `test_post_foreign_tenant_rejected` | M2 | 400 and the manager is not called |
-| `test_patch_foreign_tenant_rejected` | M2 | declared tenant, and retargeting another tenant's schedule |
+| `test_patch_foreign_tenant_rejected` | M2 | declared tenant, and any update of another tenant's schedule |
 | `test_report_env_without_explicit_chatbot_id` | M3 | a real bot with no `chatbot_id` reads its variable |
 | `test_report_env_explicit_chatbot_id_wins` | M3 | explicit id keeps precedence |
 
@@ -209,7 +208,7 @@ Existing `StubBotManager`, `_handler` and `mock_scheduler_manager` helpers in th
 - [ ] **AC3** Scheduling a saved execution stores the execution's tenant in the schedule.
 - [ ] **AC4** A schedule without a tenant resolves as before, including through a resolver whose `resolve()` has no `tenant` keyword.
 - [ ] **AC5** `POST` of a schedule whose declared tenant differs from the session's tenant returns 400 and creates nothing.
-- [ ] **AC6** A `PATCH` that sets another tenant, or changes the target of a schedule owned by another tenant, is rejected with 400 and changes nothing.
+- [ ] **AC6** A `PATCH` that sets another tenant, or updates a schedule owned by another tenant, is rejected with 400 and changes nothing.
 - [ ] **AC7** A bot created without a `chatbot_id` gets its report time from the variable named after its `agent_id`.
 - [ ] **AC8** A bot with an explicit `chatbot_id` still gets its report time from the variable named after that id.
 - [ ] **AC9** The two wiki pages in §10 describe the new behaviour.
@@ -286,6 +285,8 @@ Verified against: 3d89049411
 - On a host without `PARROT_SAAS_MODE` and with no tenant in the session, the caller's tenant is `"global"`, so
   declaring any other tenant is now a 400. The crew handlers already behave this way.
 - PR #2477 (FEAT-1078) edits the lines around `base.py:1003`; whichever merges second has a small textual conflict.
+- A crew definition whose own tenant differs from the requested one is treated as missing: the legacy Redis key lets
+  the name `acme:sales` reach acme's crew from the default tenant.
 - A host-registered crew (`register_target(kind="crew")`) still wins over the tenant lookup, as before.
 
 ### External Dependencies
@@ -296,7 +297,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:d7a87ed1d37844022439d7dd0edc63b027a6903557cbe5220c33d134c8bf7eb2 evaluation_digest=sha256:f1ec26d2ab4fda8013707dd073d83fd2953445261e9182d309b7c9ed118cf65a rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:53cb7f4a7a269a13d31fe0950e73e5019ec6a9f96b1fccb4751c10477e6e3f17 evaluation_digest=sha256:3652558c842d70f069fc25fbb1ccb2ca1d37407c5d4e0ad155a1b01fd7304c74 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -341,10 +342,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/scheduler-manager-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:f1ec26d2ab4fda8013707dd073d83fd2953445261e9182d309b7c9ed118cf65a",
+  "evaluation_digest": "sha256:3652558c842d70f069fc25fbb1ccb2ca1d37407c5d4e0ad155a1b01fd7304c74",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:d7a87ed1d37844022439d7dd0edc63b027a6903557cbe5220c33d134c8bf7eb2",
+  "input_digest": "sha256:53cb7f4a7a269a13d31fe0950e73e5019ec6a9f96b1fccb4751c10477e6e3f17",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -398,4 +399,5 @@ Status: skipped (no accepted exploration document; the spec comes from ledger is
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-30 | Jesus Lara | Initial draft from `issue:93db42a9e418` and `issue:c16ea76d7037` |
+| 0.3 | 2026-12-30 | Jesus Lara | After review: AC6 covers every update; crew tenant re-checked after lookup |
 | 0.2 | 2026-12-30 | Jesus Lara | Validation Contract: drop `test_scheduler_report_decorators.py`; six of its tests already fail on `dev` |

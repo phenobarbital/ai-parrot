@@ -123,6 +123,6 @@ Covers: AC5, AC6, AC10
 
 **Completed by**: /sdd-fix inline session
 **Date**: 2026-12-30
-**Notes**: POST checks the declared tenant; PATCH that touches tenant or target_* checks both the declared and the stored tenant. Stored is checked too, so clearing another tenant's tenant is also rejected.
+**Notes**: POST checks the declared tenant; every update PATCH checks both the declared and the stored tenant. Stored is checked too, so clearing another tenant's tenant is also rejected.
 
 **Deviations from spec**: none
