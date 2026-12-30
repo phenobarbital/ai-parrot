@@ -140,6 +140,14 @@ def verdict_from_json(payload: Mapping[str, object]) -> ValidationVerdict:
 
 ## Implementation Notes
 
+**Owner decision (2026-12-30, spec 0.4 §2): verdict artifact.** `validate_closure_evidence` requires, for a
+non-documentation change, exactly one artifact with `media_type` `application/vnd.parrot.closure-verdict+json`.
+Resolve its `relative_path` under the worktree (reject symlinks and escapes), check size and SHA-256, and parse
+`{"schema_version": 1, "head_sha": ..., "verdict": ...}`. Require its `head_sha` and `verdict` to equal
+`validation.head_sha` and `validation.verdict`, then apply `verdict_from_json`. A documentation-only check with
+`verdict: null` needs no such artifact. This task consumes the file and does not produce it (TASK-6474 does).
+`ResolutionPlan.repository` is the symlink-resolved `git rev-parse --path-format=absolute --git-common-dir`.
+
 **Inline and signed evidence (§2).** Recognize only the canonical worktree-relative
 `sdd/state/.brief/<run_id>/closure.index.json` with `type: inline`, `feature_id: inline:<run_id>` (UUID),
 `base_branch`, `claim_actor`, nonempty `ledger_issues`, `tasks: []` and `issue_resolutions`.
@@ -310,11 +318,3 @@ Use the test scaffolds in the per-file blueprint. Complete the assertions and fi
 ## Completion Note
 
 Pending implementation; populated by the deterministic finalizer after evidence validation.
-
-### Blocked (2026-12-30, execution 50675c76) — owner decision needed
-
-No code was written. Spec §2 item 6 requires the hashed validation verdict to be bound to the HEAD the tests ran on.
-The verdict artifact carries the normalized verdict only; the per-task test record (`test_scope/report.py`) carries
-`head_sha` without a verdict reference and is keyed by task, so it cannot serve the inline lane.
-Decide what binds them: (a) `ClosureValidation.head_sha` + `checked_files` blob checks are sufficient, or
-(b) the host writes a verdict artifact that includes `head_sha` (name the task that produces it).

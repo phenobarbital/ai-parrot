@@ -128,6 +128,11 @@ def _gh(wt: Path, endpoint: str, *, patch: bool = False) -> str:
 
 ## Implementation Notes
 
+**Owner decision (2026-12-30, spec 0.4 §2).** Record repository identity as the symlink-resolved
+`git rev-parse --path-format=absolute --git-common-dir` and reject a stored operation whose identity differs from
+the current repository. Snapshot the verdict artifact (`application/vnd.parrot.closure-verdict+json`) with the
+other evidence at prepare, so confirm and retry never read the worktree.
+
 **Final history (FEAT-1059).** Signing is the host workflow's job. Never disable protection here.
 At prepare, read the effective Git marker `parrot-sdd.signingDeferred` (absent is normal) and resolve
 HEAD. Block on a true marker, unreadable state or a change during preparation. Check every implementing

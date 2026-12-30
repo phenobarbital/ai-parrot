@@ -92,6 +92,15 @@ class ExecutionEvidenceStore:
 
 ## Implementation Notes
 
+**Owner decision (2026-12-30, spec 0.4 §2): repository identity** is the symlink-resolved
+`git rev-parse --path-format=absolute --git-common-dir`. `prepare` requires `intent.repository` to equal it for
+`repo_root`. `load` verifies the stored identity is covered by the operation ID; the coordinator compares it with
+the repository it runs in.
+**Evidence store limits.** `ClosureStore` enforces the manifest and artifact size caps before calling
+`put_artifact`, and takes its own nonblocking `flock` for receipts and bindings. Without `fcntl` it fails closed
+before writing. The blocking lock inside `put_artifact` is acceptable off the event loop; do not modify
+`evidence.py`.
+
 Snapshot inline assertions, issue provenance and the verified final commit identities in the immutable
 intent before acknowledging preparation. A retry must survive removal of both the temporary inline index
 and the worktree. A different signed HEAD creates a distinct operation with separate pins. Never replace
@@ -222,13 +231,3 @@ Use the test scaffolds in the per-file blueprint. Complete the assertions and fi
 ## Completion Note
 
 Pending implementation; populated by the deterministic finalizer after evidence validation.
-
-### Blocked (2026-12-30, execution 50675c76) — owner decision needed
-
-No code was written. Spec §2 makes "repository identity" part of `operation_id` and requires rejecting a wrong
-repository ID, but no document defines the string. Suggested: the resolved
-`git rev-parse --path-format=absolute --git-common-dir` path (stable across linked worktrees and their removal;
-not stable if the clone is moved). The alternative is the normalized `origin` URL.
-Second concern raised by the coder, solvable inside this task: `ExecutionEvidenceStore.put_artifact` uses a blocking
-`flock` (none without `fcntl`) and enforces no size limit, so `ClosureStore` must check limits and take its own
-nonblocking lock. Confirm that this satisfies spec §2.

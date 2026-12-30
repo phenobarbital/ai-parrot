@@ -177,6 +177,14 @@ No runtime symbols are imported. Existing document anchors and template usage ar
 
 ## Implementation Notes
 
+**Owner decision (2026-12-30, spec 0.4 §2): the closeout step writes the verdict artifact.** Before `prepare`,
+every host copy must: record `git rev-parse HEAD`; run `parrot sdd tests select ... --verdict --fresh` for the
+tier the closeout already requires; stop if HEAD moved or a tracked file changed; write
+`{"schema_version": 1, "head_sha": <HEAD>, "verdict": <that JSON>}` to an untracked file inside the worktree; and
+reference it from the validation file's `artifacts` with `media_type`
+`application/vnd.parrot.closure-verdict+json`, worktree-relative `relative_path`, size and SHA-256. Verify the
+selector flags against the installed CLI. Never synthesize or edit a verdict.
+
 **Required ordering for every source and installed copy (§2).**
 
 - For an inline fast fix, choose a fresh UUID before binding, with execution key `inline:<run_id>`.
