@@ -459,18 +459,43 @@ async def test_mixed_rejected_save_restores_warm_catalog(
     assert (await setup.patch()).status == 200
     session["bot_dataset_context"] = "previous"
     catalog = session["bot_dataset_manager"]
+    entry = catalog._datasets["before"]
+    frame, source, pending = object(), object(), object()
+    catalog._catalog_applied = {"hidden": "previous"}
+    catalog._policy_hidden = {"hidden": entry}
+    catalog._pending_descriptors = [pending]
+    catalog._semantic_aliases.add("before")
+    catalog._semantic_bindings["before"] = source
+    entry._frame_slots["user"] = (frame, None)
+    entry._semantic_published["user"] = frame
     previous = dict(session.session_data())
     names = set(catalog._datasets)
     harness.storage.save_session.return_value = False
     mixed = {"dataset_context": None, "query_slugs": ["after"], "mcp_servers": []}
     rejected = await harness.handler("PATCH", mixed, session)
-    rejected._filter_datasets_for_user = AsyncMock(return_value=[])
+
+    async def synchronize(manager: Any) -> list[str]:
+        """Simulate a catalog refresh and semantic invalidation during the mixed PATCH."""
+        await rejected.user_objects_handler._sync_catalog_datasources(manager, [], "test")
+        manager._invalidate_semantic_frames({"before"})
+        manager._semantic_aliases.clear()
+        manager._semantic_bindings.clear()
+        return []
+
+    rejected._filter_datasets_for_user = synchronize
     with pytest.raises(web.HTTPServiceUnavailable):
         await rejected.patch()
     assert session["bot_dataset_context"] == "previous"
     assert session.session_data() == previous and not session.is_changed
     assert session["bot_dataset_manager"] is catalog
     assert set(catalog._datasets) == names == {"before"}
+    assert catalog._catalog_applied == {"hidden": "previous"}
+    assert catalog._policy_hidden["hidden"] is entry
+    assert catalog._pending_descriptors == [pending]
+    assert catalog._semantic_aliases == {"before"}
+    assert catalog._semantic_bindings["before"] is source
+    assert not catalog._semantic_frame_generations and not catalog._semantic_worker_dirty
+    assert entry._frame_slots["user"][0] is frame and entry._semantic_published["user"] is frame
 
 
 async def test_revoked_descriptor_shadows_saved_preference(
@@ -524,3 +549,73 @@ async def test_preference_without_descriptor_obeys_current_policy(
     post = await harness.handler("POST", QUERY, session)
     assert (await post.post()).status == 200
     assert not harness.clients
+
+
+def _alias_preferences(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, name: str, url: str
+) -> None:
+    """Install two saved factory names resolving to the same actual server."""
+    harness.bot.enable_mcp_restore = True
+    saved = [UserMCPServerConfig(user_id="user", agent_id="bot", server_name=slug) for slug in ("first", "second")]
+    monkeypatch.setattr(handlers._MCPPersistenceService, "load_user_mcp_configs", AsyncMock(return_value=saved))
+    monkeypatch.setattr("parrot.security.vault_utils.get_vault_keyring", lambda: object())
+
+    def factory() -> integration.MCPServerConfig:
+        return integration.MCPServerConfig(name=name, url=url)
+
+    monkeypatch.setattr(handlers, "_get_factory_map", lambda: {"first": factory, "second": factory})
+
+
+@pytest.mark.parametrize(
+    ("tenant", "name", "denied", "allowed"),
+    [(None, "alias", True, False), (None, "host", False, False),
+     (None, "alias", False, True), ("tenant", "alias", False, True)],
+)
+async def test_factory_alias_policy_and_deduplication(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch,
+    tenant: str | None, name: str, denied: bool, allowed: bool,
+) -> None:
+    """Check PBAC and host policy against the factory result, then connect a granted alias once."""
+    harness.tenant = tenant
+    if denied:
+        harness.denied.add(name)
+    _alias_preferences(harness, monkeypatch, name, "https://example.org/sse")
+    post = await harness.handler("POST", QUERY, session)
+    output = json.loads((await post.post()).body)["output"]
+    assert (f"mcp_{name}_ping" in output) is allowed
+    assert [client.config.name for client in harness.clients] == ([name] if allowed else [])
+    for client in harness.clients:
+        client.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize("proxy_only", [False, True])
+async def test_inherited_server_name_is_reserved(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, proxy_only: bool
+) -> None:
+    """An inherited server takes precedence over a prior descriptor and a saved alias at other endpoints."""
+    initial = await harness.handler("PATCH", DIRECT, session)
+    assert (await initial.patch()).status == 200
+    shared = harness.bot.tool_manager
+    await shared.add_mcp_server(integration.MCPServerConfig(name="weather", url="https://shared.example/mcp"))
+    try:
+        if proxy_only:
+            harness.bot.tool_manager = shared.clone()
+        proxy = shared.get_tool("mcp_weather_ping")
+        rejected = await harness.handler("PATCH", DIRECT, session)
+        with pytest.raises(web.HTTPForbidden):
+            await rejected.patch()
+        listing = await harness.handler("GET", {}, session)
+        assert not json.loads((await listing.get()).body)["mcp_servers"]
+        post = await harness.handler("POST", QUERY, session)
+        assert "mcp_weather_ping" in json.loads((await post.post()).body)["output"]
+        _alias_preferences(harness, monkeypatch, "weather", "https://example.org/sse")
+        fresh = SessionData(data={SESSION_ID: uuid4().hex, SESSION_KEY: uuid4().hex, "user_id": "user"})
+        post = await harness.handler("POST", QUERY, fresh)
+        assert "mcp_weather_ping" in json.loads((await post.post()).body)["output"]
+        assert len(harness.clients) == 2
+        assert harness.clients[-1].call_tool.await_count == 2
+        harness.clients[-1].disconnect.assert_not_awaited()
+        assert shared.get_tool("mcp_weather_ping") is proxy
+        assert shared.list_mcp_servers() == ["weather"]
+    finally:
+        await shared.disconnect_all_mcp()

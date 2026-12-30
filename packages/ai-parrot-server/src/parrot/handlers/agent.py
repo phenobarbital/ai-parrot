@@ -1700,6 +1700,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
     async def _authorized_mcp_servers(
         self,
+        agent: AbstractBot,
         servers: list[session_mcp.SessionServer],
         tenant: str | None,
         user_id: str,
@@ -1708,6 +1709,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
     ) -> list[dict[str, Any]]:
         """Check PBAC before resolving any host configuration, including on cold sessions."""
         allowed = await self._filter_mcp_servers_for_user(servers)
+        inherited = session_mcp.inherited_names(getattr(agent, "tool_manager", None))
+        allowed = [server for server in allowed if server.name not in inherited]
         configs = session_mcp.resolve_servers(allowed, self.request.app, tenant, user_id, writing=writing)
         if writing and len(configs) != len(servers):
             raise web.HTTPForbidden(reason="MCP configuration is not permitted")
@@ -1734,12 +1737,14 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             await self._add_session_mcp_servers(agent, request_session, manager, configs)
         if getattr(agent, "enable_mcp_restore", False):
             # A denied descriptor must still shadow a saved preference of the same name.
-            scope = {"tenant": tenant, "reserved_names": {entry.name for entry in descriptors}}
+            reserved = session_mcp.inherited_names(getattr(agent, "tool_manager", None))
+            reserved.update(entry.name for entry in descriptors)
+            scope = {"tenant": tenant, "reserved_names": reserved}
             await self._restore_user_mcp_servers(
                 tool_manager=manager,
                 request_session=request_session,
                 agent_name=agent.name,
-                **(scope if descriptors or tenant is not None else {}),
+                **(scope if reserved or tenant is not None else {}),
             )
         return manager
 
@@ -1761,7 +1766,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if updates is not None or getattr(agent, "enable_mcp_restore", False):
             key, tenant = await self._mcp_scope(request_session, agent, user_id)
         if updates is not None:
-            configs = await self._authorized_mcp_servers(updates, tenant, user_id, writing=True)
+            configs = await self._authorized_mcp_servers(agent, updates, tenant, user_id, writing=True)
             # Stage ordinary tools and overrides too. A failed connection or CAS must leave
             # the previous manager, marker and configuration untouched.
             staged_keys = (key, manager_key, config_key, marker_key)
@@ -1987,9 +1992,10 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             [{"name": config.server_name} for config in saved_configs]
         )
         allowed_names = {server["name"] for server in allowed_servers}
-        allowed_names.difference_update(reserved_names or ())
+        occupied = set(reserved_names or ())
         if isinstance(tool_manager, ToolManager):
-            allowed_names.difference_update(tool_manager.list_mcp_servers())
+            occupied.update(session_mcp.inherited_names(tool_manager))
+        allowed_names.difference_update(occupied)
         saved_configs = [config for config in saved_configs if config.server_name in allowed_names]
         if not saved_configs:
             return
@@ -2038,12 +2044,18 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
                 # Build MCP config and register on ToolManager
                 factory_kwargs = {**config.params, **secret_params}
-                mcp_config = session_mcp.resolve_preference(
-                    factory_fn(**factory_kwargs), config.server_name, self.request.app, tenant, user_id
-                )
+                candidate = factory_fn(**factory_kwargs)
+                # Factories may accept aliases. The registry slug grants no permission
+                # to connect to a different or already occupied server name.
+                if candidate.name in occupied:
+                    continue
+                if candidate.name != config.server_name and not await self._filter_mcp_servers_for_user([candidate]):
+                    continue
+                mcp_config = session_mcp.resolve_preference(candidate, self.request.app, tenant, user_id)
                 if mcp_config is None:
                     continue
                 tools = await session_mcp.connect_server(tool_manager, mcp_config)
+                occupied.add(mcp_config.name)
                 self.logger.info(
                     "MCP restore: restored '%s' with %d tool(s) for user='%s'",
                     config.server_name,
@@ -2942,7 +2954,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 key = session_mcp.session_mcp_key(request_session, agent, user_id, scope.tenant)
                 descriptors = session_mcp.read_servers(request_session, key)
                 if descriptors or getattr(agent, "enable_mcp_restore", False):
-                    configs = await self._authorized_mcp_servers(descriptors, scope.tenant, user_id)
+                    configs = await self._authorized_mcp_servers(agent, descriptors, scope.tenant, user_id)
                     user_tool_manager = await self._request_mcp_tools(
                         turn_scope, agent, request_session, user_tool_manager, configs, scope.tenant, descriptors
                     )
@@ -3582,7 +3594,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 return self.error("Agent not found.", status=404)
             key, tenant = await self._mcp_scope(request_session, agent, user_id)
             descriptors = session_mcp.read_servers(request_session, key)
-            configs = await self._authorized_mcp_servers(descriptors, tenant, user_id) if descriptors else []
+            configs = await self._authorized_mcp_servers(agent, descriptors, tenant, user_id) if descriptors else []
             mcp_servers_list = [{"name": cfg["name"], "connected": False} for cfg in configs]
 
             return self.json_response(

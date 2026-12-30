@@ -145,14 +145,13 @@ def resolve_servers(
 
 
 def resolve_preference(
-    config: MCPServerConfig, name: str, app: Any, tenant: str | None, user_id: str
+    config: MCPServerConfig, app: Any, tenant: str | None, user_id: str
 ) -> MCPServerConfig | None:
     """Check the factory's actual destination after PBAC and vault hydration, before opening a client."""
+    name = config.name
     policy = get_tenant_tooling_policy(app)
     if tenant is None and not policy.apply_to_global and name not in policy.mcp_servers:
         return config
-    if config.name != name:
-        return None
     subject = ToolingSubject(tenant=tenant, agent_id=None, actor=user_id, phase="execute")
     # Keep secrets out of the endpoint check. Any local execution options must still be rejected.
     target = {
@@ -227,3 +226,12 @@ def session_manager(base: ToolManager, shared: ToolManager | None, *, clone: boo
         for name in stale:
             base.unregister_tool(name)
     return base
+
+
+def inherited_names(manager: ToolManager | None) -> set[str]:
+    """Reserve shared clients and proxies, including those inherited by clones without a client registry."""
+    if manager is None:
+        return set()
+    names = set(manager.list_mcp_servers())
+    names.update(tool.server_name for tool in manager.get_tools() if isinstance(tool, MCPToolProxy))
+    return names

@@ -102,11 +102,27 @@ class UserObjectsHandler:
             }
 
         previous = {key: session[key] for key in keys()}
-        catalogs = [
-            (manager, dict(manager._datasets), set(manager._inherited_names))
-            for manager in previous.values()
-            if isinstance(manager, DatasetManager)
-        ]
+        # Catalog synchronization changes fingerprints, hidden entries and retry queues
+        # together. Keep the indexes consistent without copying user frames or live sources.
+        indexes = {
+            "_datasets", "_inherited_names", "_catalog_applied", "_policy_hidden", "_pending_descriptors",
+            "_snapshot_seeds", "_file_entries", "_filter_defs", "df_guide",
+        }
+        catalogs = []
+        semantic_slots = []
+        for manager in previous.values():
+            if not isinstance(manager, DatasetManager):
+                continue
+            state = {
+                name: value.copy() if isinstance(value, (dict, set, list)) else value
+                for name, value in vars(manager).items()
+                if name in indexes or name.startswith("_semantic_")
+            }
+            catalogs.append((manager, state))
+            for alias in manager._semantic_bindings:
+                entry = manager._datasets.get(alias) or manager._policy_hidden.get(alias)
+                if entry is not None:
+                    semantic_slots.append((entry, entry._frame_slots.copy(), entry._semantic_published.copy()))
 
         def restore() -> None:
             # A rejected Navigator save has already disabled middleware retries.
@@ -114,9 +130,13 @@ class UserObjectsHandler:
             for key in keys() - previous.keys():
                 session.pop(key, None)
             session.update(previous)
-            for manager, datasets, inherited in catalogs:
-                manager._datasets = datasets
-                manager._inherited_names = inherited
+            for manager, state in catalogs:
+                # The catalog fingerprint index is created lazily on the first sync.
+                vars(manager).pop("_catalog_applied", None)
+                vars(manager).update(state)
+            for entry, slots, published in semantic_slots:
+                entry._frame_slots = slots
+                entry._semantic_published = published
             session.is_changed = dirty
 
         return restore
