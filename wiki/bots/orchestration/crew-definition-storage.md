@@ -91,6 +91,10 @@ mock-only or skipped live tests do not prove destructive cleanup safety.
   identities are confirmed absent from PostgreSQL.
 - Deletes commit a tombstone before cache eviction or best-effort Redis cleanup. Tombstones are not auto-purged,
   because a legacy Redis copy could otherwise become visible again.
+- The default tenant reads the pre-tenant Redis key `crew:{name}` only when the stored document records that name and
+  the `global` tenant (or no tenant). A name such as `acme:sales` spells the key of tenant acme's crew `sales`; the
+  default tenant can neither load nor delete it. Migration reports such a source as failed and the listing skips it.
+- The crew API refuses `:` in new crew names with `400`. Crews already stored with one still load, update and delete.
 - Migration retains unreadable, conflicting, concurrently changed, or cleanup-failed Redis sources for operator
   reconciliation. Never unconditionally purge them.
 - PostgreSQL updates are same-name only. Rename requests are rejected with `409` before mutation.

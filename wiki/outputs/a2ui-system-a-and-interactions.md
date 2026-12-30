@@ -16,8 +16,8 @@ vocabulary.
 **The phase gate is open for `cross-filter`.** `ENABLED_FEATURES` is `frozenset({"cross-filter", "filterbar-v2", "nested-grouping"})`
 (catalog version `1.5.0`; `1.3.0` when this paragraph was written): a fresh process offers `setFilter` and `clear`, the phase-1 events, the `interactions`
 property and `KPICard.aggregate`. TASK-5979 opened it after navigator-svelte FEAT-1075 (PR #2477, merge `48028ce6`)
-shipped the renderer interaction tests; the AC18 first-shot measurement was missed and waived by the maintainers on 5 Dec 2026
-(`sdd/state/FEAT-950/ac18-waiver.md`). Tests that pin the closed state set `ENABLED_FEATURES = frozenset()` explicitly.
+shipped the renderer interaction tests. The AC18 first-shot measurement was missed and waived by the maintainers
+on 5 Dec 2026. Tests that pin the closed state set `ENABLED_FEATURES = frozenset()` explicitly.
 
 ## Public API
 
@@ -183,7 +183,7 @@ before any hard shape check. The hard codes live in `catalog/base.py`:
 `dataModel.data.<k>` → `dataModel.<k>.rows`. An unresolvable source, empty rows, unknown lane columns and chart-only
 row sets never produce a hard finding. With the gate open `_validate_filter_params` also validates a
 `dateRange`'s `param {source, from, to}` against the declared, unlocked parameters (existing `FILTER_PARAM_*`
-codes, at most one issue per filter, `from` before `to`). See `sdd/state/FEAT-967/source-parity.md`.
+codes, at most one issue per filter, `from` before `to`).
 
 **Lowering and renderers.** `FilterBarComponent.lower` keeps the legacy `ChoicePicker` shape and adds internal
 metadata: `parrot_filter_control` and `parrot_filter_descriptor` on a v2 child and `parrot_filterbar_props` on the
@@ -531,6 +531,123 @@ only: the props never carry a colour value. The gate is `CATEGORY_TILES`, with `
 Both gates were opened together with the three FEAT-985 gates by the catalog 1.9.0 regeneration (FEAT-1091 TASK-6853),
 after navigator-svelte FEAT-1171 rendered them; the closed path is still tested by pinning the 1.8.0 gate set.
 
+## Section cards, head icon and note, ledger share total, split click (FEAT-1095, catalog 1.10.0)
+
+FEAT-1095 adds five independent gates in `_interactions.py`. `parrot-catalog` **1.10.0** opens all five in one
+`ENABLED_FEATURES` bump and `export --write` regeneration, now that `navigator-svelte` renders every piece; the
+closed-state notes below describe a gate turned off, as the gate tests do. Presentation
+props are hand-added to the component schemas (`_head.py`, `section.py`, `datatable.py`) rather than the
+`Structured*Config` models, stripped by `offered_schema` while closed, and checked with soft findings only in
+`_conformance.py`. None of the additions accept a colour value.
+
+### Section cards (`section-cards`)
+
+`Section` (`parrot.outputs.a2ui.catalog.parrot.section.SectionComponent`, gate `SECTION_CARDS = "section-cards"` in
+`GATED_COMPONENTS`, registered in `STRIP_COMPONENTS`) is a display-only card container placed on the grid like any
+widget; it declares no events. Props: `title` (required, `maxLength: 80`), optional `icon` and `meta` (via
+`head_props_schema()`), and `children` (required, 1–8 component id strings; `allowed_children = ["Chart", "DataTable",
+"KPICard", "Row"]`, so nested `Section`s fail with `UNALLOWED_CHILD` and missing ids fail with `DANGLING_CHILD`). List
+each child in at most one `Section`.
+
+- **Closed / open:** while closed, `component_offered("Section")` is `False`, omitting `Section` from the exported
+  artifact, the guide and LLM validation (`UNKNOWN_COMPONENT`). When open, `SectionComponent.lower()` emits
+  `Card(id=section.id, metadata.extensions={parrot_variant: "section", parrot_icon?: icon}) > Column > [Text(title,
+  parrot_role="title"), *child_ids]`; `BasicNode.children` accepts plain id strings that `to_components()` passes
+  through verbatim without walking or copying them (`meta` is not lowered).
+- **Renderer:** draws one card with a shared section head and lays out the referenced widgets inside (a `Row` of
+  `KPICard`s stacks one per line on phones and forms a horizontal KPI row from `sm` up), while inner charts and tables
+  keep their own data, interactions, menus and subtitles.
+
+```json
+{"id": "coverage", "component": "Section", "title": "Coverage", "icon": "tabler:map-pin",
+ "meta": {"template": "{value} stores", "aggregate": {"source": "retailers", "column": "stores", "fn": "sum"}},
+ "children": ["coverage_bars", "retailers"]}
+```
+
+### Head icon chip (`head-icon`)
+
+Gate `HEAD_ICON = "head-icon"` across `HEAD_PROP_COMPONENTS = ("Chart", "DataTable", "InfoCard", "Section")`. Prop
+(`HEAD_ICON_SCHEMA` in `parrot.outputs.a2ui.catalog.parrot._head`): `icon`, an iconify name matching
+`^[a-z0-9-]+:[a-z0-9-]+$` (`<prefix>:<name>`, never a colour; `KPICard.icon` keeps its existing free-form schema).
+
+- **Closed / open:** `offered_schema` pops `icon` while closed; `_check_head_props` soft-drops (`INVALID_PROP_VALUE`)
+  `icon` when closed or when its value does not match `_ICON_NAME_RE`.
+- **Renderer:** renders a themed icon chip beside the card or section title using the surface's theme roles.
+
+```json
+{"id": "survey_chart", "component": "Chart", "type": "bar", "x": "rating", "y": ["responses"],
+ "title": "Attendee Survey", "icon": "tabler:star"}
+```
+
+### Head data-driven note (`head-meta`)
+
+Gate `HEAD_META = "head-meta"` across `HEAD_PROP_COMPONENTS` (`Chart`, `DataTable`, `InfoCard`, `Section`). Prop
+(`HEAD_META_SCHEMA` in `parrot.outputs.a2ui.catalog.parrot._head`): `meta = {template, aggregate?}`. `template`
+(required, non-empty string, `maxLength: 40`) may use `HEAD_PLACEHOLDERS` — `{value}`, `{rows}` and `{shown}`.
+`aggregate = {source?, column, fn}` reuses `KPICard.aggregate`'s `fn` enum (`sum`, `count`, `avg`, `min`, `max`,
+`countDistinct`); `source` names a surface component id or a `/path` pointer (defaults to the component's own rows, and
+is required on `Section` because a section has no rows).
+
+- **Closed / open:** `offered_schema` pops `meta` while closed; `_check_head_props` soft-drops `meta`
+  (`INVALID_PROP_VALUE`) when closed, when `template` is empty or over 40 characters, uses an unknown placeholder, uses
+  `{value}` without `aggregate`, has an empty `aggregate.source`, or sits on a `Section` without `aggregate.source`.
+- **Renderer:** evaluates the note from the filtered rows so it updates with cross-filters and `FilterBar` selections:
+  `{value}` formats `en-US` with thousands separators and at most 2 decimals, `{rows}` is the post-filter integer row
+  count, and `{shown}` is the on-screen row count of a paged table (else `{rows}`). If the aggregate is null (missing
+  or non-numeric column, or `sum`/`avg` over zero rows), the renderer omits the whole note instead of printing `NaN`.
+
+```json
+{"id": "retailers", "component": "DataTable", "title": "Direct Coverage by Retailer", "pageSize": 10,
+ "columns": [{"name": "retailer"}, {"name": "completed", "type": "integer"}], "data": {"path": "/retailers"},
+ "meta": {"template": "Top {shown} of {value}", "aggregate": {"column": "completed", "fn": "sum"}}}
+```
+
+### Ledger total label and share-of-total column (`ledger-share-total`)
+
+Gate `LEDGER_SHARE_TOTAL = "ledger-share-total"`. Widens `DataTable.totalLabel` (string, `maxLength: 40`) to
+`style: "ledger"` tables (a ledger keeps its default `totalRow: true`), and adds `TableColumn.shareOf`
+(`$defs.TableColumn.properties.shareOf`, string naming another numeric column of the table).
+
+- **Closed / open:** while closed, `offered_schema("DataTable")` strips `TableColumn.shareOf`, `_check_share_of` drops
+  incoming `shareOf` (`UNKNOWN_PROP`), and `_check_report_table` rejects `totalLabel` on ungrouped ledgers
+  (`INVALID_PROP_VALUE`). When open, `_check_share_of` soft-drops `shareOf` (`INVALID_PROP_VALUE`) if the table is
+  neither `style: "ledger"` nor `variant: "grouped"`, or if `shareOf` names itself, a missing column, or a column whose
+  `type` is not `integer`/`number`.
+- **Renderer:** labels the ledger total row with `totalLabel`, ignores any raw data values in a `shareOf` column,
+  computes each cell as `row[base] / Σ base` across the rows **after filters** as a percentage, and prints `100%` in
+  the total cell even when rounded cells add to 99% or 101% (other percent columns remain unsummed).
+
+```json
+{"id": "retailer_ledger", "component": "DataTable", "style": "ledger", "totalLabel": "Total",
+ "data": {"path": "/retailers"},
+ "columns": [
+   {"name": "retailer", "type": "string", "title": "Retailer"},
+   {"name": "completed", "type": "integer", "title": "Total"},
+   {"name": "pct", "type": "number", "title": "% to Total", "shareOf": "completed"}
+ ]}
+```
+
+### Split-bar segment click (`split-click`)
+
+Gate `SPLIT_CLICK = "split-click"`. Allows `interactions.pointClick` on `Chart` `variant: "split"` (for clickable chart
+types in `POINT_CLICK_CHART_TYPES`), mirroring the `category-tiles` click exception in `_variant_problem`. `blankClick`
+and `drill` remain refused on `variant: "split"`.
+
+- **Closed / open:** while closed, `pointClick` on `variant: "split"` fails conformance with
+  `EVENT_NOT_EMITTED_BY_VARIANT`; when open, `pointClick` is accepted while `blankClick` (`EVENT_NOT_EMITTED_BY_VARIANT`)
+  and `drill` (`DRILL_INVALID`) stay rejected.
+- **Renderer:** emits one `pointClick` per clicked non-zero segment (and per legend item), setting `/$event/category`
+  to the segment label (the row's `x` value, or the series name when one row is split across `y` series) and
+  `/$event/value` to the segment value.
+
+```json
+{"id": "events_split", "component": "Chart", "type": "horizontalBar", "variant": "split",
+ "x": "status", "y": ["events"],
+ "interactions": {"pointClick": {"functionCall": {"call": "openOverlay",
+   "args": {"contentId": "events_by_retailer", "title": "Events by Retailer",
+            "filters": [{"column": "status", "values": [{"path": "/$event/category"}]}]}}}}}
+```
+
 ## Usage Examples
 
 ```python
@@ -573,4 +690,4 @@ scripts/a2ui/measure_first_shot.py --features cross-filter`; `--dry-run` exercis
 - [A2UI linked surfaces](a2ui-linked-surfaces.md) — the linked-canvas data model the aggregate exception refers to.
 - Spec `sdd/specs/a2ui-coverage-parity-catalog.spec.md` (FEAT-985) — the coverage / report / dashboard parity contract.
 - [Inline A2UI component routing](inline-a2ui-component-routing.md) — the inline authoring lane that hides interactions.
-- Spec `sdd/specs/a2ui-filterbar-catalog-gate.spec.md` (FEAT-967) and `sdd/state/FEAT-967/source-parity.md` — the FilterBar v2 contract and source-resolution parity cases.
+- Spec `sdd/specs/a2ui-filterbar-catalog-gate.spec.md` (FEAT-967) documents the FilterBar v2 contract and parity gate.

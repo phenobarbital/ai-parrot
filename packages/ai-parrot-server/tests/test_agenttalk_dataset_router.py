@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
 import pytest
+from parrot.auth.permission import build_principal_context
 
 import parrot.handlers.agent as agent_module
 from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent
@@ -35,7 +36,8 @@ def _new_talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
     handler._turn_auth_requirement = MagicMock(return_value=None)
     handler._format_response = MagicMock(return_value=SimpleNamespace(status=200))
     handler._user_objects_handler = SimpleNamespace(configure_dataset_manager=AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+    context = build_principal_context("user-1", channel="http", tenant_id="acme")
+    monkeypatch.setattr(agent_module, "authorize_protected_action", AsyncMock(return_value=context))
     return handler
 
 

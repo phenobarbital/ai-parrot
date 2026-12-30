@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import re
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from parrot.experts.contributions import (
 from parrot.experts.grid.loader import load_scopes
 from parrot.experts.grid.models import ScopeGrid
 from parrot.sdd.scripts.sdd_meta import normalize_project, normalize_tag, parse_taxonomy
+from parrot.sdd.scripts.worktree_environment import _directory_components_valid, research_root
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +40,7 @@ _PROMPT = (
     "<document path={path!r}>\n{text}\n</document>"
 )
 
-#: ``--feature`` becomes a directory name under ``sdd/state``, so it must be a plain feature id.
+#: ``--feature`` becomes a directory name under the research root, so it must be a plain feature id.
 _FEATURE_ID = re.compile(r"FEAT-\d+")
 
 
@@ -182,6 +184,39 @@ async def _run_scope(grid: ScopeGrid, registry: Any, prompt: str) -> dict[str, l
     return found
 
 
+def _prepare_parent(repo_root: Path, parent: Path) -> None:
+    """Create the missing components of ``parent``, checking each one before and after.
+
+    Raises:
+        ValueError: If a component is a symlink, is not a directory or resolves elsewhere.
+    """
+    primary = research_root(repo_root).parents[1]
+    component = primary
+    for part in parent.relative_to(primary).parts:
+        component /= part
+        if _directory_components_valid(primary, component, allow_missing=True):
+            component.mkdir(exist_ok=True)
+        if not _directory_components_valid(primary, component):
+            raise ValueError(f"Redirected or non-directory contribution parent: {component}")
+
+
+def _contribution_filenames(experts_found: list[str]) -> dict[str, str]:
+    """Map each expert to its own file name inside a run directory.
+
+    Raises:
+        ValueError: If an expert name is a path, or two experts would share one file.
+    """
+    names: dict[str, str] = {}
+    for expert in experts_found:
+        if expert in {"", ".", ".."} or "/" in expert or "\\" in expert:
+            raise ValueError(f"Unsafe expert name: {expert!r}")
+        filename = f"{_slug(expert)}.json"
+        if filename in names.values():
+            raise ValueError(f"Expert {expert!r} collides with another expert on {filename!r}")
+        names[expert] = filename
+    return names
+
+
 async def consult(
     *,
     repo_root: Path,
@@ -192,8 +227,14 @@ async def consult(
 ) -> list[Path]:
     """Run matching scopes' flows over a document and persist per-expert contributions.
 
+    Every matched call writes into its own new run directory under :func:`contribution_dir`, so it
+    never reads or changes the files of another run.
+
     Returns:
-        The contribution files written (empty when no scope matches).
+        The contribution files of this run only (empty when no scope matches or no expert answered).
+
+    Raises:
+        ValueError: If the destination is redirected or an expert name is unsafe.
     """
     taxonomy = parse_taxonomy(doc)
     grids = match_scopes(scopes, taxonomy.projects, taxonomy.tags)
@@ -201,7 +242,9 @@ async def consult(
         return []
     text, rel = await asyncio.to_thread(_read_doc, doc, Path(repo_root))
     digest = _digest(text)
-    out_dir = contribution_dir(repo_root, feature_id=feature_id, doc_slug=_slug(doc.name))
+    parent = contribution_dir(repo_root, feature_id=feature_id, doc_slug=_slug(doc.name))
+    await asyncio.to_thread(_prepare_parent, Path(repo_root), parent)
+    out_dir = Path(await asyncio.to_thread(tempfile.mkdtemp, dir=parent))
     # The document is untrusted data inside a delimiter: escape it so it cannot close the wrapper.
     prompt = _PROMPT.format(path=rel, text=html.escape(text, quote=False))
     merged: dict[str, list[Finding]] = {}
@@ -213,13 +256,16 @@ async def consult(
             continue
         for expert, findings in per_expert.items():
             merged.setdefault(expert, []).extend(findings)
+    filenames = _contribution_filenames(list(merged))
+    # The experts ran for a while: check the destination again before writing into it.
+    await asyncio.to_thread(_prepare_parent, Path(repo_root), out_dir)
     written: list[Path] = []
     for name, findings in merged.items():
         try:
             tier = str(registry.get(name).bundle.manifest.tier.value)
         except Exception:  # noqa: BLE001
             tier = "unknown"
-        path = out_dir / f"{_slug(name)}.json"
+        path = out_dir / filenames[name]
         save_contribution(
             path,
             Contribution(

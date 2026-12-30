@@ -66,6 +66,7 @@ class ResumePayload(BaseModel):
     session_id: str
     user_id: str
     agent_id: str
+    tenant_id: str | None = None
     channel: str
     action_payload: dict[str, Any] = Field(default_factory=dict)
 
@@ -129,6 +130,7 @@ class DeepLinkService:
         channel: str,
         action_payload: dict[str, Any],
         ttl: Optional[int] = None,
+        tenant_id: str | None = None,
     ) -> DeepLink:
         """Mint a single-use deep link for a degraded action.
 
@@ -140,6 +142,7 @@ class DeepLinkService:
             action_payload: A v1.0 ``A2UIRendererMessage`` ``action`` envelope to
                 inject on resume (server-side only) — see :class:`ResumePayload`.
             ttl: Optional TTL override (seconds).
+            tenant_id: Server-resolved tenant, required for HTTP resumes.
 
         Returns:
             A :class:`DeepLink` whose URL embeds only the opaque token id.
@@ -150,6 +153,7 @@ class DeepLinkService:
             session_id=session_id,
             user_id=user_id,
             agent_id=agent_id,
+            tenant_id=tenant_id,
             channel=channel,
             action_payload=action_payload,
         )
@@ -167,6 +171,13 @@ class DeepLinkService:
             token_id=token_id,
             expires_at=expires_at,
         )
+
+    async def peek(self, token: str) -> ResumePayload:
+        """Read the stored binding for authorization without spending a single-use token."""
+        raw = await self.redis.get(self._key(token))
+        if not raw:
+            raise DeepLinkExpiredError("This link has expired or was already used.")
+        return ResumePayload.model_validate_json(raw)
 
     async def consume(self, token: str) -> ResumePayload:
         """Consume a token exactly once, returning its server-side payload.

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from typing import Any, AsyncIterator
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from navigator_auth.abac.context import bearer_context_from_claims
+from navigator_auth.conf import AUTH_BEARER_CONTEXT_KEY, AUTH_MECHANISM_KEY
+from navigator_session.conf import SESSION_OBJECT
 
 from parrot.cli.events import ToolFinished, ToolStarted
 from parrot.cli.loaders import ServerAgentProxy
@@ -18,6 +20,7 @@ from parrot.models.basic import CompletionUsage
 from parrot.models.responses import AIMessage
 from parrot.tools.abstract import AbstractTool, ToolResult
 
+from ..conftest import navigator_pdp, navigator_session
 
 class _OkTool(AbstractTool):
     async def _execute(self, **kwargs) -> ToolResult:
@@ -54,15 +57,22 @@ class _BotManager:
 
 
 @web.middleware
-async def _identity_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
-    """Attach the authenticated caller expected by stream request preparation."""
-    request.user = SimpleNamespace(id="cli-test-user")
+async def _bearer_identity_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    """Stand in for Navigator's native authentication of the CLI's bearer token ``t``."""
+    if request.headers.get("Authorization") == "Bearer t":
+        claims = {"user_id": "cli-test-user"}
+        request["authenticated"] = True
+        request[AUTH_MECHANISM_KEY] = "bearer"
+        request[AUTH_BEARER_CONTEXT_KEY] = bearer_context_from_claims(claims)
+        request["userdata"] = claims
+        request[SESSION_OBJECT] = navigator_session("cli-test-user")
     return await handler(request)
 
 
 @pytest.fixture
 async def server():
-    app = web.Application(middlewares=[_identity_middleware])
+    app = web.Application(middlewares=[_bearer_identity_middleware])
+    app["abac"] = navigator_pdp()
     app["bot_manager"] = _BotManager()
     StreamHandler().configure_routes(app)
     app.router.add_get(

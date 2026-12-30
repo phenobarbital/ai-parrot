@@ -1,0 +1,337 @@
+{
+  "feature": "sdd-supervision",
+  "feature_id": "FEAT-1097",
+  "spec": "sdd/specs/sdd-supervision.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-30T10:20:45+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/sdd/test_supervision.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_cli.py",
+          "packages/ai-parrot/tests/sdd/test_installer.py",
+          "packages/ai-parrot/tests/sdd/test_no_repo_script_refs.py",
+          "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py",
+          "tests/sdd_scripts/test_check_asset_sync.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:27b27201e1ba2abe20ad5f719eef3fe314b1a44f0e70a0be331b28e1de273ea4"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "160800050ab79e999a24c78d0f50935111daa8bfe08225ede7f12e5071deb94a",
+  "tasks": [
+    {
+      "id": "TASK-6916",
+      "slug": "supervision-sampling",
+      "title": "Sample worker panes and measure quiet windows",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC4",
+        "AC5",
+        "AC6",
+        "AC7",
+        "AC20",
+        "AC21"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Creates the shared helper and test fixtures. No predecessor writes either path.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6916-supervision-sampling.md"
+    },
+    {
+      "id": "TASK-6917",
+      "slug": "supervision-reports",
+      "title": "Render private reports for live and vanished workers",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6916"
+      ],
+      "acceptance_criteria": [
+        "AC8",
+        "AC9",
+        "AC20"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6916 supplies WorkerSample, Runner, FakeRun and both files extended here.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6917-supervision-reports.md"
+    },
+    {
+      "id": "TASK-6918",
+      "slug": "supervision-ownership",
+      "title": "Serialize supervisor startup, status and cancellation",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6917"
+      ],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC13",
+        "AC14",
+        "AC22",
+        "AC23"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6917 extends supervision.py and test_supervision.py. Append to both after its report changes to preserve a single writer.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6918-supervision-ownership.md"
+    },
+    {
+      "id": "TASK-6919",
+      "slug": "supervision-watch",
+      "title": "Run the watch loop and verify the host dry run",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6918"
+      ],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC4",
+        "AC5",
+        "AC6",
+        "AC7",
+        "AC8",
+        "AC9",
+        "AC10",
+        "AC11",
+        "AC12",
+        "AC13",
+        "AC14",
+        "AC19",
+        "AC20",
+        "AC21",
+        "AC22",
+        "AC23",
+        "AC24"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6918 provides the locked launch, claim, status, revocation and ownership checks in supervision.py and the control tests. Both files are shared writers.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6919-supervision-watch.md"
+    },
+    {
+      "id": "TASK-6920",
+      "slug": "supervision-cli",
+      "title": "Mount the four supervision verbs",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6919"
+      ],
+      "acceptance_criteria": [
+        "AC15",
+        "AC19",
+        "AC20"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6919 supplies supervision.main, required by the mount test and lazy verb dispatch.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6920-supervision-cli.md"
+    },
+    {
+      "id": "TASK-6921",
+      "slug": "supervision-commands",
+      "title": "Verify the host Claude command and author the Antigravity workflow",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6920"
+      ],
+      "acceptance_criteria": [
+        "AC16",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6920 registers parrot sdd supervision arm, status and cancel used by both command bodies.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6921-supervision-commands.md"
+    },
+    {
+      "id": "TASK-6922",
+      "slug": "supervision-skill",
+      "title": "Link the shared supervision skill to both host contracts",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6921"
+      ],
+      "acceptance_criteria": [
+        "AC16",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6921 verifies the host-applied .claude/commands/sdd-supervision.md that SKILL.md must link and creates the matching Antigravity workflow.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6922-supervision-skill.md"
+    },
+    {
+      "id": "TASK-6923",
+      "slug": "supervision-package",
+      "title": "Package command assets and verify host installation",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6921",
+        "TASK-6922"
+      ],
+      "acceptance_criteria": [
+        "AC16",
+        "AC17",
+        "AC19",
+        "AC20"
+      ],
+      "parallel": false,
+      "parallelism_notes": "TASK-6921 verifies the tracked Claude source and creates the Antigravity workflow. TASK-6922 supplies the shared SKILL.md. Exclusive because check_asset_sync.py --write rewrites the entire shared _assets directory.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6923-supervision-package.md"
+    },
+    {
+      "id": "TASK-6924",
+      "slug": "supervision-wheel",
+      "title": "Exercise installed supervision commands in the foreign wheel test",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6923"
+      ],
+      "acceptance_criteria": [
+        "AC3",
+        "AC19",
+        "AC20"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6923 creates the packaged command text and manifest that _collect_invocations scans after installation.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6924-supervision-wheel.md"
+    },
+    {
+      "id": "TASK-6925",
+      "slug": "supervision-workflows",
+      "title": "List supervision in both workflow command tables",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6923"
+      ],
+      "acceptance_criteria": [
+        "AC16",
+        "AC18",
+        "AC19"
+      ],
+      "parallel": false,
+      "parallelism_notes": "TASK-6923 provides the shipped command and updated manifest. Exclusive because check_asset_sync.py --write rewrites shared _assets, including that manifest.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6925-supervision-workflows.md"
+    },
+    {
+      "id": "TASK-6926",
+      "slug": "supervision-docs",
+      "title": "Documentation — worker-supervision.md",
+      "feature": "sdd-supervision",
+      "feature_id": "FEAT-1097",
+      "spec": "sdd/specs/sdd-supervision.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6919",
+        "TASK-6920",
+        "TASK-6923"
+      ],
+      "acceptance_criteria": [
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6919 defines main and the run lifecycle, TASK-6920 mounts its CLI verbs and TASK-6923 ships the command and skill documented here.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6926-supervision-docs.md"
+    }
+  ]
+}

@@ -79,19 +79,19 @@ class TestStudioAuth:
 
 
 class TestStudioPBAC:
-    """Fail-open PBAC posture (pattern: ``handlers/bots.py
-    _PBACHandlerMixin``) — no ``app['abac']`` means allowed."""
+    """Fail-closed PBAC posture (FEAT-1089): no ``app['abac']`` means no decision."""
 
+    @pytest.mark.no_studio_pdp
     @pytest.mark.asyncio
-    async def test_pbac_fail_open_without_pdp(self):
+    async def test_pbac_fail_closed_without_pdp(self):
         request = make_mocked_request("GET", "/api/v1/astudio/agents", app=web.Application())
         view = StudioBaseView(request)
-        allowed = await view._pbac_allowed("agents", "astudio:agents:list")
-        assert allowed is True
+        assert await view._pbac_allowed("agents", "astudio:agents:list") is None
 
+    @pytest.mark.no_studio_pdp
     def test_pbac_evaluator_absent_from_app(self):
         """``app['abac']`` entirely absent (not just no evaluator) is
-        also fail-open. Uses a real ``web.Application`` (not the default
+        no evaluator. Uses a real ``web.Application`` (not the default
         ``make_mocked_request`` MagicMock app) so ``.get('abac')`` behaves
         like a real mapping instead of auto-mocking a truthy return."""
         request = make_mocked_request("GET", "/api/v1/astudio/agents", app=web.Application())

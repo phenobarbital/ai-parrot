@@ -145,6 +145,7 @@ SHARED_LEDGER_DIR = Path(".parrot") / "ledger"
 # writable by sandboxed agents. Keep this path local so this policy module
 # remains importable with the standard library alone.
 EXPERIENCE_PLANE_DIR = Path(".parrot") / "experience"
+RESEARCH_DIR = Path(".parrot") / "research"
 # The sdd-coder durable evidence store. ``resolve_durable_root``
 # (parrot/flows/dev_loop/sdd_coder/telemetry.py) places it under the PRIMARY
 # checkout so the dataset outlives ``git worktree remove``, and
@@ -302,23 +303,77 @@ def experience_dirs(root: Path, git_dir: Path | None) -> tuple[Path, ...]:
 
     Returns:
         The experience directory to bind writable, or an empty tuple for the
-        primary checkout, missing Git metadata, or a directory creation error.
+        primary checkout, missing Git metadata, an unsafe path, or a filesystem error.
     """
     if git_dir is None:
         return ()
     primary = git_dir.parent
     if primary == root:
         return ()
-    experience_dir = (primary / EXPERIENCE_PLANE_DIR).resolve()
+    experience_dir = primary / EXPERIENCE_PLANE_DIR
     if experience_dir.is_relative_to(root):
         return ()
     try:
+        if not _directory_components_valid(primary, experience_dir, allow_missing=True):
+            return ()
         experience_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
+        if not _directory_components_valid(primary, experience_dir):
+            return ()
+    except (OSError, RuntimeError, ValueError):
         # Never deny every Bash call because the shared plane cannot be
         # prepared. The experience CLI reports its own write failure.
         return ()
     return (experience_dir,)
+
+
+def research_root(cwd: Path) -> Path:
+    """Return the primary research path without creating it."""
+    root, git_dir = repository_paths(cwd)
+    primary = git_dir.parent if git_dir is not None else root
+    return primary / RESEARCH_DIR
+
+
+def _directory_components_valid(base: Path, path: Path, *, allow_missing: bool = False) -> bool:
+    """Check literal directory components below a canonical base without creating them.
+
+    Args:
+        base: The existing, canonical directory to start from.
+        path: The literal path to check beneath the base.
+        allow_missing: Whether a missing component may end the check successfully.
+
+    Returns:
+        Whether the components are safe and meet the requested existence check.
+    """
+    component = base
+    for part in path.relative_to(base).parts:
+        component /= part
+        try:
+            component.lstat()
+        except FileNotFoundError:
+            return allow_missing
+        if component.is_symlink() or not component.is_dir() or component.resolve(strict=True) != component:
+            return False
+    return True
+
+
+def research_dirs(root: Path, git_dir: Path | None) -> tuple[Path, ...]:
+    """Return a validated linked-worktree grant, or an empty tuple on any failure."""
+    if git_dir is None:
+        return ()
+    try:
+        common_dir = git_dir.resolve(strict=True)
+        primary = common_dir.parent
+        if not common_dir.is_dir() or primary == root.resolve(strict=True):
+            return ()
+        research = primary / RESEARCH_DIR
+        if not _directory_components_valid(primary, research, allow_missing=True):
+            return ()
+        research.mkdir(parents=True, exist_ok=True)
+        if not _directory_components_valid(primary, research):
+            return ()
+    except (OSError, RuntimeError, ValueError):
+        return ()
+    return (research,)
 
 
 def load_extra_write_paths(primary: Path) -> tuple[Path, ...]:
@@ -506,6 +561,8 @@ def protected_argv(cwd: Path, argv: Sequence[str], *, derive_pythonpath: bool = 
         command.extend(["--bind", str(evidence_dir), str(evidence_dir)])
     for experience_dir in experience_dirs(root, git_dir):
         command.extend(["--bind", str(experience_dir), str(experience_dir)])
+    for directory in research_dirs(root, git_dir):
+        command.extend(["--bind", str(directory), str(directory)])
     for environment in shared_environments(cwd):
         command.extend(["--ro-bind", str(environment), str(environment)])
     # Caches are disposable and must not write into the shared host cache.

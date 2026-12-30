@@ -4,9 +4,9 @@
 view. It intentionally carries NO endpoint behavior — only the plumbing
 every Studio handler needs: session/user resolution, ownership
 enforcement (with admin/superuser bypass), traversal-safe path
-resolution, and fail-open PBAC checks under the ``astudio:<area>``
+resolution, and fail-closed PBAC checks under the ``astudio:<area>``
 resource namespace (spec §2 — PBAC ids namespaced ``astudio:<area>``,
-superuser/admin bypasses ownership, fail-open when no PDP is configured).
+superuser/admin bypasses ownership; without a PDP decision the check denies).
 
 It is a package since the oversize-module split (owner decision D1): the view
 class lives here; the PBAC and storage/access helper groups are mixins in

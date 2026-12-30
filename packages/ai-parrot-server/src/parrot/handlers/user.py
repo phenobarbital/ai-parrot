@@ -16,13 +16,18 @@ import logging
 from typing import Dict, List, Any, Optional, Callable, Set
 from datetime import datetime, timezone
 
-from aiohttp import web
+from aiohttp import web, WSCloseCode
 import redis.asyncio as aioredis
-from navigator_auth.conf import exclude_list
+from navigator_auth.conf import AUTH_SESSION_OBJECT, exclude_list
 from navigator.services.ws import WebSocketManager
 from datamodel.parsers.json import json_encoder  # pylint: disable=E0611
 
+from parrot.core.ws_auth import validate_navigator_token
+
 from ..conf import REDIS_SERVICES_URL
+
+#: Key of the admitted token inside the connection's own request mapping.
+_TOKEN_KEY = "parrot.user_ws.token"
 
 
 class UserSocketManager(WebSocketManager):
@@ -176,73 +181,128 @@ class UserSocketManager(WebSocketManager):
     # Authentication
     # -------------------------------------------------------------------------
 
-    async def _validate_token(self, token: str) -> Optional[Dict[str, Any]]:
+    async def _validate_token(self, token: str, *, request: web.Request) -> Optional[Dict[str, Any]]:
         """
-        Validate JWT token and return user info.
+        Validate a user's own Navigator token with the application's IdP.
 
         Args:
             token: JWT bearer token
+            request: Request of the connection presenting the token
 
         Returns:
-            User info dict if valid, None otherwise
+            User info dict if valid, None otherwise. Delegated, revoked or
+            unverifiable tokens, and tokens naming no user, are refused.
         """
-        if not token:
+        decoded = await validate_navigator_token(request, token)
+        if not decoded:
             return None
 
-        try:
-            # Import SECRET_KEY and AUTH_JWT_ALGORITHM directly from navigator_auth
-            # These are the same values used when creating tokens
-            from navigator_auth.conf import SECRET_KEY, AUTH_JWT_ALGORITHM
-            import jwt
+        payload = decoded[1]
+        username = payload.get("username") or payload.get("preferred_username") or payload.get("email")
+        if not username:
+            # A shared placeholder name would merge unrelated users in the registry.
+            self.logger.warning("Token names no user; refusing it.")
+            return None
 
-            try:
-                payload = jwt.decode(token, SECRET_KEY, algorithms=[AUTH_JWT_ALGORITHM])
-                return {
-                    "user_id": payload.get("user_id", payload.get("sub")),
-                    "username": payload.get("username", payload.get("preferred_username", "user")),
-                    "email": payload.get("email", ""),
-                    "roles": payload.get("roles", []),
-                    "raw_payload": payload,
-                }
-            except jwt.ExpiredSignatureError:
-                self.logger.warning("Token expired")
-                return None
-            except jwt.InvalidTokenError as e:
-                self.logger.warning(f"Invalid token: {e}")
-                return None
+        return {
+            "user_id": payload.get("user_id", payload.get("sub")),
+            "username": username,
+            "email": payload.get("email", ""),
+            "roles": payload.get("roles", []),
+            "raw_payload": payload,
+        }
 
-        except ImportError:
-            # Fallback: accept any non-empty token for testing
-            self.logger.warning("navigator_auth not available, using fallback validation")
-            return {"user_id": "test_user", "username": f"user_{token[:8]}", "email": "test@example.com", "roles": []}
+    @staticmethod
+    def _same_subject(bound: Any, user_info: Dict[str, Any]) -> bool:
+        """Tell whether ``user_info`` names the subject ``bound`` (a session or registration) holds."""
+        if not bound:
+            return True
+        sources = [bound]
+        nested = bound.get(AUTH_SESSION_OBJECT)
+        if isinstance(nested, dict):
+            sources.append(nested)
+        return all(
+            source.get(key) in (None, "") or str(source.get(key)) == str(user_info.get(key))
+            for source in sources
+            for key in ("user_id", "username")
+        )
 
-    async def _handle_auth(self, ws: web.WebSocketResponse, data: Dict[str, Any], client_info: Dict[str, Any]) -> bool:
+    async def _revalidate(self, ws: web.WebSocketResponse, channel: str, client_info: Dict[str, Any]) -> bool:
+        """
+        Check the socket's token again before protected activity.
+
+        A token that is no longer admitted unregisters and closes this socket only.
+
+        Returns:
+            True when the socket may proceed
+        """
+        registered = self.authenticated_users[ws]
+        request = client_info.get("request")
+        token = request.get(_TOKEN_KEY) if request is not None else None
+        user_info = await self._validate_token(token, request=request) if token else None
+
+        if user_info and self._same_subject(registered, user_info):
+            self.authenticated_users[ws] = user_info
+            return True
+
+        if request is not None:
+            request.pop(_TOKEN_KEY, None)
+        await self.on_disconnect(ws, channel, client_info)
+        await ws.send_str(json_encoder({"type": "auth_error", "message": "Invalid or expired token"}))
+        await ws.close(code=WSCloseCode.POLICY_VIOLATION)
+        return False
+
+    async def _handle_auth(
+        self,
+        ws: web.WebSocketResponse,
+        data: Dict[str, Any],
+        client_info: Dict[str, Any],
+        session: Any = None,
+    ) -> bool:
         """
         Handle authentication message.
 
         Args:
             ws: WebSocket response object
             data: Message data containing token
-            client_info: Client connection info
+            client_info: Client connection info, holding the connection's request
+            session: Session of the connection, if any
 
         Returns:
             True if authentication successful
         """
-        if ws in self.authenticated_users:
-            self.logger.debug("Ignoring repeated authentication for an existing socket")
-            return True
-
         token = data.get("token", "")
+        if not isinstance(token, str):
+            token = ""
         # Remove 'Bearer ' prefix if present
         if token.startswith("Bearer "):
             token = token[7:]
 
-        user_info = await self._validate_token(token)
+        request = client_info.get("request")
+        registered = self.authenticated_users.get(ws)
+        if registered and token and request is not None and request.get(_TOKEN_KEY) == token:
+            self.logger.debug("Ignoring repeated authentication for an existing socket")
+            return True
+
+        user_info = None
+        if request is not None:
+            user_info = await self._validate_token(token, request=request)
+
+        if user_info and not (self._same_subject(session, user_info) and self._same_subject(registered, user_info)):
+            self.logger.warning("Token subject differs from the connection's subject; refusing it.")
+            user_info = None
+
+        if user_info and registered:
+            # A fresh token for the same user: keep the registration as it is.
+            request[_TOKEN_KEY] = token
+            self.authenticated_users[ws] = user_info
+            return True
 
         if user_info:
             username = user_info["username"]
 
             # Store authenticated user
+            request[_TOKEN_KEY] = token
             self.authenticated_users[ws] = user_info
             self.user_sockets.setdefault(username, set()).add(ws)
             self.pending_auth.discard(ws)
@@ -533,11 +593,14 @@ class UserSocketManager(WebSocketManager):
                 data = msg_content
             else:
                 data = {"token": msg_content}
-            return await self._handle_auth(ws, data, client_info)
+            return await self._handle_auth(ws, data, client_info, session)
 
         # All other messages require authentication
         if ws not in self.authenticated_users:
             await ws.send_str(json_encoder({"type": "error", "message": "Authentication required"}))
+            return True
+
+        if not await self._revalidate(ws, channel, client_info):
             return True
 
         user_info = self.authenticated_users[ws]
@@ -659,6 +722,47 @@ class UserSocketManager(WebSocketManager):
         # Unknown message type
         await ws.send_str(json_encoder({"type": "error", "message": f"Unknown message type: {msg_type}"}))
         return True
+
+    # The base manager relays, rebroadcasts and delivers on its own, keyed by a
+    # client-supplied username: the three overrides below keep that authenticated.
+
+    async def _on_message(
+        self,
+        ws: web.WebSocketResponse,
+        channel: str,
+        msg_type: str,
+        msg_content: Any,
+        username: str,
+        client_info: Dict[str, Any],
+        session: Any,
+    ):
+        """Keep the base callbacks and rebroadcast behind authentication."""
+        if ws not in self.authenticated_users:
+            await self.on_message(ws, channel, msg_type, msg_content, username, client_info, session)
+            return
+        # ``message`` is the only type the base rebroadcasts after ``on_message``.
+        if msg_type == "message" and not await self._revalidate(ws, channel, client_info):
+            return
+        await super()._on_message(ws, channel, msg_type, msg_content, username, client_info, session)
+
+    async def _on_direct(
+        self,
+        ws: web.WebSocketResponse,
+        channel: str,
+        target: str,
+        direct_msg: dict,
+        sender_info: Dict[str, Any],
+    ):
+        """Deliver base ``direct`` frames through the authenticated path and sender name."""
+        content = {"target": target, "content": direct_msg.get("content")}
+        await self.on_message(ws, channel, "direct", content, "", sender_info, None)
+
+    async def broadcast(self, channel: str, message: Any, exclude_ws: Optional[web.WebSocketResponse] = None):
+        """Send a base-manager channel broadcast to authenticated sockets only."""
+        message_str = message if isinstance(message, str) else json_encoder(message)
+        for ws in list(self.channels.get(channel, [])):
+            if ws is not exclude_ws and ws in self.authenticated_users and not ws.closed:
+                await ws.send_str(message_str)
 
     async def on_disconnect(self, ws: web.WebSocketResponse, channel: str, client_info: Dict[str, Any]):
         """Handle client disconnection."""

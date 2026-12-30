@@ -9,6 +9,8 @@ so no live Postgres is required.
 
 from __future__ import annotations
 
+from typing import Any
+
 import builtins
 import json
 from datetime import UTC, datetime
@@ -33,6 +35,23 @@ from parrot.outputs.a2ui.models import CreateSurface
 from parrot.outputs.a2ui_renderers.interactive_html import InteractiveHTMLRenderer
 from parrot.tools import tool
 from parrot.tools.manager import ToolManager
+from parrot.auth.permission import build_principal_context
+
+
+@pytest.fixture(autouse=True)
+def navigator_grants(monkeypatch):
+    """These tests cover A2UI transport: grant every action unless a test lists it in the returned set."""
+    denied: set[str] = set()
+
+    async def _authorize(request, *, action, resource_name):
+        if action in denied:
+            raise web.HTTPForbidden(reason="Access denied")
+        return build_principal_context(principal="u-1", channel="a2ui")
+
+    monkeypatch.setattr("parrot.handlers.a2ui.authorize_protected_action", _authorize)
+    monkeypatch.setattr("parrot.handlers.navigator_access.authorize_protected_action", _authorize)
+    monkeypatch.setattr("parrot.handlers.agent.authorize_protected_action", _authorize)
+    return denied
 
 
 @tool
@@ -102,7 +121,7 @@ async def _stub_auth_middleware(request, handler):
     """Mark every test request as pre-authenticated and attach a minimal
     session so ``@is_authenticated()``/``@user_session()`` pass through."""
     request["authenticated"] = True
-    request["NAV_SESSION"] = SessionData(data={"user_id": "u-test"})
+    request["NAV_SESSION"] = SessionData(data={"user_id": "u-1"})
     return await handler(request)
 
 
@@ -192,7 +211,8 @@ class TestMirrorRouteNegotiation:
         r = await client.get("/api/v1/agents/demo/a2ui/surfaces/surface-1", params=params)
 
         assert r.status == 200
-        fake_store.claim_share.assert_awaited_once_with("tok-1", "viewer-1")
+        # The query string cannot override the authenticated account.
+        fake_store.claim_share.assert_awaited_once_with("tok-1", "u-1")
 
     async def test_mirror_route_foreign_no_token_404(self, client, fake_store):
         fake_store.get.return_value = _make_record(user_id="owner-a")
@@ -385,3 +405,32 @@ class TestBothRoutesAgree:
         body_rest_equivalent = json.loads(resp_rest_equivalent.body)
 
         assert body_mirror == body_rest_equivalent
+
+
+@pytest.mark.parametrize("suffix", ["capabilities", "surfaces/surface-1"])
+async def test_protected_get_denied_before_lookup(
+    client: Any, fake_store: Any, navigator_grants: set[str], suffix: str
+) -> None:
+    """GET endpoints require a chat grant before serving capabilities or stored data."""
+    navigator_grants.add("agent:chat")
+    response = await client.get(f"/api/v1/agents/demo/a2ui/{suffix}", params=_auth_params())
+    assert response.status == 403
+    fake_store.get.assert_not_awaited()
+
+
+async def test_mirror_checks_stored_agent_before_share_claim(
+    client: Any, fake_store: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An allowed route cannot expose a different agent's shared surface."""
+    fake_store.get.return_value = _make_record(agent_id="restricted", user_id="other-owner")
+    fake_store.resolve_share.return_value = UISurfaceShare(
+        token="tok", surface_id="surface-1", created_at=datetime.now(UTC)
+    )
+    authorize = AsyncMock(side_effect=web.HTTPForbidden())
+    monkeypatch.setattr("parrot.handlers.a2ui.authorize_protected_action", authorize)
+    response = await client.get(
+        "/api/v1/agents/demo/a2ui/surfaces/surface-1", params={**_auth_params(), "share": "tok"}
+    )
+    assert response.status == 403
+    assert authorize.await_args.kwargs == {"action": "agent:chat", "resource_name": "restricted"}
+    fake_store.claim_share.assert_not_awaited()

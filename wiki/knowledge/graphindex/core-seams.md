@@ -23,7 +23,8 @@ interpreter), `tests/knowledge/test_graph_tree_imports.py` (AST scan + `sys.meta
   `ProviderNotAvailable` is raised when a provider cannot be resolved (the CLI `main()` maps it to exit code 2);
   `CapabilityUnavailable(backend, capability)` is raised when a backend lacks an optional capability.
 * Framework-bound code (toolkits, LLM clients, embedding models, loaders) is imported function-locally behind
-  the provider seam; the residual cases are listed in `sdd/state/FEAT-540/handoff-541.md`.
+  the provider seam. For example, the GraphIndex factory loads the toolkit when building it and imports the
+  embedding adapter when attaching a hot index. The ebook extractor loads the ebook reader when extracting sections.
 
 ## 2. Plain operations and transports (wiki)
 

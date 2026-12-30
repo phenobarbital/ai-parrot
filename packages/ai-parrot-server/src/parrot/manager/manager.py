@@ -2100,7 +2100,11 @@ class BotManager:
         POST flow uses.
         """
         agent = await self.get_bot(agent_name)
-        return await agent.ask(question=query, session_id=session_id, user_id=user_id)
+        reply = await agent.ask(question=query, session_id=session_id, user_id=user_id)
+        to_text = getattr(reply, "to_text", None)
+        if to_text is None:
+            return reply
+        return to_text() if callable(to_text) else to_text
 
     async def _a2ui_deeplink_runtime_factory(self, agent_id: str, user_id: str):
         """``RuntimeFactory`` for the A2UI deep-link web route (FEAT-469 TASK-2574).

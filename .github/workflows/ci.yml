@@ -157,6 +157,15 @@ jobs:
           uv run python -m scripts.sdd.check_task_state \
             --baseline scripts/sdd/.task_state_baseline.json
 
+      # FEAT-1096: blocks a push or PR that publishes a private SDD term or path. The base is the
+      # PR base branch or the pushed "before" SHA; history comes from the full checkout above.
+      # SDD_PRIVATE_TERMS is read from the environment only, so no term value reaches argv or logs.
+      - name: Check published SDD privacy
+        env:
+          SDD_PRIVATE_TERMS: ${{ secrets.SDD_PRIVATE_TERMS }}
+          PRIVACY_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: uv run --no-sync parrot sdd closeout check-privacy --base "$PRIVACY_BASE"
+
       # FEAT-633: parrot/sdd/_assets/ is a generated copy of the SDD sources (.claude/, .agents/,
       # .agent/, .codex/, sdd/); fail on any byte divergence. Fix: python scripts/sdd/check_asset_sync.py --write
       # C16/C22: also fails on a shipped line naming a monorepo source path (packages/, scripts/,

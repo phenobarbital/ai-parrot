@@ -1,0 +1,231 @@
+# TASK-6919: Run the watch loop and verify the host dry run
+
+**Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
+**Spec**: `sdd/specs/sdd-supervision.spec.md`
+**Status**: pending
+**Priority**: high
+**Estimated effort**: M (2–4h)
+**Depends-on**: TASK-6918
+**Assigned-to**: unassigned
+
+## Context
+
+Complete the §2 lifecycle and M1 module entry point. This task owns the §8 field measurement. Real suspension must stay disabled until a passing dry run is recorded. The operator measurement takes at least 32 minutes.
+
+## Scope
+
+**Ladder**: R7 · reuses `discover_worktree_reports` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/worktree_status.py:311`; `DESKTOP_KEYS` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/worker_notification.py:21`. Nothing lists workers across repositories with their activity, or suspends: Does NOT Exist `parrot.sdd.scripts.supervision` (query: `ls packages/ai-parrot/src/parrot/sdd/scripts/supervision.py`) · est. ~550 LOC
+
+- Complete watch, main and the direct module entry point with gated one-shot dispatch.
+- Test poll failures, deadline races, dry runs, one-shot dispatch and durable errors.
+
+**NOT in scope**: CLI registration, automatic worker launch, live suspend tests, or changes to the worker or signal policy.
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `packages/ai-parrot/src/parrot/sdd/scripts/supervision.py` | MODIFY | Complete watch, main and the direct module entry point with gated one-shot dispatch. |
+| `packages/ai-parrot/tests/sdd/test_supervision.py` | MODIFY | Test poll failures, deadline races, dry runs, one-shot dispatch and durable errors. |
+
+## Codebase Contract (Anti-Hallucination)
+
+### Verified Imports
+
+```python
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import subprocess
+import argparse
+import fcntl
+import logging
+import math
+import secrets
+import shutil
+import sys
+import time
+from parrot.sdd.scripts.worker_notification import DESKTOP_KEYS
+
+# Test module
+from collections.abc import Sequence
+from pathlib import Path
+import subprocess
+import pytest
+from parrot.sdd.scripts import supervision
+```
+
+Keep platform and project imports local as in TASK-6918.
+
+### Existing Signatures to Use
+
+- At execution time confirm the predecessor's `WorkerSample` and `Runner` from §3 and `fake_run() -> FakeRun` with `FakeRun.__call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]`. Their symbol IDs below refer to dependency outputs.
+- Use the M1 signatures in §3 for `sample_workers`, `observe`, `all_quiet` and `write_report`. Verify the dependency's private control operations before wiring.
+- `packages/ai-parrot/src/parrot/sdd/scripts/remove_worktree.py:461` defines `main(argv: Sequence[str] | None = None) -> int`. Use this argparse shape only.
+
+### Does NOT Exist
+
+- No external scheduler or worker completion event drives this loop.
+- No tunable polling or CPU flags exist. A worker sandbox cannot provide AC24 evidence.
+
+## Complexity Contract
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    {
+      "path": "packages/ai-parrot/src/parrot/sdd/scripts/supervision.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/tests/sdd/test_supervision.py",
+      "action": "MODIFY"
+    }
+  ],
+  "contract_symbols": [
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/remove_worktree.py#main",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/worker_notification.py#DESKTOP_KEYS",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/supervision.py#WorkerSample",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/supervision.py#Runner",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/supervision.py#state_dir",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/supervision.py#preflight",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/supervision.py#observe",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/supervision.py#all_quiet",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/supervision.py#sample_workers",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/supervision.py#write_report",
+    "sym:packages/ai-parrot/tests/sdd/test_supervision.py#fake_run",
+    "sym:packages/ai-parrot/tests/sdd/test_supervision.py#FakeRun.__call__",
+    "sym:packages/ai-parrot/tests/sdd/test_supervision.py#test_report_failure_prevents_suspend",
+    "sym:packages/ai-parrot/tests/sdd/test_supervision.py#test_arm_handshake",
+    "sym:packages/ai-parrot/tests/sdd/test_supervision.py#test_cancel_serializes_with_dispatch"
+  ]
+}
+```
+
+## Implementation Notes
+
+TASK-6918 provides the locked launch, claim, status, revocation and ownership checks in supervision.py and the control tests. Both files are shared writers.
+
+## Implementation Blueprint
+
+### Steps (in order)
+
+1. Wire argparse and the direct module entry point. Validate options before side effects and preserve exit codes 0, 1 and 2. Require the exact launch claim and a live sample before entering `watching`. Use bounded argv execution with the default server, injectable time and proc root throughout.
+2. Poll every 30 s. Maintain active baselines separately from session history and freeze vanished durations. Use UTC only for timestamps. On any incomplete observation set `observation-failed` with reason, discard grace and baselines and retry next poll. Restart all live windows at the first complete recovery.
+3. On full quiet write the report before best-effort `notify-send`. A failed write stops with 1. Continue polling through grace and shorten sleep to the deadline. Restart watching on activity or a new live worker. Take a distinct complete final poll with positive elapsed even for zero grace. Refresh the report on membership or presence changes and repeat verification.
+4. Under the control lock revalidate run, phase and live pane before dispatch. Abort grace on failed identity probes. Recheck every write and cleanup against ownership to prevent stale recreation. Exercise the full path with a fake runner and keep the real dispatch inactive for the field check.
+5. Have the operator run `python -m parrot.sdd.scripts.supervision arm --dry-run` on the host with one idle live worker and no other activity. Record UTC start, signal history, report path, result and zero suspend calls. Require 30 uninterrupted minutes plus 120 seconds of grace and successful disarm. If missing or unsuccessful, leave this task open in dry-run testing. If redraws reset the timer, revisit transcript age in the spec.
+6. Only after that evidence passes, enable the real runner path. Mark `suspending` and initiate exactly one dispatch under lock. Release before waiting. A dry run always skips dispatch. On success remove only this run's state. On failure retain disarmed `suspend-failed`, error and report path, exit 1 and never retry.
+
+### `packages/ai-parrot/src/parrot/sdd/scripts/supervision.py` (MODIFY)
+
+```python
+# Append at EOF in packages/ai-parrot/src/parrot/sdd/scripts/supervision.py. Merge any new imports at the top.
+# Anchor from TASK-6916, expected occurrences: 1 (verify after checkout)
+# WORKER_PREFIX = "sdd-"
+def watch(*, quiet_minutes: float, grace_seconds: float, dry_run: bool, run: Runner,
+          clock: Callable[[], float] = time.monotonic, wall_clock: Callable[[], float] = time.time,
+          sleep: Callable[[float], None] = time.sleep, proc_root: Path = Path("/proc"),
+          env: Mapping[str, str] | None = None) -> int:
+    """Claim the matching arm launch and implement the lifecycle in §2.
+
+    Refuse unauthorized startup with 2. Incomplete samples abort grace and reset timing.
+    Only dispatch once after a fresh complete poll and locked owner check. A dry run
+    never dispatches. Return 0 on success or cancellation and 1 on operational failure.
+    Persist suspend-failed on command failure and never overwrite another run's state.
+    """
+    # FILL IN: claim and fold samples, publish reports and guard dispatch (AC10–13, AC21–24).
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Dispatch ``arm``, ``status``, ``cancel`` and ``watch`` (argparse; ``--help`` exits 0)."""
+    # FILL IN: wire parsed options to the control operations and watch (AC1–3, AC14, AC22).
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+**Why** — A separate final observation and locked handoff close distinct activity and cancellation races.
+
+### `packages/ai-parrot/tests/sdd/test_supervision.py` (MODIFY)
+
+```python
+# Append at EOF in packages/ai-parrot/tests/sdd/test_supervision.py, preserving prior tests.
+# Anchor from TASK-6916, expected occurrences: 1 (verify after checkout)
+# def fake_run() -> FakeRun:
+# Reuse the imports and fixtures defined there.
+
+
+def test_incomplete_poll_inhibits_suspend(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failed or timed-out tmux, malformed worker row, unreadable proc data and regressing ticks during watching, grace or final poll reset timers. A successful empty listing after startup can qualify.."""
+    # FILL IN: simulate the documented case and assert the result and side effects.
+
+def test_final_poll_is_required(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zero or partial-poll grace still checks for new workers, activity and observation failure immediately before dispatch."""
+    # FILL IN: simulate the documented case and assert the result and side effects.
+
+def test_watch_suspends_once_and_disarms(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """all quiet → report → grace → `systemctl suspend` called once → `state.json` removed."""
+    # FILL IN: simulate the documented case and assert the result and side effects.
+
+def test_watch_grace_aborts_when_worker_turns_active(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """back to `watching`; suspend not called."""
+    # FILL IN: simulate the documented case and assert the result and side effects.
+
+def test_watch_dry_run_never_suspends(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """report written; no suspend call; exit 0."""
+    # FILL IN: simulate the documented case and assert the result and side effects.
+
+def test_watch_records_suspend_failure(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """non-zero suspend ⇒ exit 1, `phase: suspend-failed`."""
+    # FILL IN: simulate the documented case and assert the result and side effects.
+
+# Extend test_report_failure_prevents_suspend from TASK-6917 to assert no dispatch.
+# Exercise the existing handshake and cancellation tests through the wired entry points.
+```
+
+**Why** — Fake time and a scripted runner make boundary cases repeatable without touching host services.
+
+### FILL IN checklist
+
+- [ ] Implement all phase transitions and defaults from §2. Keep the lock free during sleep and while waiting on the dispatched process.
+- [ ] Exercise the complete CLI module with both clocks, shortened grace, failed writes and revoked ownership.
+- [ ] Record AC24 evidence before enabling real suspension. Never substitute automated test results.
+
+## Acceptance Criteria
+
+Covers: AC1, AC2, AC3, AC4, AC5, AC6, AC7, AC8, AC9, AC10, AC11, AC12, AC13, AC14, AC19, AC20, AC21, AC22, AC23, AC24
+
+- [ ] Incomplete observations cannot lead to dispatch. Recovery restarts full quiet windows. Vanished workers persist in refreshed reports.
+- [ ] Activity and cancellation prevent dispatch. At zero or partial grace a distinct final poll is required. Only the matching owner can dispatch once.
+- [ ] Dry runs never dispatch. Success disarms, failure remains visible across status calls and no stale run can write.
+- [ ] All 25 §4 helper cases pass with fakes. The operator evidence meets AC24 before enabling real suspension.
+
+## Validation Commands
+
+- `pytest packages/ai-parrot/tests/sdd/test_supervision.py -q`
+
+## Test Specification
+
+For the two files created by TASK-6916, verify the indicated lines with `grep -Fxc` after checkout. Stop on missing or ambiguous anchors. Use temporary proc and state roots, controlled monotonic and UTC clocks, fake sleep and strict argv fixtures. Stub lazy discovery before use. Automated tests must never contact live workers, a desktop or a power manager.
+
+- `test_incomplete_poll_inhibits_suspend` — Failed or timed-out tmux, malformed worker row, unreadable proc data and regressing ticks during watching, grace or final poll reset timers. A successful empty listing after startup can qualify.
+- `test_final_poll_is_required` — Zero or partial-poll grace still checks for new workers, activity and observation failure immediately before dispatch
+- `test_watch_suspends_once_and_disarms` — all quiet → report → grace → `systemctl suspend` called once → `state.json` removed
+- `test_watch_grace_aborts_when_worker_turns_active` — back to `watching`; suspend not called
+- `test_watch_dry_run_never_suspends` — report written; no suspend call; exit 0
+- `test_watch_records_suspend_failure` — non-zero suspend ⇒ exit 1, `phase: suspend-failed`
+
+Also extend `test_report_failure_prevents_suspend` to check exit 1 and zero dispatches. Keep the §8 host measurement separate from pytest. At feature validation, verify all six cached §4 targets together after the command and package tasks land. Record regressions under AC19.
+
+## Agent Instructions
+
+1. Use the feature worktree provisioned by `sdd-start`. Read the spec and confirm dependencies in `sdd/tasks/index/sdd-supervision.json`.
+2. Recheck imports, anchors and target scope against the implementation checkout. Record the start through the SDD workflow.
+3. Apply the blueprint, resolve every marked decision and run the checks above. Stage only declared changes.
+4. Commit the implementation. Use `parrot sdd task finalize` with the implementation HEAD and actual completion evidence for closeout.
+
+## Completion Note
+
+Reserved for the SDD finalizer.

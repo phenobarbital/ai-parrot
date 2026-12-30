@@ -8,9 +8,17 @@ from __future__ import annotations
 import pytest
 import pytest_asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_auth.conf import AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
+from navigator_session.conf import SESSION_OBJECT
+
 from parrot.handlers.agent import AgentTalk, PausedEnvelope
+from parrot.handlers.navigator_access import authorize_protected_action
 from parrot.human.suspended_store import SuspendedExecution
 
 
@@ -24,6 +32,7 @@ def _make_suspended(interaction_id: str = "iid-1") -> SuspendedExecution:
         interaction_id=interaction_id,
         session_id="sess-1",
         user_id="user-1",
+        tenant_id="acme",
         agent_name="test-agent",
         tool_call_id="tc-1",
         messages=[{"role": "user", "content": "approve?"}],
@@ -108,11 +117,13 @@ def fake_agent():
 
 @pytest.fixture
 def fake_manager():
+    from parrot.human.models import PromptState
+
     m = MagicMock()
     m.get_result = AsyncMock(return_value=None)
     m._load_interaction = AsyncMock(return_value=_mock_interaction())
     m.is_valid_respondent = AsyncMock(return_value=True)
-    m.receive_response = AsyncMock(return_value=None)
+    m.receive_response = AsyncMock(return_value=PromptState.COMPLETED)
     m._get_redis = AsyncMock(return_value=MagicMock())
     return m
 
@@ -122,14 +133,55 @@ def fake_request_session():
     return {"user_id": "user-1"}
 
 
+class _Grants:
+    """PDP double: allows only the named resources, per action."""
+
+    def __init__(self, grants: dict[str, set[str]]) -> None:
+        self.grants = grants
+
+    def check_access(self, ctx: Any, resource_type: Any, resource_name: str, action: str) -> SimpleNamespace:
+        """Decide one resource; anything not granted is denied."""
+        return SimpleNamespace(allowed=resource_name in self.grants.get(action, set()))
+
+
+def _authorized_request(agent_name: str, tools: tuple[str, ...] = (), **kwargs: Any) -> Any:
+    """A server request with a validated cookie session, tenant membership and per-resource grants."""
+    app = web.Application()
+    app["abac"] = SimpleNamespace(evaluator=_Grants({"agent:chat": {agent_name}, "tool:execute": set(tools)}))
+    request = make_mocked_request(kwargs.pop("method", "POST"), "/api/v1/agents/chat", app=app, **kwargs)
+    request["authenticated"] = True
+    request[AUTH_MECHANISM_KEY] = "cookie"
+    request[SESSION_OBJECT] = {
+        "user_id": "user-1",
+        AUTH_SESSION_OBJECT: {"user_id": "user-1", "username": "user-1", "programs": ["acme"]},
+    }
+    return request
+
+
 @pytest.fixture
-def view():
-    return _FakeAgentTalk()
+def view() -> _FakeAgentTalk:
+    """A view whose server request is authorized for the interaction's user, tenant and agent."""
+    talk = _FakeAgentTalk()
+    talk.request = _authorized_request("test-agent")
+    return talk
 
 
 # ---------------------------------------------------------------------------
 # 3-state check tests
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_view_request_is_authorized_for_its_agent_only(view) -> None:
+    """The view grants the suspended agent to user-1 and denies others or a missing context."""
+    context = await authorize_protected_action(view.request, action="agent:chat", resource_name="test-agent")
+    assert (context.user_id, context.tenant_id) == (_make_suspended().user_id, "acme")
+    with pytest.raises(web.HTTPForbidden):
+        await authorize_protected_action(view.request, action="agent:chat", resource_name="other-agent")
+
+    view.request["authenticated"] = False
+    with pytest.raises(web.HTTPUnauthorized):
+        await authorize_protected_action(view.request, action="agent:chat", resource_name="test-agent")
 
 
 @pytest.mark.asyncio
@@ -268,7 +320,6 @@ async def test_resume_forwards_trusted_identity(view, fake_agent, fake_manager, 
 
     trusted = object()
     view._session_identity = AsyncMock(return_value=trusted)
-    view.request = MagicMock()
     suspended = _make_suspended()
     winner = InteractionResult(interaction_id="iid-1", status=InteractionStatus.COMPLETED)
     hitl_resp = {"turn_id": "iid-1", "value": "approved"}
@@ -369,3 +420,39 @@ async def test_missing_turn_id_returns_400(view, fake_agent, fake_manager, fake_
         )
 
     assert response.status == 400
+
+
+@pytest.mark.asyncio
+async def test_duplicate_response_id_cannot_resume_twice(
+    view: _FakeAgentTalk, fake_agent: MagicMock, fake_manager: MagicMock
+) -> None:
+    """A replay may observe the same terminal result even though its submission lost."""
+    from parrot.human.models import HumanResponse, InteractionResult, InteractionStatus, InteractionType
+
+    winner = HumanResponse(
+        interaction_id="iid-1",
+        response_id="same",
+        respondent="user-1",
+        response_type=InteractionType.FREE_TEXT,
+        value="yes",
+    )
+    result = InteractionResult(interaction_id="iid-1", status=InteractionStatus.COMPLETED, responses=[winner])
+    fake_manager.get_result.side_effect = [None, result]
+    fake_manager.receive_response.return_value = None
+    with (
+        patch("parrot.human.get_default_human_manager", return_value=fake_manager),
+        patch("parrot.human.suspended_store.SuspendedExecutionStore") as store,
+    ):
+        store.return_value.load = AsyncMock(return_value=_make_suspended())
+        store.return_value.delete = AsyncMock()
+        response = await view._handle_hitl_resume(
+            hitl_response={"turn_id": "iid-1", "value": "yes", "response_id": "same"},
+            agent=fake_agent,
+            session_id="sess-1",
+            user_id="user-1",
+            request_session={AUTH_SESSION_OBJECT: {"user_id": "user-1"}},
+        )
+    assert response.status == 200 and b"already_answered" in response.body
+    fake_manager.receive_response.assert_awaited_once()
+    store.return_value.delete.assert_not_awaited()
+    fake_agent.session.assert_not_called()

@@ -234,7 +234,8 @@ def _post_talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
     handler._turn_auth_requirement = MagicMock(return_value=None)
     handler._format_response = MagicMock(return_value=SimpleNamespace(status=200))
     handler._user_objects_handler = UserObjectsHandler()
-    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+    handler._turn_context = _permission_context("acme", "reader")
+    monkeypatch.setattr(agent_module, "authorize_protected_action", AsyncMock(return_value=handler._turn_context))
     return handler
 
 
@@ -1047,7 +1048,10 @@ async def test_datasets_handler_denied_agent_403(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("tenant", ["acme", "other", None])
+async def test_hitl_resume_without_key_uses_suspended_context(
+    monkeypatch: pytest.MonkeyPatch, tenant: str | None
+) -> None:
     """A resume that does not repeat the context reads the catalog recorded with the suspended turn."""
     agent = _pandas_agent()
     seen: list[set[str]] = []
@@ -1060,6 +1064,7 @@ async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytes
         interaction_id="t1",
         session_id="session-1",
         user_id="user-1",
+        tenant_id=tenant,
         agent_name="claude-sonnet-4-5",  # clients report the model here, not the bot
         tool_call_id="call-1",
         messages=[],
@@ -1086,7 +1091,7 @@ async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytes
         is_user_bot=True,
     )
 
-    assert seen == [{"vz_sales"}]
+    assert seen == [{"vz_sales"} if tenant == "acme" else {"pk_sales"}]
 
 
 @pytest.mark.asyncio
@@ -1557,7 +1562,10 @@ def _trusted_repl_talk(
         "get_scope_resolver",
         lambda _app: SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace())),
     )
-    monkeypatch.setattr(agent_module, "permission_context_for", AsyncMock(return_value=permission_context))
+    decision = AsyncMock(return_value=permission_context)
+    if not tenant:
+        decision.side_effect = web.HTTPForbidden()
+    monkeypatch.setattr(agent_module, "authorize_protected_action", decision)
     return talk, registry
 
 
@@ -1652,7 +1660,7 @@ async def test_spoofed_body_identity_never_reaches_the_key(monkeypatch: pytest.M
 @pytest.mark.parametrize("missing", ["tenant", "principal", "login", "conversation", "revision"])
 @pytest.mark.asyncio
 async def test_missing_identity_or_revision_keeps_turn_scope(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
-    """Every missing trusted key dimension or permission context leaves the clone on private turn scope."""
+    """Missing authorization rejects the turn. Other missing key dimensions prevent a shared lease."""
     agent = _pandas_agent()
     tenant = None if missing == "tenant" else "tenant-1"
     permission_context = None if missing == "revision" else _permission_context("tenant-1", "reader")
@@ -1664,7 +1672,7 @@ async def test_missing_identity_or_revision_keeps_turn_scope(monkeypatch: pytest
         return SimpleNamespace(response="done")
 
     agent.ask = AsyncMock(side_effect=ask)
-    await talk._post_with_agent(
+    turn = talk._post_with_agent(
         agent,
         data={"query": "total"},
         attachments={},
@@ -1676,6 +1684,13 @@ async def test_missing_identity_or_revision_keeps_turn_scope(monkeypatch: pytest
         is_user_bot=True,
     )
 
+    if missing in {"tenant", "revision"}:
+        with pytest.raises(web.HTTPForbidden if missing == "tenant" else web.HTTPServiceUnavailable):
+            await turn
+        agent.ask.assert_not_awaited()
+    else:
+        await turn
+        agent.ask.assert_awaited_once()
     registry.lease.assert_not_called()
 
 

@@ -160,13 +160,15 @@ class RenderJobStore:
             The job record, or ``None`` when unknown/expired (the route
             maps this to ``404``).
         """
-        raw = await self._redis.get(self._key(job_id))
-        if raw is None:
-            return None
-        job = RenderJob.model_validate_json(raw)
-        return await self._apply_watchdog(job)
+        job = await self.peek(job_id)
+        return await self.apply_watchdog(job) if job is not None else None
 
-    async def _apply_watchdog(self, job: RenderJob) -> RenderJob:
+    async def peek(self, job_id: str) -> Optional[RenderJob]:
+        """Read ownership before allowing a poll to change the job state."""
+        raw = await self._redis.get(self._key(job_id))
+        return RenderJob.model_validate_json(raw) if raw is not None else None
+
+    async def apply_watchdog(self, job: RenderJob) -> RenderJob:
         """Flip a past-deadline ``pending``/``running`` job to ``failed``; else pass through."""
         if job.status not in ("pending", "running"):
             return job

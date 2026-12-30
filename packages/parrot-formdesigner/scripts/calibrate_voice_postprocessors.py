@@ -3,8 +3,11 @@
 Usage (TASK-4256):
 
     PARROT_TEST_REAL_LLM=1 python packages/parrot-formdesigner/scripts/calibrate_voice_postprocessors.py \
-        --corpus /secure/path/corpus.jsonl --out sdd/state/FEAT-653/calibration --llm google:gemini-2.5-flash \
+        --corpus /secure/path/corpus.jsonl --out /secure/path/calibration --llm google:gemini-2.5-flash \
         --max-requests 400
+
+Set ``--out`` to a directory you control. Keep results needed for later SDD
+work in the primary checkout's private shared research directory.
 
 The corpus is a JSONL manifest (never committed; user data). Each line is
 ``{"audio": "<path>", "field_type": "email", "locale": "en", "timezone": "America/New_York", "label": "Email",

@@ -5,11 +5,12 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from apscheduler.jobstores.memory import MemoryJobStore
 
+from parrot.scheduler import base as base_module
 from parrot.scheduler import jobs
 from parrot.scheduler.base import (
     SchedulerManager,
@@ -339,3 +340,66 @@ async def test_incompatible_redis_schema_is_not_parsed(manager: SchedulerManager
         assert (await manager._memory_state.read(job_id)).last_status == "incompatible"
     finally:
         await manager.stop_headless(wait=False)
+
+
+class RecordingResolver:
+    """Resolver that records the tenant of every lookup."""
+
+    kind = "crew"
+
+    def __init__(self) -> None:
+        self.target = Target()
+        self.tenants: list[str | None] = []
+
+    async def resolve(self, name: str, *, target_id: str | None = None, tenant: str | None = None) -> object:
+        self.tenants.append(tenant)
+        return self.target
+
+    def derive_target_id(self, target: object) -> str | None:
+        return None
+
+    def build_call(
+        self, target: object, definition: JobDefinition, fire: FireContext
+    ) -> tuple[list[object], dict[str, object]]:
+        return [], {}
+
+
+class LegacyResolver(RecordingResolver):
+    """A host resolver written before ``resolve()`` accepted ``tenant``."""
+
+    async def resolve(self, name: str, *, target_id: str | None = None) -> object:  # type: ignore[override]
+        self.tenants.append(None)
+        return self.target
+
+
+async def _add_and_fire(manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch, **kwargs: object) -> JobDefinition:
+    """Create a redis schedule without a jobstore, then execute the stored definition once."""
+    monkeypatch.setattr(base_module, "normalize_backend", lambda *_args, **_kwargs: "redis")
+    add_job = MagicMock()
+    monkeypatch.setattr(manager.scheduler, "add_job", add_job)
+    await manager.add_schedule("crew", "sales", "interval", {"minutes": 5}, method_name="run", **kwargs)
+    stored = JobDefinition(**add_job.call_args.kwargs["kwargs"]["definition"])
+    await manager._execute_job(stored, FireContext.for_fire(stored.schedule_id, datetime.now(timezone.utc)))
+    return stored
+
+
+@pytest.mark.asyncio
+async def test_schedule_tenant_reaches_resolver(manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stored tenant is used at creation and again at the fire."""
+    resolver = RecordingResolver()
+    manager.register_resolver(resolver)
+    stored = await _add_and_fire(manager, monkeypatch, tenant="acme")
+    assert stored.tenant == "acme"
+    assert stored.metadata == {}
+    assert resolver.tenants == ["acme", "acme"]
+
+
+@pytest.mark.asyncio
+async def test_resolver_without_tenant_keyword_still_works(
+    manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A schedule without a tenant never passes the new keyword."""
+    resolver = LegacyResolver()
+    manager.register_resolver(resolver)
+    await _add_and_fire(manager, monkeypatch)
+    assert resolver.tenants == [None, None]

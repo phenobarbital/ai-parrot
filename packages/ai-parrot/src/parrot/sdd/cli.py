@@ -390,6 +390,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         "run": ("run_closeout_hooks", (), "Dispatch /sdd-done closeout hooks."),
         "context": ("hook_context", (), "Write the /sdd-done closeout hook context JSON."),
         "check-secrets": ("check_secret_leaks", (), "Block a push that would publish a value from env/."),
+        "check-privacy": ("check_sdd_privacy", (), "Check private paths and sensitive SDD additions."),
         "resolve-issues": ("close_resolved_issues", (), "Close the ledger issues a finished feature fixed."),
         "prune-branches": ("prune_branches", (), "Clean up delivered local coder branches for one feature."),
     },

@@ -458,6 +458,7 @@ class TestAgentTalkIngress:
     ) -> object:
         """Build the narrow authenticated AgentTalk surface used by these tests."""
 
+        from parrot.auth.permission import build_principal_context
         from parrot.handlers.agent import AgentTalk
 
         request = SimpleNamespace(
@@ -471,6 +472,7 @@ class TestAgentTalkIngress:
             logger=MagicMock(),
             query_parameters=lambda _: {},
             _check_pbac_agent_access=AsyncMock(return_value=None),
+            _turn_context=build_principal_context(authenticated_user_id, channel="http", tenant_id="acme"),
             handle_upload=AsyncMock(return_value=({}, data)),
             _get_user_session=AsyncMock(return_value=("body:mallory", "session-original")),
             _resolve_bot=AsyncMock(return_value=(agent, False)),
@@ -478,6 +480,7 @@ class TestAgentTalkIngress:
             _session_identity=AsyncMock(return_value=None),
         )
         # Other suites may stub the auth decorators, which then add no wrapper.
+        handler._post_admitted = AgentTalk._post_admitted.__get__(handler)
         handler.post = inspect.unwrap(AgentTalk.post).__get__(handler)
         return handler
 
@@ -536,7 +539,8 @@ class TestAgentTalkIngress:
         """Restore original correlation for a subsequent HITL request during resume."""
 
         from parrot.handlers.agent import AgentTalk
-        from parrot.human.models import InteractionResult, InteractionStatus
+        from parrot.human.models import InteractionResult, InteractionStatus, PromptState
+        from parrot.human.suspended_store import SuspendedExecution
 
         interaction = self._interaction()
         journal = RecordingJournal()
@@ -549,11 +553,13 @@ class TestAgentTalkIngress:
             ),
             _load_interaction=AsyncMock(return_value=interaction),
             is_valid_respondent=AsyncMock(return_value=True),
-            receive_response=AsyncMock(),
+            receive_response=AsyncMock(return_value=PromptState.COMPLETED),
             _get_redis=AsyncMock(return_value=MagicMock()),
             get_event_journal=AsyncMock(return_value=journal),
         )
-        suspended = SimpleNamespace(
+        suspended = SuspendedExecution(
+            interaction_id=interaction.interaction_id,
+            tenant_id="acme",
             session_id="session-original",
             user_id="human:ada",
             agent_name="agent:reviewer",
@@ -593,8 +599,9 @@ class TestAgentTalkIngress:
                 view,
                 hitl_response={"turn_id": interaction.interaction_id, "value": "accepted"},
                 agent=agent,
-                session_id="body-session",
-                user_id="body:mallory",
+                session_id="session-original",
+                user_id="human:ada",
+                tenant_id="acme",
                 request_session={"user_id": "human:ada"},
             )
 
@@ -619,7 +626,8 @@ class TestAgentTalkIngress:
         """Forward delivery hints without accepting body actor or correlation fields."""
 
         from parrot.handlers.agent import AgentTalk
-        from parrot.human.models import InteractionResult, InteractionStatus
+        from parrot.human.models import InteractionResult, InteractionStatus, PromptState
+        from parrot.human.suspended_store import SuspendedExecution
 
         interaction = self._interaction()
         manager = MagicMock(
@@ -631,13 +639,15 @@ class TestAgentTalkIngress:
             ),
             _load_interaction=AsyncMock(return_value=interaction),
             is_valid_respondent=AsyncMock(return_value=True),
-            receive_response=AsyncMock(),
+            receive_response=AsyncMock(return_value=PromptState.COMPLETED),
             _get_redis=AsyncMock(return_value=MagicMock()),
             get_event_journal=AsyncMock(return_value=RecordingJournal()),
         )
         store = MagicMock(
             load=AsyncMock(
-                return_value=SimpleNamespace(
+                return_value=SuspendedExecution(
+                    interaction_id=interaction.interaction_id,
+                    tenant_id="acme",
                     session_id="session-original",
                     user_id="human:ada",
                     agent_name="agent:reviewer",
@@ -675,8 +685,9 @@ class TestAgentTalkIngress:
                     "tier_level": 99,
                 },
                 agent=agent,
-                session_id="body-session",
-                user_id="body:mallory",
+                session_id="session-original",
+                user_id="human:ada",
+                tenant_id="acme",
                 request_session={"user_id": "human:ada"},
             )
 

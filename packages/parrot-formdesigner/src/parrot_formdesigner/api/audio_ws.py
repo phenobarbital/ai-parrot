@@ -438,6 +438,26 @@ class AudioFormWSHandler:
     # Authentication
     # -------------------------------------------------------------------------
 
+    async def _validate_token(self, token: str, request: web.Request) -> Optional["AuthenticatedUser"]:
+        """Validate a token, giving the stock validator the connection's request.
+
+        The stock ``TokenValidator`` needs the request to reach the Navigator IdP.
+        Injected validators keep their one-argument ``validate(token)`` contract.
+
+        Args:
+            token: Raw credential presented by the client.
+            request: Upgrade request of the connection presenting it.
+
+        Returns:
+            The authenticated user, or ``None``.
+        """
+        from parrot.core.ws_auth import TokenValidator  # type: ignore[import-untyped]
+
+        validator = self._token_validator
+        if getattr(type(validator), "validate", None) is TokenValidator.validate:
+            return await validator.validate(token, request=request)
+        return await validator.validate(token)
+
     async def _authenticate(
         self,
         ws: web.WebSocketResponse,
@@ -477,7 +497,7 @@ class AudioFormWSHandler:
                     break
 
         if token:
-            user = await self._token_validator.validate(token)
+            user = await self._validate_token(token, request)
             if user:
                 return user
 
@@ -490,7 +510,7 @@ class AudioFormWSHandler:
                     if data.get("type") == "auth":
                         token = data.get("token", "")
                         if token:
-                            user = await self._token_validator.validate(token)
+                            user = await self._validate_token(token, request)
                             if user:
                                 return user
                 except json.JSONDecodeError:

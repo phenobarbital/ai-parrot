@@ -1,0 +1,598 @@
+{
+  "feature": "private-sdd-research",
+  "feature_id": "FEAT-1096",
+  "spec": "sdd/specs/private-sdd-research.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-30T00:23:14+00:00",
+  "completed_at": "2026-12-30T12:23:08+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/sdd/test_check_sdd_privacy.py",
+          "packages/ai-parrot/tests/sdd/test_check_secret_leaks.py",
+          "packages/ai-parrot/tests/sdd/test_state_tracking.py",
+          "packages/ai-parrot/tests/sdd/test_experts_consult.py",
+          "packages/ai-parrot/tests/sdd/test_consult_step_twins.py",
+          "packages/ai-parrot/tests/sdd/test_installer.py",
+          "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_worktree_environment.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_native_claude_sandbox.py",
+          "tests/sdd_scripts/test_prune_intake.py",
+          "tests/sdd_scripts/test_install_hooks.py",
+          "tests/sdd_scripts/test_intake_templates.py",
+          "tests/sdd_scripts/test_proposal_parallel.py",
+          "tests/sdd_scripts/test_design_research_templates.py",
+          "tests/sdd_scripts/test_check_asset_sync.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:71ff2edb4941efd0fef44a6edb0c105d82eefb6ace9bc605d4ce120b0b01bf45"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "3525f72bd374c616b2fa6abfe9887aff0b426f4103bb97989f7ec728e367dbcc",
+  "tasks": [
+    {
+      "id": "TASK-6888",
+      "slug": "shared-research-root",
+      "title": "Resolve and validate the shared research directory",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses repository_paths and the existing synthetic worktree fixture independently.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T00:50:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6888-shared-research-root.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6889",
+      "slug": "bind-shared-research",
+      "title": "Bind validated research in Bubblewrap",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6888"
+      ],
+      "acceptance_criteria": [
+        "AC2",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6888 adds research_dirs in the same worktree_environment.py file.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T01:37:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6889-bind-shared-research.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6890",
+      "slug": "native-research-grants",
+      "title": "Align native grants and verify sandbox boundaries",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6888",
+        "TASK-6889"
+      ],
+      "acceptance_criteria": [
+        "AC2",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6888 defines research_dirs and adds the worktree test cases. TASK-6889 adds the protected_argv bind asserted by both test suites.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T10:22:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6890-native-research-grants.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6891",
+      "slug": "private-ignore-policy",
+      "title": "Align repository and installed ignore rules",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC5",
+        "AC16",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Updates .gitignore and installer.GITIGNORE_BLOCK without shared runtime mutations.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T01:37:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6891-private-ignore-policy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6892",
+      "slug": "prune-shared-intake",
+      "title": "Restrict pruning to the primary intake directory",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6888",
+        "TASK-6891"
+      ],
+      "acceptance_criteria": [
+        "AC4",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6888 supplies research_root and the component validation rules. TASK-6891 provides the consolidated .gitignore checked by the intake regression.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T02:07:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6892-prune-shared-intake.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6893",
+      "slug": "isolated-expert-runs",
+      "title": "Isolate consultation output by run",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6888"
+      ],
+      "acceptance_criteria": [
+        "AC3",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6888 supplies research_root for contribution_dir.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T01:10:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6893-isolated-expert-runs.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6894",
+      "slug": "private-proposal-spec",
+      "title": "Move proposal and spec workflows to private runs",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6893"
+      ],
+      "acceptance_criteria": [
+        "AC3",
+        "AC5",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6893 establishes consult output paths and feature-scoped run layout.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T11:07:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6894-private-proposal-spec.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6895",
+      "slug": "private-brief-guidance",
+      "title": "Align brief staging and worktree guidance",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6890",
+        "TASK-6892"
+      ],
+      "acceptance_criteria": [
+        "AC5",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6890 provides the validated native and prefix grants. TASK-6892 enforces the documented shared intake boundary.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T11:08:34+00:00",
+      "file": "sdd/tasks/completed/TASK-6895-private-brief-guidance.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6896",
+      "slug": "inline-research-evidence",
+      "title": "Make templates self-contained and fixtures synthetic",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6888",
+        "TASK-6892"
+      ],
+      "acceptance_criteria": [
+        "AC5",
+        "AC6",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6888 fixes the shared path returned by research_root. TASK-6892 sets the .intake directory and pruning contract used in intake instructions.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T02:30:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6896-inline-research-evidence.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6897",
+      "slug": "sync-private-sdd-assets",
+      "title": "Regenerate and compare packaged SDD assets",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6894",
+        "TASK-6895",
+        "TASK-6896"
+      ],
+      "acceptance_criteria": [
+        "AC6",
+        "AC17"
+      ],
+      "parallel": false,
+      "parallelism_notes": "TASK-6894 updates the proposal and spec sources. TASK-6895 updates brief, workflow, worktree rule and Codex guide sources. TASK-6896 updates six template sources. Exclusive regeneration rewrites the shared packaged asset tree.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T11:09:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6897-sync-private-sdd-assets.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6898",
+      "slug": "published-patch-parser",
+      "title": "Share history traversal and added-line parsing",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC9",
+        "AC10",
+        "AC12"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Extracts Git primitives in check_secret_leaks.py independently of path policy.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T00:51:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6898-published-patch-parser.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6899",
+      "slug": "sdd-privacy-guard",
+      "title": "Inspect private paths and sensitive SDD additions",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6888",
+        "TASK-6898"
+      ],
+      "acceptance_criteria": [
+        "AC7",
+        "AC8",
+        "AC9",
+        "AC10",
+        "AC12",
+        "AC16",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6888 defines RESEARCH_DIR and the common-root policy. TASK-6898 provides published_patches and added_lines.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T01:10:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6899-sdd-privacy-guard.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6900",
+      "slug": "register-privacy-cli",
+      "title": "Register the privacy command and wheel scenario",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6899"
+      ],
+      "acceptance_criteria": [
+        "AC7",
+        "AC12",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6899 creates check_sdd_privacy.main for registry dispatch.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T02:30:25+00:00",
+      "file": "sdd/tasks/completed/TASK-6900-register-privacy-cli.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6901",
+      "slug": "install-privacy-hook",
+      "title": "Install a fail-closed privacy pre-commit hook",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6899"
+      ],
+      "acceptance_criteria": [
+        "AC11",
+        "AC16",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6899 provides the check_sdd_privacy module invoked with --staged.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T02:40:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6901-install-privacy-hook.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6902",
+      "slug": "ci-published-privacy",
+      "title": "Check published history in CI",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6900",
+        "TASK-6899"
+      ],
+      "acceptance_criteria": [
+        "AC12",
+        "AC16",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6900 registers parrot sdd closeout check-privacy. TASK-6899 supplies history regression tests and secret-only term selection.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T02:36:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6902-ci-published-privacy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6903",
+      "slug": "repair-active-research-references",
+      "title": "Repair active task and spec references",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC13",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Owns the seven cited active documents, two matching specs and the initial active-file assertion in test_state_tracking.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T01:49:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6903-repair-active-research-references.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6904",
+      "slug": "explicit-spike-cases",
+      "title": "Require explicit synthetic spike input",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6903"
+      ],
+      "acceptance_criteria": [
+        "AC14"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6903 edits the same test_state_tracking.py suite first.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T02:47:25+00:00",
+      "file": "sdd/tasks/completed/TASK-6904-explicit-spike-cases.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6905",
+      "slug": "inline-source-evidence",
+      "title": "Replace private citations in source, tests and examples",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6904"
+      ],
+      "acceptance_criteria": [
+        "AC14",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6904 writes test_state_tracking.py first. Only the bots conftest docstring changes and no peer loads it.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T03:05:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6905-inline-source-evidence.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6906",
+      "slug": "inline-wiki-evidence",
+      "title": "Restate research findings in existing wiki pages",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6905"
+      ],
+      "acceptance_criteria": [
+        "AC14"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6905 edits the same test_state_tracking.py suite with the source citation check.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T03:14:34+00:00",
+      "file": "sdd/tasks/completed/TASK-6906-inline-wiki-evidence.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6907",
+      "slug": "verify-research-lifetimes",
+      "title": "Verify scratch isolation and workflow coverage",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6906",
+        "TASK-6897",
+        "TASK-6891",
+        "TASK-6890"
+      ],
+      "acceptance_criteria": [
+        "AC5",
+        "AC6",
+        "AC13",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6906 adds the wiki regression to the same test_state_tracking.py file. TASK-6897 regenerates the packaged flow documents inspected here. TASK-6891 defines repository and installer ignore rules. TASK-6890 provides the sandbox grants asserted by the scratch test.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T11:11:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6907-verify-research-lifetimes.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6908",
+      "slug": "document-private-research",
+      "title": "Documentation — wiki/sdd-tooling/sdd/private-research.md",
+      "feature": "private-sdd-research",
+      "feature_id": "FEAT-1096",
+      "spec": "sdd/specs/private-sdd-research.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6888",
+        "TASK-6893",
+        "TASK-6892",
+        "TASK-6898",
+        "TASK-6899",
+        "TASK-6900",
+        "TASK-6901",
+        "TASK-6902",
+        "TASK-6897"
+      ],
+      "acceptance_criteria": [
+        "AC15",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6888 defines research_root and research_dirs. TASK-6893 defines the current consultation layout. TASK-6892 enforces prune behavior. TASK-6898 provides published_patches and added_lines. TASK-6899 creates PrivacyFinding, load_terms, forbidden_paths, scan_lines and main. TASK-6900 registers the public CLI. TASK-6901 adds render_privacy_block and installation behavior. TASK-6902 defines the CI base and secret policy. TASK-6897 ships the revised flow instructions.",
+      "assigned_to": null,
+      "started_at": "2026-12-30T00:33:33+00:00",
+      "completed_at": "2026-12-30T11:12:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6908-document-private-research.md",
+      "verification": "verified"
+    }
+  ]
+}

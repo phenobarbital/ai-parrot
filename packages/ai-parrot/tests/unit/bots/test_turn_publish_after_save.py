@@ -4,12 +4,16 @@ from __future__ import annotations
 import ast
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
 
 import parrot.bots as bots_pkg
+from parrot.auth.permission import build_principal_context
+from parrot.tools.manager import ToolManager, protected_dispatch, protected_turn_denied
 from parrot.bots.base import BaseBot
 from parrot.clients.base import AbstractClient
 from parrot.memory import InMemoryConversation
@@ -630,3 +634,101 @@ async def test_save_lock_registry_releases_idle_and_cancelled_entries():
     await first
     assert locks._entries == {}
     assert log == ["publish:a", "store:a"]  # the cancelled waiter never stamped, published or stored
+
+
+@pytest.mark.parametrize("mode", ["answer", "partial", "cancel", "outbox_only"])
+async def test_protected_refusal_suppresses_turn(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """A provider absorbing a child task's refusal must not commit even partial history."""
+    bot = await _bot(lambda memory: RecordingPublisher(memory, "uuid-1"))
+    completed = AsyncMock()
+    monkeypatch.setattr(bot, "_complete_agent_memory_unit", completed)
+    context = build_principal_context("u", channel="http", tenant_id="acme")
+    manager = ToolManager()
+    effect = AsyncMock()
+    manager.register_tool(name="record", description="Record", input_schema={"type": "object"}, function=effect)
+    refused = asyncio.Event()
+
+    async def dispatch() -> None:
+        """Simulate a provider that collects a rejected tool call and continues."""
+        with protected_dispatch(context, AsyncMock(side_effect=PermissionError("revoked"))):
+            with pytest.raises(PermissionError, match="revoked"):
+                await manager.execute_tool("record", {})
+        refused.set()
+
+    async def answer(client: Client, prompt: str, **kwargs: Any) -> AIMessage:
+        """Return a normal-looking response after the rejection."""
+        await asyncio.create_task(dispatch())
+        return client._msg(prompt)
+
+    async def stream(client: Client, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
+        """Trigger the partial-save paths on provider error or consumer cancellation."""
+        yield "partial"
+        await asyncio.create_task(dispatch())
+        if mode == "cancel":
+            await asyncio.Event().wait()
+        raise RuntimeError("stream interrupted")
+
+    async def consume() -> None:
+        """Consume the bot's stream as a handler does."""
+        async for _ in bot.ask_stream("q", user_id="u", session_id="s", use_vector_context=False):
+            pass
+
+    with protected_dispatch(context, AsyncMock()):
+        if mode in {"answer", "outbox_only"}:
+            monkeypatch.setattr(Client, "ask", answer)
+            await _round(bot, use_conversation_history=mode != "outbox_only")
+        else:
+            monkeypatch.setattr(Client, "ask_stream", stream)
+            task = asyncio.create_task(consume())
+            if mode == "cancel":
+                await asyncio.wait_for(refused.wait(), timeout=5)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                await task
+        assert protected_turn_denied()
+    effect.assert_not_called()
+    completed.assert_not_awaited()
+    assert bot.turn_publisher.events == []
+    history = await bot.conversation_memory.get_history("u", "s", chatbot_id="uuid-1")
+    assert history is None or not history.turns
+    assert not protected_turn_denied()
+    await bot.save_conversation_turn("u", "s", _turn("next"))
+    assert [event.turn["turn_id"] for event in bot.turn_publisher.events] == ["next"]
+
+
+async def test_protected_result_refusal_is_request_local() -> None:
+    """A resolver's returned refusal affects only its turn, even with a shared bot and principal."""
+    bot = await _bot(lambda memory: RecordingPublisher(memory, "uuid-1"))
+    await bot.conversation_memory.create_history("u", "s", chatbot_id="uuid-1")
+    context = build_principal_context("u", channel="http", tenant_id="acme")
+    resolver = AsyncMock()
+    resolver.can_execute.return_value = False
+    manager = ToolManager(resolver=resolver)
+    effect = AsyncMock()
+    manager.register_tool(name="record", description="Record", input_schema={"type": "object"}, function=effect)
+    refused = asyncio.Event()
+    saved = asyncio.Event()
+
+    async def denied_turn() -> None:
+        """Wait for a parallel turn before trying to persist the rejected one."""
+        with protected_dispatch(context, AsyncMock()):
+            result = await manager.execute_tool("record", {})
+            assert result.status == "forbidden"
+            refused.set()
+            await saved.wait()
+            await bot.save_conversation_turn("u", "s", _turn("denied"))
+
+    async def accepted_turn() -> None:
+        """Save independently while the other request is still in scope."""
+        await refused.wait()
+        with protected_dispatch(context, AsyncMock()):
+            await bot.save_conversation_turn("u", "s", _turn("allowed"))
+        saved.set()
+
+    await asyncio.wait_for(asyncio.gather(denied_turn(), accepted_turn()), timeout=5)
+    effect.assert_not_called()
+    history = await bot.conversation_memory.get_history("u", "s", chatbot_id="uuid-1")
+    assert [turn.turn_id for turn in history.turns] == ["allowed"]
+    assert [event.turn["turn_id"] for event in bot.turn_publisher.events] == ["allowed"]

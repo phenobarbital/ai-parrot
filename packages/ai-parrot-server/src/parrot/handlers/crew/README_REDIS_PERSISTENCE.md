@@ -167,6 +167,11 @@ An absent tenant normalizes to `global`. Global reads retain compatibility with 
 and `crew:id:{crew_id}` keys. If both a global namespaced value and its legacy value exist but differ, strict
 snapshotting reports a conflict and preserves both.
 
+A legacy key is used only when its document records the requested name and the `global` tenant (or no tenant). The
+legacy name `acme:sales` spells `crew:acme:sales`, which is tenant acme's own crew `sales`: for the default tenant that
+crew does not exist, and `delete_crew()` leaves it in place. The same applies to a legacy value that cannot be read.
+The crew API refuses `:` in new crew names; crews already stored with one keep working.
+
 ## Migration source safety
 
 In Redis-only mode, public `CrewRedis` methods preserve their historical best-effort behavior: errors commonly return
