@@ -622,7 +622,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -635,8 +635,9 @@
       "parallelism_notes": "TASK-6826 aporta navigator_access.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6909-nav-canonical-user-id.md"
+      "completed_at": "2026-12-30T00:57:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6909-nav-canonical-user-id.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6910",
