@@ -30,13 +30,57 @@ Create a staging directory for the intake run:
 
 ```bash
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-# If slug is not yet known, stage under _pending-
-STAGE="sdd/state/.intake/<slug>-${RUN_ID}"
-# Once slug is confirmed, rename: mv "sdd/state/.intake/_pending-${RUN_ID}" "sdd/state/.intake/<slug>-${RUN_ID}"
-mkdir -p "$STAGE"
+# Resolve the shared research root from the primary checkout, even from a linked worktree.
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+
+# If slug is not yet known, stage under _pending-. Check every component before writing.
+for path in "$PRIMARY/.parrot" "$RESEARCH" "$RESEARCH/.intake"; do
+  if [ -L "$path" ]; then
+    echo "refusing symlinked research path: $path" >&2
+    exit 1
+  fi
+done
+for relative in .parrot/research .parrot/research/.intake; do
+  if git -C "$PRIMARY" ls-files --error-unmatch -- "$relative" >/dev/null 2>&1; then
+    echo "refusing tracked research path: $relative" >&2
+    exit 1
+  fi
+  if ! git -C "$PRIMARY" check-ignore -q -- "$relative"; then
+    echo "research path is not ignored: $relative" >&2
+    exit 1
+  fi
+done
+
+mkdir -p "$RESEARCH/.intake"
+STAGE="$RESEARCH/.intake/_pending-${RUN_ID}"
+if [ -e "$STAGE" ] || [ -L "$STAGE" ]; then
+  echo "intake staging directory already exists: $STAGE" >&2
+  exit 1
+fi
+mkdir "$STAGE"
 ```
 
-The staging directory is **git-ignored** (add `sdd/state/.intake/` to `.gitignore` if not already present).
+The shared research root and its intake directory are **git-ignored** and must be
+untracked. Do not use `$SCRATCH` for intake state: it is disposable checkout-local
+scratch, while the handoff and audit evidence must be retained in `$RESEARCH` from
+the start.
+
+Once the slug is confirmed, rename only this run without replacement, then update
+`feature_slug` and `source.raw_path` to the confirmed path:
+
+```bash
+CONFIRMED_STAGE="$RESEARCH/.intake/<slug>-${RUN_ID}"
+if [ -e "$CONFIRMED_STAGE" ] || [ -L "$CONFIRMED_STAGE" ]; then
+  echo "intake staging destination already exists; leaving pending run in place: $CONFIRMED_STAGE" >&2
+else
+  mv -T -- "$STAGE" "$CONFIRMED_STAGE"
+  STAGE="$CONFIRMED_STAGE"
+fi
+```
 
 Initialize `intake.json` with phase `started`:
 
@@ -155,15 +199,15 @@ And the intake answers as body text.
 Also create `${STAGE}/state.json` per `sdd/templates/state.schema.json`:
 - `feat_id: null` (intake mode keeps it null until §5)
 - `source.kind: "intake"`
-- `source.raw_path: "sdd/state/.intake/<slug>-<RUN_ID>/source.md"`
+- `source.raw_path: ".parrot/research/.intake/<slug>-<RUN_ID>/source.md"`
 
 ### 3b. Full research (depth=full)
 
 Dispatch a research subagent that follows `.claude/commands/sdd-proposal.md` Phases 1–3 verbatim:
 
 1. **Phase 1**: Generate research plan using `sdd/templates/research_plan.prompt.md`. Present the gate to the user unless `--no-gate` is set.
-2. **Phase 2**: Execute the plan, writing findings to `findings/F*.md` using `sdd/templates/finding.md`.
-3. **Phase 3**: Run synthesis using `sdd/templates/synthesis.prompt.md`, producing `synthesis.json`.
+2. **Phase 2**: Execute the plan, writing findings to `${STAGE}/findings/F*.md` using `sdd/templates/finding.md`.
+3. **Phase 3**: Run synthesis using `sdd/templates/synthesis.prompt.md`, producing `${STAGE}/synthesis.json`.
 
 **Critical**: The brief for the research subagent must:
 - Set `feat_id: null` (the synthesis should not allocate an ID)
@@ -193,7 +237,7 @@ Update `intake.json`:
 
 Run today's §4 scan (codebase contract build) immediately:
 - Grep/glob for relevant files based on the intake answers
-- Write findings to `findings/F*.md` digests
+- Write findings to `${STAGE}/findings/F*.md` digests
 - No synthesis is produced
 
 ### 3d. No research (depth=none)
@@ -331,17 +375,29 @@ Reserve the FEAT-ID as usual via `parrot.sdd.scripts.reserve_ids`. Write the res
 
 Promote the staging directory:
 ```bash
-# Create the final directory
-mkdir -p "sdd/state/<FEAT-ID>/intake"
-# Move (not copy) contents
-mv "sdd/state/.intake/<slug>-<RUN_ID>"/* "sdd/state/<FEAT-ID>/intake/"
-# Remove now-empty staging dir
-rmdir "sdd/state/.intake/<slug>-<RUN_ID>" 2>/dev/null || true
+# Move just this run into the shared feature directory, never copy or replace.
+FINAL="$RESEARCH/<FEAT-ID>/intake"
+if [ -L "$RESEARCH" ] || [ -L "$RESEARCH/.intake" ] || [ -L "$STAGE" ] || \
+   [ -L "$RESEARCH/<FEAT-ID>" ] || [ -L "$FINAL" ]; then
+  echo "refusing symlinked intake destination: $FINAL" >&2
+  exit 1
+fi
+if [ -e "$FINAL" ]; then
+  echo "intake destination already exists; leaving staging run in place: $FINAL" >&2
+else
+  mkdir -p "$RESEARCH/<FEAT-ID>"
+  if [ -e "$FINAL" ] || [ -L "$FINAL" ]; then
+    echo "intake destination appeared during promotion; leaving staging run in place: $FINAL" >&2
+  else
+    mv -T -- "$STAGE" "$FINAL"
+  fi
+fi
 ```
 
-**No overwrite**: If `sdd/state/<FEAT-ID>/intake/` already exists, warn and leave the staging directory in place for manual review — never abort the spec commit.
+**No overwrite**: If `.parrot/research/<FEAT-ID>/intake/` already exists, warn and leave the staging directory in place for manual review — never replace either side.
 
-Set `intake.json.phase = "committed"` and commit the spec along with the intake directory.
+Set `intake.json.phase = "committed"`. The intake remains under the ignored
+shared research root; commit only the tracked spec and other public documents.
 
 This step is bounded by G5, G7.
 
@@ -365,8 +421,12 @@ Resume an interrupted intake run:
 /sdd-spec --resume <staging-dir>
 ```
 
+Resolve `$RESEARCH` using the §1 primary-checkout idiom before selecting a run.
+Resume directly from `$RESEARCH/.intake`; never reconstruct state from `$SCRATCH`
+or require the staging directory to be in the current checkout.
+
 **Selection logic**:
-1. Find the newest `sdd/state/.intake/<slug>-*/intake.json` for the given slug
+1. Find the newest `.parrot/research/.intake/<slug>-*/intake.json` for the given slug
 2. Filter to those where `phase` is NOT `committed` and NOT `handed_off`
 3. If no staging dir is given, use the newest matching one
 
@@ -384,7 +444,7 @@ Resume an interrupted intake run:
 
 **FEAT-ID resume**: Reject `--resume FEAT-<NNN>` with a message explaining that intake has no FEAT-ID until §5.
 
-**Pruned runs**: If the staging directory was pruned (older than 10 days), it's gone — the user must start fresh with `--interview`.
+**Pruned runs**: If the shared intake directory was pruned (older than 10 days), it's gone — the user must start fresh with `--interview`.
 
 This step is bounded by G6, G13.
 

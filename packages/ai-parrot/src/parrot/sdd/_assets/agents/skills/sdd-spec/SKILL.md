@@ -34,11 +34,38 @@ feature. Hotfixes are not specs: use `$sdd-brief <source>` (FEAT-698).
   verbatim and route them into the correct spec sections.
 - Build a verified Codebase Contract with file paths and line numbers.
 - Identify delegation-eligible modules (see the workflow note below).
-- Commit only the spec and this run's promoted design-research/intake artifacts.
+- Commit only the spec and any returned Jira intent.
 - Least new code: every §3 module passes the Necessity Ladder (R1–R7) and has one row in the
   spec's `#### Necessity Ladder` table; a module is new code only when a recorded search shows
   nothing existing covers it. Never cut validation at trust boundaries, error handling that
   prevents data loss, security, accessibility or anything explicitly requested.
+
+### Private files
+
+Resolve these roots on entry, on resume and in each independent shell that uses them.
+
+```bash
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+```
+
+Before each write or move, check every selected path, including the final file.
+Reject traversal, symlinks (including dangling links) and non-directory parents.
+For research use `owner="$PRIMARY"` and for scratch use `owner="$CHECKOUT"`.
+Require an owner-relative path under the corresponding root, a successful
+`git -C "$owner" check-ignore -q -- "$relative"` and a successful
+`git -C "$owner" --literal-pathspecs ls-files -- "$relative"` with **empty** output.
+Stop on unsafe paths or Git failure and report the path without its contents.
+
+Keep resume, handoff and audit evidence in `$RESEARCH` from the start. Only disposable
+inputs may use `$SCRATCH/<run-id>/`. Create each new run with exclusive `mkdir` after
+checking its parents. The operator cleans scratch. Never copy a scratch tree, depend
+on it for resume, stage private files, send them to logs or upload them to CI.
+Restate technical facts in public documents without customer names, email addresses
+or data rows. Private paths are optional local audit information only.
 
 ## Workflow
 
@@ -58,6 +85,7 @@ stay with the thinking model — eligibility never delegates a design choice.
    - intake flags (FEAT-577): with no brainstorm/proposal and no notes (or
      with `--interview`), run intake mode by following
      `sdd/templates/intake.procedure.md`; never in a non-interactive run.
+     Resume the selected `$RESEARCH/.intake/<slug>-<RUN_ID>/` without scratch.
 2. Locate prior exploration:
    - `sdd/proposals/<feature-slug>.brainstorm.md`
    - `sdd/proposals/<feature-slug>.proposal.md`
@@ -91,18 +119,26 @@ stay with the thinking model — eligibility never delegates a design choice.
    - contradictions discovered during codebase research
 7b. Consult experts (optional, advisory — FEAT-890):
    - Run `parrot sdd experts consult --doc <source-doc> [--feature <FEAT-ID>]`, where `<source-doc>` is the brainstorm or proposal the spec derives from (the spec itself does not exist yet).
-   - This is optional and non-blocking — it gathers advisory contributions from domain experts
-     before drafting the spec. The command writes findings to `sdd/state/.contributions/<doc-slug>/`.
-   - List findings: read each `<expert>.json` in the contributions directory.
+   - Triage only paths printed by this invocation of `parrot sdd experts consult`.
+     Ignore diagnostics and counts. On failure or empty output, skip triage and promotion.
+     Verify the returned JSON files belong to one run under `$RESEARCH`. Keep that exact
+     run ID for handoff. Never select by time or scan siblings.
+
    - Record each decision with `parrot sdd experts triage <contribution> <finding-id> confirm|reject|escalate --reason "..."`;
      a confirmed finding can later become an unreviewed decision with `parrot sdd experts promote <contribution> <finding-id>`.
    - Triage each finding as CONFIRM, REJECT, or ESCALATE:
-     - CONFIRM: fold the finding into the spec with a reference to the contribution file.
+     - CONFIRM: fold the finding into the spec with sanitized evidence inline.
      - REJECT: note the rejection reason in a brief comment; do not include in spec.
      - ESCALATE: move the finding to Open Questions — it requires human clarification.
-   - Promote contributions (if FEAT-ID is known): after triage, promote
-     `sdd/state/.contributions/<doc-slug>/` to `sdd/state/<FEAT-ID>/contributions/`
-     like design research.
+
+   - Once the feature ID is known, move only the returned run from
+     `$RESEARCH/.contributions/<doc-slug>/<run-id>/` to `$RESEARCH/<FEAT-ID>/contributions/<run-id>/`.
+     Skip promotion for empty, failed or already feature-scoped runs. Never move a parent or sibling.
+     For every promotion use a same-filesystem no-replace move after validating both paths and
+     creating the destination parent. With GNU `mv -nT --no-copy -- "$src" "$dst"`, check both
+     the exit status and whether the source remains (a skipped move can return success).
+     On collision, failure or missing no-replace support, warn and preserve both sides.
+     Never fall back to copying, merging or deleting files.
 8. Research codebase:
    - run `wikitoolkit query "<focused question>"` before source scans
    - inspect at least one wiki result when available
@@ -120,7 +156,7 @@ stay with the thinking model — eligibility never delegates a design choice.
      preferred conclusion; use a separate read-only reviewer, not this session
    - bound execution, validate affected paths for repository containment and
      existence, and disposition every suggestion as CONFIRM/REJECT/ESCALATE
-   - persist the brief, raw output and triage in run-scoped staging; fill §9
+   - persist the brief, raw output and triage under `$RESEARCH/.design_research/<feature-name>-<RUN_ID>/`; fill §9
      Design Research Cross-Check, or record the concrete skip reason
    - this optional step never blocks spec creation when the capability fails
 9. Resolve identity before reserving:
@@ -196,12 +232,12 @@ stay with the thinking model — eligibility never delegates a design choice.
 11. Commit:
    - on first publication, before staging, run `parrot sdd jira prepare "$spec" --work-kind "$work_kind"` and capture its optional stdout path as `$intent` (a configuration error reports the setting and keeps source publication); stage exactly `"$intent"` with the spec when a path is returned
    - preserve unrelated staging; stop before committing if it is outside this run's scope
-   - stage `sdd/specs/<feature-slug>.spec.md`, only this run's promoted artifacts and the returned Jira intent path, if any
-   - promote design research into `sdd/state/<FEAT-ID>/design_research/`
-   - for intake, set `feat_id`, `phase: committed` and `updated_at` in
-     `intake.json`, then promote into `sdd/state/<FEAT-ID>/intake/`
-   - never overwrite existing promoted directories; retain staging and report
-     the collision for inspection; preserve source artifacts until copying succeeds
+   - stage only `sdd/specs/<feature-slug>.spec.md` and the returned Jira intent path, if any
+   - use the no-replace move above for each selected run. Warn and preserve both sides on failure.
+   - move this design run to `$RESEARCH/<FEAT-ID>/design_research/`
+   - move this intake run to `$RESEARCH/<FEAT-ID>/intake/`, then set `feat_id`,
+     `phase: committed` and `updated_at` in its `intake.json` after success
+   - contributions promotion uses only the saved run from step 7b
    - verify cached names
    - commit `sdd: add spec for FEAT-NNN - <feature-slug>`
    - publish the base branch: `git pull --no-rebase --no-edit origin <base_branch> && git push origin <base_branch>`

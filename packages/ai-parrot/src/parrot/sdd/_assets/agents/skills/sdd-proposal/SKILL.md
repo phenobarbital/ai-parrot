@@ -37,9 +37,9 @@ source -> research plan -> budgeted research -> synthesis -> review gate -> targ
 - Do not invent paths, symbols, classes, packages, or imports.
 - Every code claim must cite a persisted finding ID.
 - Keep confidence honest; do not inflate certainty when research is thin.
-- Persist state under `sdd/state/<FEAT-ID>/`.
+- Persist state under `$RESEARCH/<FEAT-ID>/`.
 - Do not write implementation code.
-- Commit only proposal and state files.
+- Commit only the proposal and any applicable Jira intent.
 - Fill frontmatter `projects` (parts of the codebase, vocabulary: the project areas in `sdd/CONVENTIONS.md` (§ Project areas), or the `projects` list in `sdd/config.json` when set; unknown values warn) and `tags` (2–6 kebab-case keywords) — FEAT-576.
 
 ## Inputs
@@ -66,18 +66,47 @@ Budget profiles:
 forks (Claude Code). Codex has no forks: research always runs sequentially and
 `--no-parallel` is accepted as a no-op.
 
+### Private files
+
+Resolve these roots on entry, on resume and in each independent shell that uses them.
+
+```bash
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+```
+
+Before each write or move, check every selected path, including the final file.
+Reject traversal, symlinks (including dangling links) and non-directory parents.
+For research use `owner="$PRIMARY"` and for scratch use `owner="$CHECKOUT"`.
+Require an owner-relative path under the corresponding root, a successful
+`git -C "$owner" check-ignore -q -- "$relative"` and a successful
+`git -C "$owner" --literal-pathspecs ls-files -- "$relative"` with **empty** output.
+Stop on unsafe paths or Git failure and report the path without its contents.
+
+Keep resume, handoff and audit evidence in `$RESEARCH` from the start. Only disposable
+inputs may use `$SCRATCH/<run-id>/`. Create each new run with exclusive `mkdir` after
+checking its parents. The operator cleans scratch. Never copy a scratch tree, depend
+on it for resume, stage private files, send them to logs or upload them to CI.
+Restate technical facts in public documents without customer names, email addresses
+or data rows. Private paths are optional local audit information only.
+
 ## Workflow
 
 1. Resolve or resume:
-   - For `--resume`, read `sdd/state/<FEAT-ID>/state.json` and continue from
-     its phase.
+   - For `--resume`, read `$RESEARCH/<FEAT-ID>/state.json` and continue from
+     its phase. Stop on a missing or mismatched checkpoint. Resume needs no scratch.
    - Otherwise allocate the next `FEAT-NNN` from existing specs, proposals, and
      state directories for proposal state identity only. Formal feature IDs for
      specs are still reserved later by `$sdd-spec`.
-2. Create:
-   - `sdd/state/<FEAT-ID>/state.json`
-   - `sdd/state/<FEAT-ID>/source.md`
-   - `sdd/state/<FEAT-ID>/findings/`
+2. For a new run validate `FEAT_ID` against `^FEAT-[0-9]+$` and exclusively create
+   `STATE_DIR="$RESEARCH/${FEAT_ID}"`. On collision stop and allocate again.
+   Keep the research plan, lane outputs and audit records here alongside:
+   - `$RESEARCH/<FEAT-ID>/state.json`
+   - `$RESEARCH/<FEAT-ID>/source.md`
+   - `$RESEARCH/<FEAT-ID>/findings/`
 3. Resolve source:
    - Jira: prefer available Jira MCP tools; fallback to `JIRA_INSTANCE`,
      `JIRA_USERNAME`, and `JIRA_API_TOKEN` only when configured.
@@ -95,27 +124,35 @@ forks (Claude Code). Codex has no forks: research always runs sequentially and
    - Use `rg` for grep-style searches.
    - Read files before citing symbols.
    - Persist compact findings as
-     `sdd/state/<FEAT-ID>/findings/FNNN-<slug>.md` using
+     `$RESEARCH/<FEAT-ID>/findings/FNNN-<slug>.md` using
      `sdd/templates/finding.md`; `<slug>` is lowercase `[a-z0-9-]` only
      (`:`, `*`, `|`, quotes break Windows checkouts and fail
      the repository's portable-path CI check).
 5b. Consult experts (optional, advisory — FEAT-890):
    - Run `parrot sdd experts consult --doc <source-doc> [--feature <FEAT-ID>]`, where `<source-doc>` is the existing document the proposal is built from; skip this step when the request has no document yet.
-   - This is optional and non-blocking — it gathers advisory contributions from domain experts
-     before synthesis. The command writes findings to `sdd/state/.contributions/<doc-slug>/`.
-   - List findings: read each `<expert>.json` in the contributions directory.
+   - Triage only paths printed by this invocation of `parrot sdd experts consult`.
+     Ignore diagnostics and counts. On failure or empty output, skip triage and promotion.
+     Verify the returned JSON files belong to one run under `$RESEARCH`. Keep that exact
+     run ID for handoff. Never select by time or scan siblings.
+
    - Record each decision with `parrot sdd experts triage <contribution> <finding-id> confirm|reject|escalate --reason "..."`;
      a confirmed finding can later become an unreviewed decision with `parrot sdd experts promote <contribution> <finding-id>`.
    - Triage each finding as CONFIRM, REJECT, or ESCALATE:
-     - CONFIRM: fold the finding into the synthesis with a reference to the contribution file.
+     - CONFIRM: fold the finding into the synthesis with sanitized evidence inline.
      - REJECT: note the rejection reason in a brief comment; do not include in synthesis.
      - ESCALATE: move the finding to Open Questions — it requires human clarification.
-   - Promote contributions (if FEAT-ID is known): after triage, promote
-     `sdd/state/.contributions/<doc-slug>/` to `sdd/state/<FEAT-ID>/contributions/`
-     like design research.
+
+   - Once the feature ID is known, move only the returned run from
+     `$RESEARCH/.contributions/<doc-slug>/<run-id>/` to `$RESEARCH/<FEAT-ID>/contributions/<run-id>/`.
+     Skip promotion for empty, failed or already feature-scoped runs. Never move a parent or sibling.
+     For every promotion use a same-filesystem no-replace move after validating both paths and
+     creating the destination parent. With GNU `mv -nT --no-copy -- "$src" "$dst"`, check both
+     the exit status and whether the source remains (a skipped move can return success).
+     On collision, failure or missing no-replace support, warn and preserve both sides.
+     Never fall back to copying, merging or deleting files.
 6. Synthesize:
    - Use source, plan, findings, and budget status.
-   - Produce `sdd/state/<FEAT-ID>/synthesis.json`.
+   - Produce `$RESEARCH/<FEAT-ID>/synthesis.json`.
    - Enrichment scope: every new item states what happens if it is not built; items without that
      justification are listed as `Deferred:` under Non-Goals.
    - Lint the synthesis:
@@ -138,7 +175,7 @@ forks (Claude Code). Codex has no forks: research always runs sequentially and
      unknowns and explicit user acceptance.
 10. Commit:
    - preserve unrelated staging; stop before committing if it is outside this run's scope
-   - stage only `sdd/proposals/<slug>.proposal.md` and `sdd/state/<FEAT-ID>/`
+   - stage only `sdd/proposals/<slug>.proposal.md` and any Jira intent returned for this publication
    - verify cached names
    - commit `sdd: research-grounded proposal for <FEAT-ID> - <summary>`
 
@@ -151,7 +188,7 @@ Proposal saved and committed: sdd/proposals/<slug>.proposal.md
 FEAT-ID: FEAT-NNN
 Mode: investigation|enrichment
 Confidence: high|medium|low
-Audit: sdd/state/FEAT-NNN/
+Audit: $RESEARCH/FEAT-NNN/
 Next: $sdd-spec <slug> or $sdd-brainstorm <slug>
 ```
 
