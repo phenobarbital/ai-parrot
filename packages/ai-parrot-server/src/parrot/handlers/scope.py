@@ -221,16 +221,6 @@ class NavigatorTenantResolver:
                 return EMPTY_SCOPE
             programs, groups, is_superuser = _session_memberships(session)
             tenants = frozenset(program for program in programs if program.strip())
-            userinfo = session.get(AUTH_SESSION_OBJECT) if session is not None else None
-            if isinstance(userinfo, dict):
-                # Studio replaces its own derivation with this flag once a resolver is installed.
-                user = None
-                if hasattr(session, "decode"):
-                    try:
-                        user = session.decode("user")
-                    except (AttributeError, KeyError, TypeError, RuntimeError):
-                        user = None
-                is_superuser = is_superuser_session(userinfo, user)
             selected = None
             if session is not None:
                 # Authorization and dispatch can resolve the same HTTP request independently.

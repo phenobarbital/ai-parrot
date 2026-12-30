@@ -13,6 +13,7 @@ from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_session.data import SessionData
 
 from parrot.handlers.scope import EMPTY_SCOPE, NavigatorTenantResolver, RequestScope, SessionScopeResolver
+from parrot.handlers.studio._base import StudioBaseView
 
 
 def _request(programs: object, user_id: str | None = "alice") -> web.Request:
@@ -95,33 +96,44 @@ async def test_websocket_turns_read_the_current_selection() -> None:
         await resolver.resolve(request)
 
 
-@pytest.mark.parametrize(
-    ("flags", "expected"),
-    [
-        ({"superuser": True}, True),
-        ({"is_superuser": True}, True),
-        ({"groups": ["superuser"]}, True),
-        ({"groups": "superuser"}, False),
-        ({"superuser": "true", "is_superuser": 1, "groups": ["superusers"]}, False),
-    ],
-)
-async def test_superuser_status_matches_studio(flags: dict, expected: bool) -> None:
-    """Installing the adapter keeps every superuser source Studio accepts."""
-    request = make_mocked_request("GET", "/")
+_SUPERUSER_SOURCES = [
+    ({"superuser": True}, None, True, True),
+    ({"is_superuser": True}, None, False, True),
+    ({"groups": ["superuser"]}, None, False, True),
+    ({}, SimpleNamespace(groups=[SimpleNamespace(group="superuser")]), False, True),
+    ({"groups": "superuser"}, None, False, False),
+    ({"superuser": "true", "is_superuser": 1, "groups": ["superusers"]}, None, False, False),
+]
+
+
+@pytest.mark.parametrize(("flags", "user", "everywhere", "in_studio"), _SUPERUSER_SOURCES)
+async def test_broader_superuser_rule_is_studio_only(
+    flags: dict, user: object, everywhere: bool, in_studio: bool
+) -> None:
+    """The adapter honours only the ``superuser`` flag; Studio keeps its own rule on top of it."""
+    app = web.Application()
+    resolver = NavigatorTenantResolver(AsyncMock(return_value=None))
+    app["scope_resolver"] = resolver
+    request = make_mocked_request("GET", "/", app=app)
     info = {"user_id": "alice", "programs": ["A"], **flags}
     request["NAV_SESSION"] = SessionData(data={AUTH_SESSION_OBJECT: info})
-    scope = await NavigatorTenantResolver(AsyncMock(return_value=None)).resolve(request)
-    assert scope.is_superuser is expected
-
-
-async def test_superuser_from_session_user_groups() -> None:
-    """The decoded session user's groups count, as they do in Studio."""
-    request = _request(["A"])
-    request["NAV_SESSION"][AUTH_SESSION_OBJECT]["superuser"] = False
-    user = SimpleNamespace(groups=[SimpleNamespace(group="superuser")])
+    view = StudioBaseView(request)
+    view.session = request["NAV_SESSION"]
     with patch.object(SessionData, "decode", return_value=user):
-        scope = await NavigatorTenantResolver(AsyncMock(return_value=None)).resolve(request)
-    assert scope.is_superuser is True
+        assert (await resolver.resolve(request)).is_superuser is everywhere
+        assert (await view._scope()).is_superuser is in_studio
+
+
+async def test_studio_leaves_other_host_resolvers_authoritative() -> None:
+    """A host resolver that denies superuser is not overridden by the session."""
+    app = web.Application()
+    app["scope_resolver"] = SimpleNamespace(
+        resolve=AsyncMock(return_value=RequestScope("alice", "A", frozenset(), is_superuser=False))
+    )
+    request = make_mocked_request("GET", "/", app=app)
+    view = StudioBaseView(request)
+    view.session = SessionData(data={AUTH_SESSION_OBJECT: {"user_id": "alice", "is_superuser": True}})
+    assert (await view._scope()).is_superuser is False
 
 
 async def test_missing_user_skips_selection() -> None:
