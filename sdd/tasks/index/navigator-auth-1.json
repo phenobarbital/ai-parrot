@@ -352,10 +352,11 @@
       "depends_on": [
         "TASK-6834",
         "TASK-6835",
-        "TASK-6836"
+        "TASK-6836",
+        "TASK-6910"
       ],
       "parallel": true,
-      "parallelism_notes": "TASK-6834 aporta AgentTalk y reanudación protegida. TASK-6835 aporta ChatHandler.post protegido. TASK-6836 aporta turno StreamHandler protegido.",
+      "parallelism_notes": "TASK-6834 aporta AgentTalk y reanudación protegida. TASK-6835 aporta ChatHandler.post protegido. TASK-6836 aporta turno StreamHandler protegido. TASK-6910 modifica antes la misma prueba de integración.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
       "completed_at": null,
@@ -603,14 +604,60 @@
         "TASK-6845",
         "TASK-6846",
         "TASK-6847",
-        "TASK-6848"
+        "TASK-6848",
+        "TASK-6909",
+        "TASK-6910"
       ],
       "parallel": true,
-      "parallelism_notes": "TASK-6842 aporta ejemplos verificados de matriz HTTP y MCP. TASK-6844 aporta contrato de autenticación de usuario WS. TASK-6845 aporta validación de voz con IdP. TASK-6846 aporta opciones de dispositivo de la CLI. TASK-6847 aporta perfiles de dispositivo del SDK. TASK-6848 aporta ejemplo de resource en el canje saliente.",
+      "parallelism_notes": "TASK-6842 aporta ejemplos verificados de matriz HTTP y MCP. TASK-6844 aporta contrato de autenticación de usuario WS. TASK-6845 aporta validación de voz con IdP. TASK-6846 aporta opciones de dispositivo de la CLI. TASK-6847 aporta perfiles de dispositivo del SDK. TASK-6848 aporta ejemplo de resource en el canje saliente. TASK-6909 aporta la identidad canónica y su aviso de historial. TASK-6910 aporta la lista de clientes de dispositivo.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6849-nav-auth-docs.md"
+    },
+    {
+      "id": "TASK-6909",
+      "slug": "nav-canonical-user-id",
+      "title": "Usar el user_id local de Navigator como identidad canónica",
+      "feature": "navigator-auth-1",
+      "feature_id": "FEAT-1089",
+      "spec": "sdd/specs/navigator-auth-1.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6826",
+        "TASK-6827",
+        "TASK-6830",
+        "TASK-6838"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6826 aporta navigator_access.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6909-nav-canonical-user-id.md"
+    },
+    {
+      "id": "TASK-6910",
+      "slug": "nav-device-clients",
+      "title": "Admitir clientes de dispositivo listados en las rutas HTTP de agentes",
+      "feature": "navigator-auth-1",
+      "feature_id": "FEAT-1089",
+      "spec": "sdd/specs/navigator-auth-1.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6909",
+        "TASK-6846"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6909 modifica navigator_access.py y su prueba.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6910-nav-device-clients.md"
     }
   ]
 }

@@ -5,7 +5,7 @@
 **Status**: pending
 **Priority**: medium
 **Estimated effort**: M
-**Depends-on**: TASK-6842, TASK-6844, TASK-6845, TASK-6846, TASK-6847, TASK-6848
+**Depends-on**: TASK-6842, TASK-6844, TASK-6845, TASK-6846, TASK-6847, TASK-6848, TASK-6909, TASK-6910
 **Assigned-to**: unassigned
 
 ## Context

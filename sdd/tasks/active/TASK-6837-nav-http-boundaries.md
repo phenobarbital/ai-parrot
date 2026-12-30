@@ -5,7 +5,7 @@
 **Status**: pending
 **Priority**: high
 **Estimated effort**: M
-**Depends-on**: TASK-6834, TASK-6835, TASK-6836
+**Depends-on**: TASK-6834, TASK-6835, TASK-6836, TASK-6910
 **Assigned-to**: unassigned
 
 ## Context
