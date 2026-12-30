@@ -46,6 +46,15 @@ verbo, marcador y backend de claves activos. Rechazar claves en URL y credencial
 AI-Parrot no habilita los marcadores `allow_basic_apikeys`, `AllowBasicAPIKeysMixin` ni
 `allow_entra_bearer` en sus rutas.
 
+Si se deniega una herramienta durante un turno protegido, el bot descarta la respuesta parcial.
+No guarda el turno en el historial, no lo publica y no registra una respuesta completada en la
+memoria del agente. Los fragmentos ya enviados y los efectos de acciones anteriores permanecen.
+
+Cada pausa de aprobación humana (HITL) conserva el tenant autorizado por el servidor. Para recuperar
+el catálogo y reanudar la interacción deben coincidir el tenant, el usuario, la sesión, el agente
+y la interacción. Las pausas antiguas sin tenant devuelven 403. Antes del despliegue conviene
+resolverlas o avisar a los usuarios de que tendrán que iniciar otro turno.
+
 ## Usage Examples
 
 En un entorno de ensayo con clientes exclusivos de dispositivo, configurar por separado los perfiles.
