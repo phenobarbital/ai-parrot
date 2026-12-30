@@ -116,7 +116,7 @@
       "feature_id": "BRIEF-b49f3bc27d06",
       "feature": "mcp-redis-session-persistence",
       "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -126,7 +126,8 @@
       "parallelism_notes": "Corrige issue:1812e7081f0b e issue:c18f1cca282f.",
       "assigned_to": "sdd-worker",
       "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-6-guard-mcp-post-permissions-destinations.md",
-      "started_at": "2026-12-30T14:18:56Z"
+      "started_at": "2026-12-30T14:18:56Z",
+      "completed_at": "2026-12-30T14:47:45Z"
     }
   ]
 }

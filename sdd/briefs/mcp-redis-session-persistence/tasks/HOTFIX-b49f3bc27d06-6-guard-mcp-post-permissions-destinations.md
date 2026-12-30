@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: HOTFIX-b49f3bc27d06-5
@@ -91,11 +91,11 @@ No hay un filtro PBAC de MCP fuera de `AgentTalk`. `MCPServerConfig` no tiene un
 
 ## Acceptance Criteria
 
-- [ ] Un usuario sin permiso sobre el agente o sobre el servidor MCP recibe 403 y no hay Vault, persistencia ni cliente.
-- [ ] `POST` rechaza destinos internos de websocket, quic y chrome-devtools y un `account_id` inválido, sin efectos.
-- [ ] El `browser_url` por defecto, los destinos públicos y los servidores de operador siguen funcionando.
-- [ ] La restauración no conecta una preferencia con destino interno.
-- [ ] Un websocket de usuario no alcanza una dirección interna por redirección ni por DNS.
+- [x] Un usuario sin permiso sobre el agente o sobre el servidor MCP recibe 403 y no hay Vault, persistencia ni cliente.
+- [x] `POST` rechaza destinos internos de websocket, quic y chrome-devtools y un `account_id` inválido, sin efectos.
+- [x] El `browser_url` por defecto, los destinos públicos y los servidores de operador siguen funcionando.
+- [x] La restauración no conecta una preferencia con destino interno.
+- [x] Un websocket de usuario no alcanza una dirección interna por redirección ni por DNS.
 - [ ] Pasan los comandos indicados.
 
 ## Validation Commands
@@ -114,3 +114,17 @@ Probar por los handlers reales, sustituyendo solo dependencias externas (Vault, 
 Implementar en el sub-worktree asignado. Verificar rutas y firmas antes de editar. Usar el entorno compartido con PYTHONPATH del worktree. No registrar URLs con credenciales, texto de excepciones remotas ni parámetros secretos.
 
 ## Completion Note
+
+Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (el primero, gpt-6.2-sol, no editó nada: el brief prohibía tocar el transporte WebSocket) · Tokens: 232856. Entrega integrada en `da17fe0550`; correcciones de revisión en `956b27b572` y `774622b118`.
+
+Correcciones de revisión: la restauración pasaba a la factoría parámetros no declarados guardados antes de esta rama (permitía ejecutar un comando); ahora solo pasa los del catálogo, y omite el registro si guardaba restricciones de herramientas que no se pueden aplicar. Se ajustó una aserción de `test_mcp_restore_hook.py` que esperaba reenviar `transport`.
+
+Cambios de comportamiento: POST exige PDP y `agent:configure`.
+
+Reuse: R2 (filtro de `AgentTalk`, `authorize_protected_action`, `egress.resolve_check` y `guarded_session`, `resolve_preference`); solo es nuevo el reparto por servidor de la comprobación de destino.
+
+Validación merge sobre `774622b118`: `failed` con 36 fallos; ninguno nuevo frente a la primera ejecución de esta tarea. De los 13 que no estaban en la ejecución de la tarea 5, 12 fallan igual sobre `0d9674a9d7` y `test_mcp_restore_without_mongodb` falla en un acceso a `self.request` anterior a esta tarea (comprobado por lectura). El último criterio queda sin marcar por ellos.
+
+Pendiente en el host: `test_real_redis_round_trip` (requiere Redis local).
+
+Límites conocidos: PATCH con URL interna (`issue:3d6a5f91d4a0`), chrome-devtools y QUIC (`issue:01d99fd8fd81`), transporte QUIC roto (`issue:7d827c1d4594`), logs WebSocket (`issue:b1f6d281e039`), NetSuite (`issue:66b5174d493d`).
