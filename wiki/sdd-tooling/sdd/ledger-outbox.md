@@ -46,8 +46,11 @@ parrot sdd closeout resolve-issues --action retry --root "$MAIN_ROOT"
 ```
 
 An open PR gives `pending_merge` (exit 4); retry after integration. For a reviewed abandoned operation, use
-`--action supersede --root "$MAIN_ROOT" --operation "$OPERATION" --reason "abandoned"`; an integrated operation
-cannot be superseded. Superseding a pending closure can permit a separately guarded claim release.
+`--action supersede --root "$MAIN_ROOT" --operation "$OPERATION" --reason "abandoned"` (add `--pr` when a PR exists).
+Only a `prepared` or `pending_merge` operation can be retired. It fetches the base first and refuses when the head or
+PR is merged, the base already holds every checked file, or the remote cannot be read. It cannot detect a squash merge
+whose files changed again if no PR number is known, so review that case yourself. No workflow runs it automatically.
+Superseding a pending closure can permit a separately guarded claim release.
 
 ## Event delivery
 
