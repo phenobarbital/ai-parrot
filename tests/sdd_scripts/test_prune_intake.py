@@ -142,8 +142,10 @@ def test_daily_gate_first_run_creates_stamp(tmp_path: Path) -> None:
 
 
 def test_gitignore_ignores_intake_staging() -> None:
-    gitignore = (_REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
-    assert "sdd/state/.intake/" in gitignore.splitlines()
+    lines = (_REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    # The dedicated staging line is gone: the state-wide rule covers it, and only the Jira intents are re-included.
+    assert "sdd/state/*" in lines
+    assert "!sdd/state/.intake/" not in lines
 
 
 def test_sdd_status_stays_read_only() -> None:
