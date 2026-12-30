@@ -216,12 +216,19 @@ def _repo(root: Path, filename: str = "lib/followup.py") -> tuple[str, str, dict
     _write(root, filename, "fixed\n")
     head = _commit(root, "implement fix", filename)
     resolution = IssueResolution(
-        issue_id=_ISSUE, outcome="resolved", reason="Fix the cause at its source", task_ids=["TASK-10"],
-        commit_shas=[head], resolution_files=[filename],
+        issue_id=_ISSUE,
+        outcome="resolved",
+        reason="Fix the cause at its source",
+        task_ids=["TASK-10"],
+        commit_shas=[head],
+        resolution_files=[filename],
     )
-    index = {"feature_id": "FEAT-900", "base_branch": "dev", "tasks": [
-        {"id": "TASK-10", "status": "done", "verification": "verified", "discovered_from": _ISSUE}
-    ], "issue_resolutions": {_ISSUE: resolution.model_dump(mode="json")}}
+    index = {
+        "feature_id": "FEAT-900",
+        "base_branch": "dev",
+        "tasks": [{"id": "TASK-10", "status": "done", "verification": "verified", "discovered_from": _ISSUE}],
+        "issue_resolutions": {_ISSUE: resolution.model_dump(mode="json")},
+    }
     return base, head, index
 
 
@@ -229,8 +236,13 @@ def _artifact(root: Path, name: str, payload: dict, media_type: str = "applicati
     """Write content-addressed evidence in the temporary worktree."""
     path = f"evidence/{name}.json"
     content = _write(root, path, json.dumps(payload)).read_bytes()
-    return EvidenceRef(artifact_id=name, sha256=hashlib.sha256(content).hexdigest(), relative_path=path,
-                       size_bytes=len(content), media_type=media_type)
+    return EvidenceRef(
+        artifact_id=name,
+        sha256=hashlib.sha256(content).hexdigest(),
+        relative_path=path,
+        size_bytes=len(content),
+        media_type=media_type,
+    )
 
 
 def _validation(
@@ -242,16 +254,39 @@ def _validation(
     if state != "docs":
         runners = []
         if state != "cached":
-            runners.append({"runner": "pytest", "suite": "demo", "tests": 1, "passed": int(state != "skipped"),
-                            "failed": 0, "errors": 0, "skipped": int(state == "skipped"), "cached": 0,
-                            "duration_s": 0.1, "exit_code": 0, "status": "ok"})
-        verdict = {"schema": 1, "status": "passed", "tier": "merge", "runners": runners, "failures": [],
-                   "cached": ["test_demo.py"] if state == "cached" else [], "notes": [], "evidence": []}
+            runners.append(
+                {
+                    "runner": "pytest",
+                    "suite": "demo",
+                    "tests": 1,
+                    "passed": int(state != "skipped"),
+                    "failed": 0,
+                    "errors": 0,
+                    "skipped": int(state == "skipped"),
+                    "cached": 0,
+                    "duration_s": 0.1,
+                    "exit_code": 0,
+                    "status": "ok",
+                }
+            )
+        verdict = {
+            "schema": 1,
+            "status": "passed",
+            "tier": "merge",
+            "runners": runners,
+            "failures": [],
+            "cached": ["test_demo.py"] if state == "cached" else [],
+            "notes": [],
+            "evidence": [],
+        }
         payload = {"schema_version": 1, "head_sha": head, "verdict": verdict}
         refs = [_artifact(root, "verdict", payload, _VERDICT_MEDIA)]
     return ClosureValidation(
-        head_sha=head, checked_files={filename: _git(root, "rev-parse", f"{head}:{filename}")}, verdict=verdict,
-        documentation_only=state == "docs", artifacts=refs,
+        head_sha=head,
+        checked_files={filename: _git(root, "rev-parse", f"{head}:{filename}")},
+        verdict=verdict,
+        documentation_only=state == "docs",
+        artifacts=refs,
         review=_artifact(root, "review", {"head_sha": head, "summary": "Reviewed implementation"}),
     )
 
@@ -262,8 +297,12 @@ class TestResolutionPlanning:
     def test_complete_union(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Deduplicate all explicit sources, keeping provenance and empty attribution."""
         base, head, index = _repo(tmp_path)
-        index.update(ledger_issue=_ISSUE, ledger_issues=[_ISSUE, _OTHER], discovered_from=[_ISSUE],
-                     spec="sdd/briefs/demo.plan.md")
+        index.update(
+            ledger_issue=_ISSUE,
+            ledger_issues=[_ISSUE, _OTHER],
+            discovered_from=[_ISSUE],
+            spec="sdd/briefs/demo.plan.md",
+        )
         task_file = "sdd/tasks/active/TASK-10-demo.md"
         index["tasks"][0]["file"] = task_file
         _write(tmp_path, task_file, f"# Task\n**Discovered-from**: `{_ISSUE}`\n")
@@ -274,8 +313,12 @@ class TestResolutionPlanning:
         assert set(rows) == {_ISSUE, _OTHER}
         assert rows[_ISSUE].task_ids == ["TASK-10"]
         assert set(rows[_ISSUE].sources) == {
-            "index:ledger_issue", "index:ledger_issues", "index:discovered_from", "task:TASK-10:discovered_from",
-            f"{task_file}:discovered_from", f"{index['spec']}:frontmatter",
+            "index:ledger_issue",
+            "index:ledger_issues",
+            "index:discovered_from",
+            "task:TASK-10:discovered_from",
+            f"{task_file}:discovered_from",
+            f"{index['spec']}:frontmatter",
         }
         assert rows[_OTHER].task_ids == []
         assert rows[_OTHER].reason_codes == ["missing_resolution", "no_attributed_tasks"]
@@ -353,8 +396,15 @@ class TestResolutionPlanning:
         run = "1b861ee7-5f5f-45a1-9ab9-55eb88f7040b"
         path = Path(f"sdd/state/.brief/{run}/closure.index.json")
         assertion = {**index["issue_resolutions"][_ISSUE], "task_ids": []}
-        inline = {"type": "inline", "feature_id": f"inline:{run}", "base_branch": "dev", "claim_actor": "agent:test",
-                  "ledger_issues": [_ISSUE], "tasks": [], "issue_resolutions": {_ISSUE: assertion}}
+        inline = {
+            "type": "inline",
+            "feature_id": f"inline:{run}",
+            "base_branch": "dev",
+            "claim_actor": "agent:test",
+            "ledger_issues": [_ISSUE],
+            "tasks": [],
+            "issue_resolutions": {_ISSUE: assertion},
+        }
         fake = _write(tmp_path, "fake.json", json.dumps(inline))
         with pytest.raises(ValueError, match="run UUID"):
             close_resolved_issues(worktree=tmp_path, index_path=fake, base="dev")
@@ -369,8 +419,13 @@ class TestResolutionPlanning:
         with pytest.raises(ValueError, match="does not match an associated issue"):
             collect_resolution_plan(tmp_path, forged, base_sha=base, head_sha=head)
         for lane in ("feature", "brief", "plan"):
-            empty = {**index, "type": lane, "ledger_issues": [_ISSUE], "tasks": [],
-                     "issue_resolutions": {_ISSUE: assertion}}
+            empty = {
+                **index,
+                "type": lane,
+                "ledger_issues": [_ISSUE],
+                "tasks": [],
+                "issue_resolutions": {_ISSUE: assertion},
+            }
             plan = collect_resolution_plan(tmp_path, empty, base_sha=base, head_sha=head)
             assert plan.candidates[0].reason_codes == ["no_attributed_tasks"]
             assert not validate_closure_evidence(tmp_path, plan, validation).candidates[0].eligible
@@ -396,7 +451,10 @@ class TestResolutionPlanning:
         duplicate = validation.model_copy(update={"artifacts": [verdict_ref, verdict_ref]})
         assert not validate_closure_evidence(tmp_path, plan, duplicate).valid
         mismatched = _artifact(
-            tmp_path, "wrong-verdict", {"schema_version": 1, "head_sha": base, "verdict": validation.verdict}, _VERDICT_MEDIA
+            tmp_path,
+            "wrong-verdict",
+            {"schema_version": 1, "head_sha": base, "verdict": validation.verdict},
+            _VERDICT_MEDIA,
         )
         wrong_revision = validation.model_copy(update={"artifacts": [mismatched]})
         assert not validate_closure_evidence(tmp_path, plan, wrong_revision).valid
@@ -429,14 +487,29 @@ class TestResolutionPlanning:
     def test_brief_writer_preserves_discovery_and_rejects_conflicting_assertions(self, tmp_path: Path) -> None:
         """Use the indexed plan document and normalize task assertions exactly once."""
         base, head, index = _repo(tmp_path)
-        meta = BriefMeta.model_validate({"kind": "brief", "slug": "demo", "key": "demo", "lane": "plan",
-                                        "base_branch": "dev", "source": {"type": "ledger", "ref": _ISSUE},
-                                        "ledger_issue": _ISSUE, "created": "2026-12-30"})
+        meta = BriefMeta.model_validate(
+            {
+                "kind": "brief",
+                "slug": "demo",
+                "key": "demo",
+                "lane": "plan",
+                "base_branch": "dev",
+                "source": {"type": "ledger", "ref": _ISSUE},
+                "ledger_issue": _ISSUE,
+                "created": "2026-12-30",
+            }
+        )
         path = "sdd/briefs/demo/tasks/HOTFIX-demo-1-fix.md"
         _write(tmp_path, meta.brief_path, f"---\nledger_issue: {_OTHER}\n---\n")
         assertion = {**index["issue_resolutions"][_ISSUE], "task_ids": ["HOTFIX-demo-1"]}
-        task = {"id": "HOTFIX-demo-1", "slug": "fix", "title": "Fix", "file": path,
-                "discovered_from": [_ISSUE], "issue_resolutions": {_ISSUE: assertion}}
+        task = {
+            "id": "HOTFIX-demo-1",
+            "slug": "fix",
+            "title": "Fix",
+            "file": path,
+            "discovered_from": [_ISSUE],
+            "issue_resolutions": {_ISSUE: assertion},
+        }
         index_path = write_brief_index(meta, [task], tmp_path)
         written = json.loads(index_path.read_bytes())
         assert written["spec"].endswith(".plan.md")
