@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 from aiohttp import web
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_session import get_session
+from navigator_session.data import SessionData
 from parrot.auth.session_identity import resolve_user_id
 
 logger = logging.getLogger(__name__)
@@ -18,10 +19,13 @@ SCOPE_RESOLVER_APP_KEY = "scope_resolver"
 LEGACY_SCOPE_RESOLVER_APP_KEY = "ui_surfaces_scope_resolver"
 VISIBILITY_LEVELS: frozenset[str] = frozenset({"private", "tenant", "groups"})
 VisibilityLevel = Literal["private", "tenant", "groups"]
+ActiveProgramSelector = Callable[[str, str], Awaitable[str | None]]
 
 __all__ = [
+    "ActiveProgramSelector",
     "EMPTY_SCOPE",
     "LEGACY_SCOPE_RESOLVER_APP_KEY",
+    "NavigatorTenantResolver",
     "RequestScope",
     "SCOPE_RESOLVER_APP_KEY",
     "ScopeResolver",
@@ -103,6 +107,22 @@ class ScopeResolver(Protocol):
         ...
 
 
+def _session_memberships(session: SessionData | None) -> tuple[list[str], frozenset[str], bool]:
+    """Read Navigator programs, groups and superuser status without choosing a tenant."""
+    userinfo = session.get(AUTH_SESSION_OBJECT) if session is not None else None
+    if not isinstance(userinfo, dict):
+        return [], frozenset(), False
+
+    programs = userinfo.get("programs")
+    programs_list = [p for p in programs if isinstance(p, str)] if isinstance(programs, (list, tuple)) else []
+    groups_raw = userinfo.get("groups")
+    groups = (
+        frozenset(g for g in groups_raw if isinstance(g, str)) if isinstance(groups_raw, (list, tuple)) else frozenset()
+    )
+    superuser_raw = userinfo.get("superuser")
+    return programs_list, groups, superuser_raw if isinstance(superuser_raw, bool) else False
+
+
 class SessionScopeResolver:
     """Default resolver: reads the navigator-auth session.
 
@@ -132,26 +152,7 @@ class SessionScopeResolver:
 
         user_id = resolve_user_id(request, session)
 
-        if session is None:
-            return RequestScope(user_id=user_id, tenant=None, groups=frozenset(), is_superuser=False)
-
-        userinfo: Any = session.get(AUTH_SESSION_OBJECT)
-        if not isinstance(userinfo, dict):
-            return RequestScope(user_id=user_id, tenant=None, groups=frozenset(), is_superuser=False)
-
-        programs = userinfo.get("programs")
-        programs_list = [p for p in programs if isinstance(p, str)] if isinstance(programs, (list, tuple)) else []
-
-        groups_raw = userinfo.get("groups")
-        groups = (
-            frozenset(g for g in groups_raw if isinstance(g, str))
-            if isinstance(groups_raw, (list, tuple))
-            else frozenset()
-        )
-
-        superuser_raw = userinfo.get("superuser")
-        is_superuser = superuser_raw if isinstance(superuser_raw, bool) else False
-
+        programs_list, groups, is_superuser = _session_memberships(session)
         tenant = programs_list[0] if len(programs_list) == 1 else None
 
         return RequestScope(
@@ -160,6 +161,61 @@ class SessionScopeResolver:
             groups=groups,
             is_superuser=is_superuser,
             tenants=frozenset(p for p in programs_list if p),
+        )
+
+
+class NavigatorTenantResolver:
+    """Resolve the active program from server state for the current user and session.
+
+    The async selector receives only the authenticated user ID and Navigator
+    session ID. Return None for no selection. A stale selection must remain
+    explicit so that it cannot silently switch the user to another program.
+    """
+
+    def __init__(self, selector: ActiveProgramSelector) -> None:
+        """Bind the host's session-specific active program lookup."""
+        self._selector = selector
+        self._selections = web.RequestKey("navigator_active_program", dict[tuple[str, str], str | None])
+
+    async def resolve(self, request: web.Request) -> RequestScope:
+        """Validate the selected program before RequestScope adds it to memberships.
+
+        Raises:
+            web.HTTPForbidden: The explicit selection is outside current membership.
+            web.HTTPServiceUnavailable: The session or active program lookup failed.
+        """
+        try:
+            session = await get_session(request)
+            user_id = resolve_user_id(request, session)
+            if user_id is None:
+                return EMPTY_SCOPE
+            programs, groups, is_superuser = _session_memberships(session)
+            tenants = frozenset(program for program in programs if program.strip())
+            selected = None
+            if session is not None:
+                # Authorization and dispatch can resolve the same request independently.
+                # Pin the first decision, but recheck membership on every use.
+                selections = request.setdefault(self._selections, {})
+                key = (user_id, session.session_id)
+                if key not in selections:
+                    proposed = await self._selector(*key) if tenants else None
+                    if proposed is None and len(tenants) == 1:
+                        proposed = next(iter(tenants))
+                    selections.setdefault(key, proposed)
+                selected = selections[key]
+        except Exception as error:
+            raise web.HTTPServiceUnavailable(reason="Navigator tenant lookup unavailable") from error
+
+        if selected is not None and (not isinstance(selected, str) or selected not in tenants):
+            raise web.HTTPForbidden(reason="Navigator active program is not permitted")
+
+        return RequestScope(
+            user_id=user_id,
+            tenant=selected,
+            groups=groups,
+            is_superuser=is_superuser,
+            may_author=True,
+            tenants=tenants,
         )
 
 
