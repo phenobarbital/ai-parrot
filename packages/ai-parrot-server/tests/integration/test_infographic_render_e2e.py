@@ -265,11 +265,12 @@ class TestRenderE2E:
         # Simulate a DIFFERENT worker: a second app/handler wrapping a
         # SEPARATE RenderJobStore instance backed by the SAME redis client.
         other_app = web.Application()
+        other_app["abac"] = navigator_pdp()
         other_app["infographic_render_job_store"] = RenderJobStore(redis_client=shared_redis)
         other_request = make_mocked_request(
             "GET", f"/api/v1/agents/infographic/render/jobs/{job_id}", app=other_app,
         )
-        other_handler = _handler(other_request)
+        other_handler = _handler(_identified(other_request))
 
         job = None
         for _ in range(100):
