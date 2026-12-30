@@ -202,7 +202,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -217,8 +217,9 @@
       "parallelism_notes": "TASK-6893 establishes consult output paths and feature-scoped run layout.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6894-private-proposal-spec.md"
+      "completed_at": "2026-12-30T11:07:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6894-private-proposal-spec.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6895",

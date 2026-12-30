@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6893
@@ -323,4 +323,15 @@ Compare all six variants with a synthetic empty result, scoped result and destin
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6894
+- Feature: private-sdd-research
+- Implementation SHA: c0f128dfc41f1ac3e712736afbd78c71b9920080
+- Closed at (UTC): 2026-12-30T11:07:59+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_commit | 76c3c6f954 |
+| verification | Verified six variants, shared resume without scratch, returned runs, skip cases, no-replace collisions and public staging. 64 tests passed. |
