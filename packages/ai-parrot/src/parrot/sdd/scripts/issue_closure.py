@@ -301,8 +301,14 @@ def _prove(root: Path, intent: ClosureIntent, number: int | None) -> tuple[str, 
         try:
             origin = _git(root, "remote", "get-url", "origin").strip()
             _git(
-                root, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=",
-                "origin", f"{branch}:{observed}",
+                root,
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+                "--refmap=",
+                "origin",
+                f"{branch}:{observed}",
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise _ProofPending("The intended remote base could not be fetched.") from exc
@@ -425,10 +431,14 @@ async def _confirm(
     results = {**_excluded(intent), **receipt.issue_results}
     if receipt.phase == "prepared" and receipt.detail != _PREPARATION_VERIFIED:
         # The store can expose a staged or pinned operation before preparation has rechecked HEAD.
-        return receipt.model_copy(update={
-            "phase": "pending_merge", "error_code": "preparation_incomplete", "issue_results": results,
-            "detail": "Resume preparation in the original worktree to verify its final Git history.",
-        })
+        return receipt.model_copy(
+            update={
+                "phase": "pending_merge",
+                "error_code": "preparation_incomplete",
+                "issue_results": results,
+                "detail": "Resume preparation in the original worktree to verify its final Git history.",
+            }
+        )
     if not intent.expectations:
         return await _save(store, receipt, phase="blocked", error_code="no_eligible_issues", issue_results=results)
     if receipt.integration_sha is None:
@@ -441,18 +451,35 @@ async def _confirm(
         except (_ProofPending, subprocess.TimeoutExpired) as exc:
             detail = str(exc) if isinstance(exc, _ProofPending) else "A Git proof command timed out."
             return await _save(
-                store, receipt, phase="pending_merge", pr_number=number, issue_results=results,
-                error_code="integration_pending", detail=detail,
+                store,
+                receipt,
+                phase="pending_merge",
+                pr_number=number,
+                issue_results=results,
+                error_code="integration_pending",
+                detail=detail,
             )
         except (_ProofBlocked, subprocess.CalledProcessError) as exc:
             detail = str(exc) if isinstance(exc, _ProofBlocked) else "A required Git object is unavailable."
             return await _save(
-                store, receipt, phase="blocked", pr_number=number, issue_results=results,
-                error_code="integration_unproven", detail=detail,
+                store,
+                receipt,
+                phase="blocked",
+                pr_number=number,
+                issue_results=results,
+                error_code="integration_unproven",
+                detail=detail,
             )
         receipt = await _save(
-            store, receipt, phase="confirmed", integration_sha=integration, observed_base_sha=tip,
-            pr_number=number, issue_results=results, error_code=None, detail="",
+            store,
+            receipt,
+            phase="confirmed",
+            integration_sha=integration,
+            observed_base_sha=tip,
+            pr_number=number,
+            issue_results=results,
+            error_code=None,
+            detail="",
         )
     if receipt.phase == "confirmed":
         service = await asyncio.to_thread(LedgerService.from_root, root)

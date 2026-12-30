@@ -46,27 +46,62 @@ def _artifact(root: Path, name: str, content: dict, media_type: str = "applicati
     """Create one content-addressed host evidence artifact."""
     data = _write(root, name, json.dumps(content)).read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    return {"artifact_id": digest, "relative_path": name, "sha256": digest, "size_bytes": len(data),
-            "media_type": media_type}
+    return {
+        "artifact_id": digest,
+        "relative_path": name,
+        "sha256": digest,
+        "size_bytes": len(data),
+        "media_type": media_type,
+    }
 
 
 def _validation(worktree: Path, head: str) -> ClosureValidation:
     """Create passing, executed selector evidence for the implementation and test files."""
     verdict = {
-        "schema": 1, "status": "passed", "tier": "merge", "failures": [], "cached": [], "notes": [], "evidence": [],
-        "runners": [{"runner": "pytest", "suite": "demo", "tests": 1, "passed": 1, "failed": 0, "errors": 0,
-                     "skipped": 0, "cached": 0, "duration_s": 0.1, "exit_code": 0, "status": "ok"}],
+        "schema": 1,
+        "status": "passed",
+        "tier": "merge",
+        "failures": [],
+        "cached": [],
+        "notes": [],
+        "evidence": [],
+        "runners": [
+            {
+                "runner": "pytest",
+                "suite": "demo",
+                "tests": 1,
+                "passed": 1,
+                "failed": 0,
+                "errors": 0,
+                "skipped": 0,
+                "cached": 0,
+                "duration_s": 0.1,
+                "exit_code": 0,
+                "status": "ok",
+            }
+        ],
     }
-    return ClosureValidation.model_validate({
-        "head_sha": head,
-        "checked_files": {"fix.py": _git(worktree, "rev-parse", f"{head}:fix.py"),
-                          "test_fix.py": _git(worktree, "rev-parse", f"{head}:test_fix.py"), "deleted.py": None},
-        "verdict": verdict,
-        "documentation_only": False,
-        "review": _artifact(worktree, "review.json", {"head_sha": head}),
-        "artifacts": [_artifact(worktree, "verdict.json", {"schema_version": 1, "head_sha": head, "verdict": verdict},
-                                "application/vnd.parrot.closure-verdict+json")],
-    })
+    return ClosureValidation.model_validate(
+        {
+            "head_sha": head,
+            "checked_files": {
+                "fix.py": _git(worktree, "rev-parse", f"{head}:fix.py"),
+                "test_fix.py": _git(worktree, "rev-parse", f"{head}:test_fix.py"),
+                "deleted.py": None,
+            },
+            "verdict": verdict,
+            "documentation_only": False,
+            "review": _artifact(worktree, "review.json", {"head_sha": head}),
+            "artifacts": [
+                _artifact(
+                    worktree,
+                    "verdict.json",
+                    {"schema_version": 1, "head_sha": head, "verdict": verdict},
+                    "application/vnd.parrot.closure-verdict+json",
+                )
+            ],
+        }
+    )
 
 
 @dataclass
@@ -91,8 +126,9 @@ class _Case:
 
     async def prepare(self) -> ClosureReceipt:
         """Prepare through the public host coordinator."""
-        return await prepare_closure(worktree=self.worktree, index_path=self.index_path, base="origin/dev",
-                                     validation=self.validation)
+        return await prepare_closure(
+            worktree=self.worktree, index_path=self.index_path, base="origin/dev", validation=self.validation
+        )
 
     def merge(self, kind: str) -> str:
         """Integrate the worktree using distinct ancestry or equivalent-tree history."""
@@ -115,8 +151,11 @@ class _Case:
 
     def close_events(self) -> list[str]:
         """List durable close event IDs for exactly the fixture issue."""
-        return [event.event_id for event, _ in self.service.log.iter_events()
-                if event.kind == "issue.closed" and event.subject == self.issue]
+        return [
+            event.event_id
+            for event, _ in self.service.log.iter_events()
+            if event.kind == "issue.closed" and event.subject == self.issue
+        ]
 
 
 async def _case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inline: bool = False) -> _Case:
@@ -154,13 +193,26 @@ async def _case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inline: bool
     issue = await service.open_issue("synthetic fix", "body", discovered_from="spec:FEAT-0", actor=_ACTOR)
     excluded = await service.open_issue("synthetic excluded", "body", discovered_from="spec:FEAT-0", actor=_ACTOR)
     assert await service.claim(issue, _ACTOR)
-    index = {"feature_id": _INLINE if inline else "FEAT-900", "base_branch": "dev", "claim_actor": _ACTOR,
-             "ledger_issues": [issue, excluded],
-             "tasks": [] if inline else [{"id": "TASK-10", "status": "done", "verification": "verified",
-                                           "discovered_from": issue}],
-             "issue_resolutions": {issue: {"outcome": "resolved", "reason": "Fix the cause at its source",
-                                          "task_ids": [] if inline else ["TASK-10"], "commit_shas": [head],
-                                          "resolution_files": ["fix.py"]}}}
+    index = {
+        "feature_id": _INLINE if inline else "FEAT-900",
+        "base_branch": "dev",
+        "claim_actor": _ACTOR,
+        "ledger_issues": [issue, excluded],
+        "tasks": (
+            []
+            if inline
+            else [{"id": "TASK-10", "status": "done", "verification": "verified", "discovered_from": issue}]
+        ),
+        "issue_resolutions": {
+            issue: {
+                "outcome": "resolved",
+                "reason": "Fix the cause at its source",
+                "task_ids": [] if inline else ["TASK-10"],
+                "commit_shas": [head],
+                "resolution_files": ["fix.py"],
+            }
+        },
+    }
     if inline:
         index["type"] = "inline"
     name = f"sdd/state/.brief/{_INLINE[7:]}/closure.index.json" if inline else "sdd/tasks/index/test.json"
@@ -171,8 +223,14 @@ async def _case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inline: bool
 def _fake_pr(monkeypatch: pytest.MonkeyPatch, head: str, integration: str, problem: str = "") -> None:
     """Supply one fake API response and record the bounded argument-array contract."""
     base = {"ref": "dev", "repo": {"full_name": "team/project"}}
-    reply = {"number": 19, "state": "closed", "merged": True, "base": base, "head": {"sha": head},
-             "merge_commit_sha": integration}
+    reply = {
+        "number": 19,
+        "state": "closed",
+        "merged": True,
+        "base": base,
+        "head": {"sha": head},
+        "merge_commit_sha": integration,
+    }
     if problem == "repo":
         base["repo"]["full_name"] = "another/project"
     elif problem == "base":
@@ -321,8 +379,16 @@ class TestClosureCoordinator:
         assert missing.issue_results[case.issue] == "missing_inline_binding"
         expected = await case.service.issue_expectation(case.issue)
         binding = ClaimBinding(
-            issue_id=case.issue, expectation=expected, execution_key=_INLINE, host_id="test", boot_id="boot",
-            pid=1, process_start="start", tmux_session=None, tmux_pane=None, phase="running",
+            issue_id=case.issue,
+            expectation=expected,
+            execution_key=_INLINE,
+            host_id="test",
+            boot_id="boot",
+            pid=1,
+            process_start="start",
+            tmux_session=None,
+            tmux_pane=None,
+            phase="running",
         )
         await case.store.bind_claim(binding, expected_binding_hash=None)
         _git(case.worktree, "config", "parrot-sdd.signingDeferred", "true")
