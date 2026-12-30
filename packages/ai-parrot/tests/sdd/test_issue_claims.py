@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +120,48 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[_Serv
 async def _async_pair(service: _Service, store: _Store) -> tuple[_Service, Path, _Store]:
     """Return a service/store pair from the async fixture hook."""
     return service, Path("ledger"), store
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "expected"),
+    [
+        (1, "", "unknown"),
+        (0, "%3 0 worker\n", "active"),
+        (0, "%3 1 worker\n", "inactive"),
+        (0, "%4 0 worker\n", "inactive"),
+    ],
+)
+def test_tmux_probe_treats_an_unreachable_server_as_unknown(
+    monkeypatch: pytest.MonkeyPatch, returncode: int, stdout: str, expected: str
+) -> None:
+    """Only a successful pane listing can report a pane as gone."""
+    binding = _binding().model_copy(update={"tmux_session": "worker", "tmux_pane": "%3"})
+    done = subprocess.CompletedProcess([], returncode, stdout=stdout, stderr="")
+    monkeypatch.setattr(issue_claims.subprocess, "run", lambda *_args, **_kwargs: done)
+    assert issue_claims._probe_tmux(binding) == expected
+
+
+@pytest.mark.asyncio
+async def test_live_owner_binding_is_not_replaced(
+    fake_runtime: tuple[_Service, _Store, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process cannot take over a running binding of the same revision."""
+    _service, store, root = fake_runtime
+    store.binding = _binding()
+    monkeypatch.setattr(issue_claims, "_probe_process", lambda _binding: "active")
+    with pytest.raises(ValueError, match="replace another owner"):
+        await bind_claim(repo_root=root, binding=_binding(pid=4321))
+    assert not store.writes
+
+
+@pytest.mark.asyncio
+async def test_dead_delegated_claim_can_be_released(fake_runtime: tuple[_Service, _Store, Path]) -> None:
+    """A handed-off binding with no live process is positively inactive."""
+    service, store, root = fake_runtime
+    store.binding = _binding(phase="handed_off")
+    result = await release_claim(repo_root=root, issue_id=ISSUE, expected_revision=REVISION, reason="worker is gone")
+    assert result.outcome == "applied"
+    assert service.calls[0]["action"] == "unclaim"
 
 
 class TestClaimRecovery:

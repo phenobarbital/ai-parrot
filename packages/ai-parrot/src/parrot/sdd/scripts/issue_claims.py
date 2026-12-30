@@ -106,27 +106,26 @@ def _probe_tmux(binding: ClaimBinding) -> _Probe | None:
         return None
     if binding.tmux_session is None or binding.tmux_pane is None:
         return "unknown"
-    target = f"={binding.tmux_session}:{binding.tmux_pane}"
+    if not binding.tmux_pane.startswith("%"):
+        return "unknown"
     try:
         result = subprocess.run(
-            ["tmux", "display-message", "-p", "-t", target, "#{pane_dead}"],
+            ["tmux", "list-panes", "-a", "-F", "#{pane_id} #{pane_dead} #{session_name}"],
             capture_output=True,
             check=False,
             text=True,
             timeout=_TMUX_TIMEOUT,
         )
-    except FileNotFoundError:
-        return "unknown"
     except (OSError, subprocess.SubprocessError):
         return "unknown"
+    # A failed listing (denied socket, other TMUX_TMPDIR, no server) observes nothing.
     if result.returncode != 0:
-        return "inactive"
-    value = result.stdout.strip()
-    if value == "0":
-        return "active"
-    if value == "1":
-        return "inactive"
-    return "unknown"
+        return "unknown"
+    for line in result.stdout.splitlines():
+        fields = line.split(" ", 2)
+        if len(fields) == 3 and fields[0] == binding.tmux_pane and fields[2] == binding.tmux_session:
+            return {"0": "active", "1": "inactive"}.get(fields[1], "unknown")
+    return "inactive"
 
 
 def _probe_binding(binding: ClaimBinding) -> _Probe:
@@ -220,6 +219,8 @@ async def bind_claim(*, repo_root: Path, binding: ClaimBinding) -> ClaimBinding:
             }
             if binding.phase not in allowed[previous.phase]:
                 raise ValueError("claim binding lifecycle transition is invalid")
+            if binding.phase == previous.phase and binding.phase != "launch_pending" and binding != previous:
+                raise ValueError("claim binding cannot replace another owner in the same phase")
         data = _binding_bytes(binding)
         await asyncio.to_thread(store._write_binding, path, data, previous_hash)
     return binding
@@ -352,7 +353,7 @@ async def release_claim(
         else:
             if stored is not None and stored.expectation != expected:
                 return GuardedMutationResult(outcome="conflict", event_id=None, detail="binding_reassigned")
-            if stored is not None and stored.phase in {"launch_pending", "handed_off"}:
+            if stored is not None and stored.phase == "launch_pending":
                 return GuardedMutationResult(outcome="conflict", event_id=None, detail="handoff_pending")
             probe = await asyncio.to_thread(_probe_binding, stored) if stored is not None else "unknown"
             if probe == "active":
