@@ -189,6 +189,11 @@ class MCPHelperHandler(BaseView):
             # Kept as an explicit guard against future registry refactors.
             return self.error(f"Server '{req.server}' not found.", status=400)
 
+        # Factories forward extra keywords into the client config (``command``, ``args``, ``env``,
+        # ``transport``), so only the descriptor's own parameters may come from the request.
+        if set(req.params) - {p.name for p in desc.params}:
+            return self.error(f"Unsupported parameter for MCP server '{req.server}'.", status=400)
+
         secret_param_names: set[str] = {
             p.name for p in desc.params if p.type == MCPParamType.SECRET
         }

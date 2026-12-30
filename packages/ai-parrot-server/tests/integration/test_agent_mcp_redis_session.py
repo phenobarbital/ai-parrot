@@ -1159,3 +1159,23 @@ async def test_vault_error_text_is_not_logged(
     with pytest.raises(web.HTTPBadRequest):
         await _post_server(harness, session)
     assert "sk-LEAKED" not in caplog.text
+
+
+@pytest.mark.parametrize("extra", ["command", "args", "env", "transport", "executable_path"])
+async def test_post_rejects_parameters_the_server_does_not_declare(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, extra: str
+) -> None:
+    """A request cannot reach the client config beyond the catalog's parameters."""
+    vault, save = _external_stores(monkeypatch)
+    request = make_mocked_request("POST", "/chat/bot/mcp-servers", match_info={"agent_id": "bot"}, app=harness.app)
+    params = {"api_key": "sk-PRIVATE", extra: "stdio"}
+    request._read_bytes = json.dumps({"server": "alphavantage", "params": params}).encode()
+    request["authenticated"] = True
+    request[SESSION_OBJECT] = session
+    request.user = None
+    harness.tenant = None
+    with pytest.raises(web.HTTPBadRequest):
+        await mcp_helper.MCPHelperHandler(request).post()
+    vault.assert_not_awaited()
+    save.assert_not_awaited()
+    assert not harness.clients
