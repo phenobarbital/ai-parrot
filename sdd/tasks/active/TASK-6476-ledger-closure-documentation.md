@@ -32,7 +32,7 @@ Implement the bounded deliverable for spec §2–§4, modules M6. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `adab4527eb746ffc4eca9d1e5302fbd7941a8245`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -75,6 +75,11 @@ No runtime symbols are imported. Existing document anchors and template usage ar
 ```
 
 ## Implementation Notes
+
+Describe the ignored inline index and its lifetime in ledger-fix-groups, the signed-HEAD sequence
+and re-attestation in ledger-outbox, and voluntary Cancel with `--owner-binding FILE` in delegated-fix-lane.
+Contrast this with inactive-owner recovery and the explicit reviewed-orphan mode. Include refusal and retry
+examples from TASK-6475. Never suggest signing by a worker or using an actor string as release authority.
 
 TASK-6467 supplies documented resolution/claim models (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); TASK-6468 supplies documented assertion/evidence APIs (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py); TASK-6469 supplies documented durable storage (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py); TASK-6470 supplies documented guarded LedgerService transitions (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py); TASK-6471 supplies documented confirmation/retry APIs (packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py); TASK-6472 supplies documented closure CLI flags/exits (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py); TASK-6473 supplies documented claim recovery APIs (packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py); TASK-6474 supplies documented host workflow sequences (.claude/commands/sdd-done.md); TASK-6475 supplies the tested examples/fixtures consumed by Usage Examples (packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py and packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py)
 
@@ -176,6 +181,7 @@ Covers: AC17, AC24
 - [ ] AC17–AC23: phases/exits, explicit assertions, pending operations, conservative recovery and advisory Jira are accurately explained.
 - [ ] Coordinated upgrades are explicit; no TTL/distributed-lease guarantee is implied.
 - [ ] The spec-scoped techwiki check passes; no template placeholders remain.
+- [ ] Document the signed-history, inline and owner-withdrawal examples and their failure outcomes.
 - [ ] Targeted validation passes; modified Python meets black/ruff project gates and no out-of-scope change remains.
 
 ## Validation Commands

@@ -27,7 +27,16 @@
           "tests/sdd_scripts/test_sdd_done_brief_contract.py",
           "tests/sdd_scripts/test_sdd_brief_command_contract.py",
           "tests/sdd/test_ledger_workflow_twins.py",
-          "packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py"
+          "packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py",
+          "packages/ai-parrot/tests/sdd/test_acceptance_workflow.py",
+          "tests/sdd/test_sdd_fix_docs.py",
+          "tests/sdd/test_codex_sdd_sync.py",
+          "tests/sdd_scripts/test_sdd_brief_twin_contract.py",
+          "tests/sdd_scripts/test_sdd_worker_brief_contract.py",
+          "tests/sdd_scripts/test_e2e_closeout_contract.py",
+          "tests/sdd_scripts/test_check_asset_sync.py",
+          "packages/ai-parrot/tests/sdd/test_worktree_signing.py",
+          "tests/sdd_scripts/test_worktree_push_protection.py"
         ],
         "settings": {
           "markers": ""
@@ -38,10 +47,10 @@
         ]
       }
     ],
-    "digest": "sha256:5f2c1c4f1567580b7819683948b504be9ad8f7cc8f20cd74e9869d102fc77a97"
+    "digest": "sha256:a7d0059042a1efff550e17177870ebc17aed83b889a6910683a89b7f576cac2b"
   },
   "acceptance_contract": "required",
-  "acceptance_contract_sha": "edb98c18b585b92b8365032b08ac1dff673b8b895a93ce15023840cd935b5bf7",
+  "acceptance_contract_sha": "32d11753866ebfdc77fe75740acfaf48266f250464fb827b3eb3ca186870c97a",
   "tasks": [
     {
       "id": "TASK-6467",
@@ -164,6 +173,9 @@
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6471-ledger-closure-coordinator.md",
       "acceptance_criteria": [
+        "AC3",
+        "AC4",
+        "AC5",
         "AC12",
         "AC13",
         "AC14",
@@ -243,6 +255,12 @@
       "file": "sdd/tasks/active/TASK-6474-ledger-closure-workflow-wiring.md",
       "acceptance_criteria": [
         "AC12",
+        "AC13",
+        "AC14",
+        "AC18",
+        "AC19",
+        "AC20",
+        "AC21",
         "AC22",
         "AC23"
       ]
@@ -267,6 +285,14 @@
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6475-ledger-closure-workflow-regressions.md",
       "acceptance_criteria": [
+        "AC2",
+        "AC4",
+        "AC12",
+        "AC13",
+        "AC14",
+        "AC19",
+        "AC20",
+        "AC21",
         "AC22",
         "AC23",
         "AC24"

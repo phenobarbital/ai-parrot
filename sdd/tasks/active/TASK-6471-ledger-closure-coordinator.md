@@ -14,7 +14,7 @@ Implement the bounded deliverable for spec §2–§4, modules M4. The incident i
 
 ## Scope
 
-**Ladder**: R7 · reuses Existing CLI at `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349`; Git/gh pattern at `packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py:422`; no closure merge-proof/retry coordinator (N4) · serves G2–G3, G6, AC12–AC17 · est. 260 LOC for M4 (shared across its subtasks).
+**Ladder**: R7 · reuses Existing CLI at `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349`; Git/gh pattern at `packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py:438`; no closure merge-proof/retry coordinator (Does NOT Exist N4, query: `rg -g '*.py' -e confirm_closure -e retry_closures packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) · serves G2–G3, G6, AC12–AC17 · est. 260 LOC for M4 (shared across its subtasks).
 
 - Implement the three declared coordinator functions with host-only mutation and one shared-root store.
 - Freeze base/head/evidence/expectations at prepare; pin and persist before reporting prepared.
@@ -33,7 +33,7 @@ Implement the bounded deliverable for spec §2–§4, modules M4. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `adab4527eb746ffc4eca9d1e5302fbd7941a8245`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -128,6 +128,19 @@ def _gh(wt: Path, endpoint: str, *, patch: bool = False) -> str:
 
 ## Implementation Notes
 
+**Final history (FEAT-1059).** Signing is the host workflow's job. Never disable protection here.
+At prepare, read the effective Git marker `parrot-sdd.signingDeferred` (absent is normal) and resolve
+HEAD. Block on a true marker, unreadable state or a change during preparation. Check every implementing
+SHA and the validated lineage against that final history. Reject an old unsigned history even if all blobs
+match. After a rewrite require renewed assertions and validation. Compare the prepared and published
+HEADs exactly and never update an old operation to point to a rewritten PR.
+
+For the inline index defined in §2, verify each issue's current expectation, running binding, actor and
+`inline:<run_id>` execution key from TASK-6469/6470 before scheduling. Hold the binding lock before
+the ledger transaction for each check. Missing or changed ownership cannot become an eligible closure.
+Snapshot all evidence before returning. Confirm and retry from the stored operation alone.
+Use the store and ledger dependencies directly here, without importing the later claim CLI task.
+
 **Delivery also dispatches Jira (FEAT-1081).** After a successful publication `LedgerIntegrator.integrate` calls `_dispatch_published`, which may send pending Jira creation intents when the remote is `origin`; its failure is only logged. That is separate from the close-only sync of `_reconcile_jira`: record only the latter as the receipt's Jira outcome. Tests with a bare remote named `origin` must stub the dispatch so no network request is possible.
 
 Consumes collect_resolution_plan/validate_closure_evidence from TASK-6468 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py), ClosureStore from TASK-6469 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py), and guarded LedgerService methods from TASK-6470 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py).
@@ -160,6 +173,7 @@ from parrot.knowledge.wiki.project import find_shared_root, load_effective_confi
 
 async def prepare_closure(*, worktree: Path, index_path: Path, base: str, validation: ClosureValidation) -> ClosureReceipt:
     """Freeze checked inputs and ownership; acknowledge only durable evidence and Git pins."""
+    # FILL IN: reject deferred signing, stale lineage, HEAD drift and mismatched inline bindings.
     # FILL IN: call M1 planner/validation, capture exact expectations, persist before returning; AC5–AC7, AC12.
     raise NotImplementedError
 
@@ -215,13 +229,14 @@ class TestClosureCoordinator:
 
 ## Acceptance Criteria
 
-Covers: AC12, AC13, AC14, AC15, AC16, AC23
+Covers: AC3, AC4, AC5, AC12, AC13, AC14, AC15, AC16, AC23
 
 - [ ] AC12–AC15: preparation never closes; only proven intended integration can call the guarded mutation API.
 - [ ] Exact prepared head and changed source/test blobs/modes are checked for squash/rebase; ambiguity blocks.
 - [ ] AC16: crashes after local close or receipt/publication failure recover without duplicate events or rewritten expectations.
 - [ ] AC23: Jira remains advisory; event delivery remains required and observable; excluded rows cannot become false completion.
 - [ ] Pending scans are bounded and stable; cleanup/GC do not require reconstructing a diff from a deleted worktree.
+- [ ] AC3–AC5, AC13–AC14: signed-history and inline ownership checks fail closed. No stale evidence is repinned.
 - [ ] Targeted validation passes; modified Python meets black/ruff project gates and no out-of-scope change remains.
 
 ## Validation Commands

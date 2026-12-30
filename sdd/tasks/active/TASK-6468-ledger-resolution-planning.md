@@ -14,7 +14,7 @@ Implement the bounded deliverable for spec §2–§4, modules M1. The incident i
 
 ## Scope
 
-**Ladder**: R7 · reuses `collect_links`, close planner; verified: `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:131`; no complete collector/assertion schema exists (N1) · serves G1–G2, AC1–AC4 · est. 250 LOC for M1 (shared across its subtasks).
+**Ladder**: R7 · reuses `collect_links`, close planner; verified: `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:131`; no complete collector/assertion schema exists (Does NOT Exist N1, query: `rg -g '*.py' -e ResolutionPlan -e IssueResolution -e issue_resolutions packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) · serves G1–G2, AC1–AC4 · est. 250 LOC for M1 (shared across its subtasks).
 
 - Implement the three M1 functions and preserve all explicit association sources and provenance.
 - Require explicit assertions and verified commit/file/review/validation evidence; keep index-only associations ineligible without the inline route.
@@ -36,7 +36,7 @@ Implement the bounded deliverable for spec §2–§4, modules M1. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `adab4527eb746ffc4eca9d1e5302fbd7941a8245`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -139,6 +139,17 @@ def verdict_from_json(payload: Mapping[str, object]) -> ValidationVerdict:
 ```
 
 ## Implementation Notes
+
+**Inline and signed evidence (§2).** Recognize only the canonical worktree-relative
+`sdd/state/.brief/<run_id>/closure.index.json` with `type: inline`, `feature_id: inline:<run_id>` (UUID),
+`base_branch`, `claim_actor`, nonempty `ledger_issues`, `tasks: []` and `issue_resolutions`.
+Check path and run identity at the file boundary before passing a parsed index to the pure collector.
+Reject symlinks, mismatched keys, injected issue IDs and fabricated task links. Record only explicit
+commit-backed assertions. Leave live binding verification to TASK-6471. A feature, brief or plan with
+no attributed tasks stays ineligible even with a supplied assertion. Follow the plan lane's indexed document.
+Reject commits outside the final base..head range and validation from a rewritten, non-ancestor HEAD even
+if the tree is identical. Permit only checked bookkeeping descendants under §2. Cover both cases in
+`test_issue_resolution_plan.py` and preserve CAS on re-attestation.
 
 **Plan lane (FEAT-1092).** `BriefMeta.lane` (`brief` or `plan`) decides the document name: `brief_path` returns `sdd/briefs/<slug>.brief.md` or `<slug>.plan.md`. Collect frontmatter issue IDs from the document the index header names in `spec`, never from a hard-coded `.brief.md` path, and cover a plan document in the regression tests.
 
@@ -276,6 +287,7 @@ Covers: AC1, AC2, AC3, AC4, AC12
 - [ ] CAS updates only assertions and rejects concurrent index edits; brief metadata survives serialization.
 - [ ] The compatibility entry point, including dry_run=False, emits no close/unclaim/Jira call.
 - [ ] The legacy suite is moved with coverage retained; passing executed tests and reviewed evidence are required for executable changes.
+- [ ] Inline identity and signed ancestry tests reject forged indexes, vacuous feature attribution and stale same-tree evidence.
 - [ ] Targeted validation passes; modified Python meets black/ruff project gates and no out-of-scope change remains.
 
 ## Validation Commands

@@ -14,7 +14,7 @@ Implement the bounded deliverable for spec §2–§4, modules M4. The incident i
 
 ## Scope
 
-**Ladder**: R7 · reuses Existing CLI at `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349`; Git/gh pattern at `packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py:422`; no closure merge-proof/retry coordinator (N4) · serves G2–G3, G6, AC12–AC17 · est. 260 LOC for M4 (shared across its subtasks).
+**Ladder**: R7 · reuses Existing CLI at `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349`; Git/gh pattern at `packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py:438`; no closure merge-proof/retry coordinator (Does NOT Exist N4, query: `rg -g '*.py' -e confirm_closure -e retry_closures packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) · serves G2–G3, G6, AC12–AC17 · est. 260 LOC for M4 (shared across its subtasks).
 
 - Extend existing resolve-issues dispatch with plan, record-resolution, prepare, confirm, retry and status.
 - Accept existing feature-id/actor flags where meaningful; default omitted action to plan with a migration warning.
@@ -33,7 +33,7 @@ Implement the bounded deliverable for spec §2–§4, modules M4. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `2d7ed0884c6199e07ccb29f26c2b4374529ff162`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `adab4527eb746ffc4eca9d1e5302fbd7941a8245`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -99,6 +99,12 @@ def load_effective_config(root: Path, env: str | None = None) -> WikiEffectiveCo
 
 ## Implementation Notes
 
+Pass the same confined inline `--index` through record-resolution, plan and prepare. The host supplies
+the file. The CLI must never invent a missing index or silently fall back to a feature. Validate the path
+and run ID before calling the pure planner. Plan reports unverified binding requirements without writes.
+Show actionable failures for stale signing evidence and unresolved host prerequisites. Test the argument
+matrix with an ignored inline index and with a missing or mismatched file.
+
 Consumes prepare_closure/confirm_closure/retry_closures from TASK-6471 (packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py); its dependency path includes the earlier packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py and packages/ai-parrot/tests/sdd/test_close_resolved_issues.py writers.
 
 
@@ -155,6 +161,7 @@ Covers: AC17
 - [ ] Omitted action plans with a visible migration warning; no force or premerge close remains in the helper.
 - [ ] Invalid/unsupported=2, conflict=3, pending=4, completed requested action=0 with documented aggregate precedence.
 - [ ] Dry-run/status/plan neither create storage nor perform network, ref, ledger, outbox or Jira writes.
+- [ ] Inline calls require the same validated index. Preview and error paths never create the file.
 - [ ] Targeted validation passes; modified Python meets black/ruff project gates and no out-of-scope change remains.
 
 ## Validation Commands
