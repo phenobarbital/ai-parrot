@@ -410,7 +410,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -426,8 +426,9 @@
       "parallelism_notes": "TASK-6900 registers parrot sdd closeout check-privacy. TASK-6899 supplies history regression tests and secret-only term selection.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6902-ci-published-privacy.md"
+      "completed_at": "2026-12-30T02:36:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6902-ci-published-privacy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6903",
