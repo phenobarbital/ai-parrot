@@ -20,11 +20,13 @@ LEGACY_SCOPE_RESOLVER_APP_KEY = "ui_surfaces_scope_resolver"
 VISIBILITY_LEVELS: frozenset[str] = frozenset({"private", "tenant", "groups"})
 VisibilityLevel = Literal["private", "tenant", "groups"]
 ActiveProgramSelector = Callable[[str, str], Awaitable[str | None]]
+NAVIGATOR_ACTIVE_PROGRAM_SELECTOR = web.AppKey[ActiveProgramSelector]("navigator_active_program_selector")
 
 __all__ = [
     "ActiveProgramSelector",
     "EMPTY_SCOPE",
     "LEGACY_SCOPE_RESOLVER_APP_KEY",
+    "NAVIGATOR_ACTIVE_PROGRAM_SELECTOR",
     "NavigatorTenantResolver",
     "RequestScope",
     "SCOPE_RESOLVER_APP_KEY",
@@ -34,6 +36,7 @@ __all__ = [
     "VisibilityLevel",
     "get_scope_resolver",
     "has_installed_resolver",
+    "install_navigator_tenant_resolver",
     "normalize_visibility",
     "resolve_request_tenant",
     "scope_grants",
@@ -232,6 +235,29 @@ def _app_get(app: Any, key: str) -> Any:
 def has_installed_resolver(app: Any) -> bool:
     """True when the host installed a resolver under either key ("opted-in host")."""
     return _app_get(app, SCOPE_RESOLVER_APP_KEY) is not None or _app_get(app, LEGACY_SCOPE_RESOLVER_APP_KEY) is not None
+
+
+def install_navigator_tenant_resolver(app: web.Application) -> None:
+    """Install active program selection before serving requests, preserving host resolvers.
+
+    Set the exported aiohttp key ``NAVIGATOR_ACTIVE_PROGRAM_SELECTOR`` before
+    configuring authentication. Read only validated server-side session state,
+    keyed by both subject and session. Return None only for no selection.
+    For example, given a server-owned mapping of active programs::
+
+        async def select_program(user_id: str, session_id: str) -> str | None:
+            return active_programs.get((user_id, session_id))
+
+        app[NAVIGATOR_ACTIVE_PROGRAM_SELECTOR] = select_program
+        install_navigator_tenant_resolver(app)
+
+    Without this setting the default session resolver remains implicit.
+    """
+    if has_installed_resolver(app):
+        return
+    selector = app.get(NAVIGATOR_ACTIVE_PROGRAM_SELECTOR)
+    if selector is not None:
+        app[SCOPE_RESOLVER_APP_KEY] = NavigatorTenantResolver(selector)
 
 
 def get_scope_resolver(app: Any) -> ScopeResolver:
