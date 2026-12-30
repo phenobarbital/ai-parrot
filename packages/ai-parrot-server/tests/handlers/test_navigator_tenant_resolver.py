@@ -136,6 +136,21 @@ async def test_studio_leaves_other_host_resolvers_authoritative() -> None:
     assert (await view._scope()).is_superuser is False
 
 
+async def test_studio_leaves_resolver_subclasses_authoritative() -> None:
+    """A host subclass that restricts superuser is not overridden by the session."""
+
+    class _Restricted(NavigatorTenantResolver):
+        async def resolve(self, request: web.Request) -> RequestScope:
+            return RequestScope("alice", "A", frozenset(), is_superuser=False)
+
+    app = web.Application()
+    app["scope_resolver"] = _Restricted(AsyncMock())
+    request = make_mocked_request("GET", "/", app=app)
+    view = StudioBaseView(request)
+    view.session = SessionData(data={AUTH_SESSION_OBJECT: {"user_id": "alice", "is_superuser": True}})
+    assert (await view._scope()).is_superuser is False
+
+
 async def test_missing_user_skips_selection() -> None:
     """An unidentified user receives no programs or privilege flags."""
     selector = AsyncMock()
