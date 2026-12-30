@@ -75,7 +75,7 @@ El dev de referencia carece de una selección de programa activo estándar en Se
 
 ## Implementation Blueprint
 
-1. Tras integrar FEAT-1089 verificar navigator_request_identity y sus pruebas. Añadir un instalador que acepte el selector del host en la configuración de la aplicación antes de servir tráfico. Documentar en su docstring la clave de configuración y un ejemplo con estado de sesión validado.
+1. Con FEAT-1089 disponible localmente, verificar navigator_request_identity y sus pruebas. Añadir un instalador que acepte el selector del host en la configuración de la aplicación antes de servir tráfico. Documentar en su docstring la clave de configuración y un ejemplo con estado de sesión validado.
 2. Invocarlo en Main.configure junto al montaje de AuthHandler. Conservar resolvers existentes bajo las claves actual y heredada, respetar su precedencia y hacer la operación idempotente. Sin selector dejar el resolver por defecto y el estado de has_installed_resolver intactos.
 3. Probar el flujo con el guard real, una sesión y un proveedor de selección controlados. No sustituir get_scope_resolver por un mock. Mantener la validación del sujeto y del token en el guard existente.
 
@@ -99,7 +99,7 @@ Probar a través de los handlers reales. Sustituir solo las dependencias externa
 
 ## Agent Instructions
 
-Trabajar en la rama del brief tras integrar FEAT-1089 en dev y actualizar la base del worktree. Revisar dependencias en `sdd/briefs/navigator-tenant-resolver.index.json`. Verificar rutas y firmas antes de implementar. Usar el entorno compartido con PYTHONPATH del worktree, registrar resultados en `artifacts/logs/` y cerrar con el flujo SDD del repositorio.
+Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-1089 en 9b774ce9f4. Revalidar contra dev antes de publicar. Revisar dependencias en `sdd/briefs/navigator-tenant-resolver.index.json`. Verificar rutas y firmas antes de implementar. Usar el entorno compartido con PYTHONPATH del worktree, registrar resultados en `artifacts/logs/` y cerrar con el flujo SDD del repositorio.
 
 ## Completion Note
 
