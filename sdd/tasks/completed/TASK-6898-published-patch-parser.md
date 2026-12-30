@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -162,4 +162,14 @@ Compare unified and combined patches against synthetic Git history, including a 
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6898
+- Feature: private-sdd-research
+- Implementation SHA: be10a41663052fe91b12cf1085620d1708589f09
+- Closed at (UTC): 2026-12-30T00:51:03+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 161s · Tokens: n/a |
