@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-07d89a5ca3bb
 **Spec**: `sdd/briefs/navigator-tenant-resolver.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: HOTFIX-07d89a5ca3bb-1
@@ -103,4 +103,18 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 
 ## Completion Note
 
-Pendiente de implementación y verificación.
+- Task: HOTFIX-07d89a5ca3bb-2
+- Feature: navigator-tenant-resolver
+- Implementation SHA: 47a8faf0014e8145abffb9910bf00d72b171d1fe
+- Closed at (UTC): 2026-12-30T00:49:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 3 |
+| fix_commits | 0 |
+| Close | No omitted acceptance checks. A host must set NAVIGATOR_ACTIVE_PROGRAM_SELECTOR before configuration. No live deployment was contacted. |
+| Decision | R2 and R6. Reuse has_installed_resolver and get_scope_resolver (scope.py:232,237 at base), consumed by navigator_access.py:278. Add the missing opt-in installer alongside AuthHandler (app.py:301 at base). |
+| Reuse Assessment | Optional Navigator configuration at 0a833c2ef5. Preserve resolver precedence and unconfigured Studio behavior. |
+| Review | Verified real chat and OAuth guard paths using the installed resolver, current Navigator session, request-local identity and real permission context. Deployment startup preserves current and legacy resolvers. No configuration leaves the default implicit. Unverified client tenant hints do not select a program. No changes to token or MCP authentication. |
+| Validation | All four brief pytest suites passed together (153 tests). New integration suite passed independently (12 tests). Diff-scoped lint completed with no changes or tool errors. Existing app.py F841 on tasker is the sole residual. |

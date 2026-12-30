@@ -5,7 +5,7 @@
   "type": "brief",
   "base_branch": "dev",
   "created_at": "2026-12-30",
-  "completed_at": null,
+  "completed_at": "2026-12-30T00:49:40+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "review_profile": "full",
@@ -40,7 +40,7 @@
       "feature_id": "BRIEF-07d89a5ca3bb",
       "feature": "navigator-tenant-resolver",
       "spec": "sdd/briefs/navigator-tenant-resolver.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -50,8 +50,9 @@
       "parallelism_notes": "La integración utiliza el contrato y las pruebas de la primera tarea.",
       "assigned_to": "sdd-worker",
       "started_at": "2026-12-30T00:42:44+00:00",
-      "completed_at": null,
-      "file": "sdd/briefs/navigator-tenant-resolver/tasks/HOTFIX-07d89a5ca3bb-2-install-navigator-resolver.md"
+      "completed_at": "2026-12-30T00:49:40+00:00",
+      "file": "sdd/briefs/navigator-tenant-resolver/tasks/HOTFIX-07d89a5ca3bb-2-install-navigator-resolver.md",
+      "verification": "verified"
     }
   ]
 }
