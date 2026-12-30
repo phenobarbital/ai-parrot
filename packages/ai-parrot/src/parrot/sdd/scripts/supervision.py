@@ -32,7 +32,8 @@ _PANE_FORMAT = "\t".join(
         "#{window_activity}",
     )
 )
-_LIST_PANES = ("tmux", "-L", "default", "list-panes", "-a", "-F", _PANE_FORMAT)
+# -u: without a UTF-8 locale tmux replaces the tab separators (and non-ASCII paths) with "_".
+_LIST_PANES = ("tmux", "-u", "-L", "default", "list-panes", "-a", "-F", _PANE_FORMAT)
 _TREE_ATTEMPTS = 2
 
 

@@ -135,6 +135,11 @@ def test_sample_workers_keeps_only_worker_sessions(fake_run: FakeRun, tmp_path: 
     assert dict(other.panes) == {"%6": (300, 6000, 4000, 7)}
 
 
+def test_listing_forces_utf8_on_the_default_server() -> None:
+    """The tab-separated format must survive a watcher started without a UTF-8 locale."""
+    assert LIST_ARGV[:4] == ("tmux", "-u", "-L", "default")
+
+
 def test_sample_workers_empty_listing_is_complete_absence(fake_run: FakeRun, tmp_path: Path) -> None:
     """A successful empty listing is the only way to observe zero workers."""
     fake_run.expect(LIST_ARGV, stdout="")
