@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: done-with-issues
+**Status**: done
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: HOTFIX-b49f3bc27d06-1
@@ -154,7 +154,9 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 
 ## Completion Note
 
-### Cierre tras la ampliación (done-with-issues, verificación parcial)
+### Cierre tras la ampliación (verificación parcial, con pendientes)
+
+Estado actualizado a `done`: la regresión pendiente `issue:411681b74a55` pasa a HOTFIX-b49f3bc27d06-3, aprobada por el propietario el 2026-12-30. Los pendientes y las comprobaciones diferidas descritos abajo siguen vigentes.
 
 Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1. Los pasos 5 a 8 se integraron en `5e5051153f`. `9734147f8b` corrige 10 pruebas de AgentTalk que la primera entrega había roto: un POST sin almacén de sesión configurado volvía a fallar y `session_manager` clonaba gestores sin servidores MCP. Lint sin errores ni residuos.
 

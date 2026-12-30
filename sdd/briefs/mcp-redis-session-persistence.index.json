@@ -39,7 +39,7 @@
       "feature_id": "BRIEF-b49f3bc27d06",
       "feature": "mcp-redis-session-persistence",
       "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
-      "status": "done-with-issues",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
