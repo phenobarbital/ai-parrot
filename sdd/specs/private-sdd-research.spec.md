@@ -39,10 +39,12 @@ PR #2505 stopped tracking the folder and PR #2507 repaired what depended on it. 
 
 ### Goals
 
-- G1: Raw research has one private home, `<primary checkout>/.parrot/research/`, shared by every worktree.
+- G1: Keep resumable research in the primary checkout's `.parrot/research/`. Use the current checkout's
+  `artifacts/private/` for disposable inputs that no other run needs.
 - G2: No SDD command, skill or template writes research to `sdd/state/` or commits it.
 - G3: Specs and tasks can be implemented without opening any research file.
-- G4: A commit or a pull request that would publish private material under `sdd/` is stopped.
+- G4: Block commits containing private paths or sensitive SDD text locally. Detect them in every commit a push or
+  pull request publishes, even when the final tree is clean.
 - G5: No active task, source file or wiki page depends on a research file that is not in the repository.
 
 ### Non-Goals (explicitly out of scope)
@@ -60,41 +62,56 @@ PR #2505 stopped tracking the folder and PR #2507 repaired what depended on it. 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:c1e001c1253bcd830907252c495da4ac9e652e5a64d2309517cc7cfab5b9c953 evaluation_digest=sha256:25166b4de4697dc19b7fbc155ef8148f81588fad0bc1c981d117abda0cc257ca rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d3b5ede47e7316fa2e2a717ea28a8a6ded9756e72421d3dcd5ad30e4621832b3 evaluation_digest=sha256:5ad8ef774be3a78c15181b08e936da595dd26fd675612522c85b79f5e5f92c09 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
 ### Overview
 
-**One private root.** Research lives under `<primary checkout>/.parrot/research/`. `.parrot/` is already ignored, and
-the ledger and the experience plane already use this layout: one directory in the primary checkout that every worktree
-shares. The internal layout does not change, only the root:
+**Choose storage by lifetime.** The shared research root follows the ledger and experience layout. Disposable
+material can stay in the checkout where it was collected. Git ignores both locations.
 
 | Content | Before | After |
 |---|---|---|
 | Feature research | `sdd/state/<FEAT-ID>/` | `.parrot/research/<FEAT-ID>/` |
-| Staging without an id | `sdd/state/.intake/`, `.design_research/`, `.contributions/`, `.brief/` | same names under `.parrot/research/` |
+| Resumable staging | `sdd/state/.intake/`, `.design_research/`, `.brief/` | same names under the shared root |
+| Expert runs without a feature ID | `sdd/state/.contributions/<doc-slug>/` | `.parrot/research/.contributions/<doc-slug>/<run-id>/` |
+| One-off dumps, scratch transcripts and discarded drafts | no dedicated location | `<current checkout>/artifacts/private/<run-id>/` |
+
+Use local scratch only when deleting the worktree could lose nothing needed for resumption, audit, promotion or
+handoff. Never reference it in a tracked document, add it to logs or upload it as a CI artifact. Keep the minimum
+required evidence in the shared root from the start. Never copy a scratch directory wholesale. The operator owns
+scratch cleanup. The intake pruner has no authority there. Both locations are local files readable by the operator.
+Git exclusion protects against accidental publication, and provides no encryption or access control.
 
 Commands resolve the root with the idiom the repository already uses for the primary checkout:
 
 ```bash
-RESEARCH="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)/.parrot/research"
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
 ```
 
-Python code uses `research_root()` (Module 1). Promotion from staging to `<FEAT-ID>/` becomes a plain move inside the
-root. Nothing is staged or committed.
+Python code uses `research_root()` (Module 1). Move only the current run within the shared root. Never stage
+research, scratch files or the operator's terms file. Keep the existing Jira intent workflow.
 
 **Sandboxed workers.** The primary checkout is read-only for a sandboxed worker, except for a short list of
-directories. `.parrot/research/` joins that list, created on demand like the experience plane.
+directories. Only the validated shared research directory joins that list. Scratch uses the already writable
+current checkout. Keep the primary checkout's `artifacts/` permissions unchanged.
 
 **Self-sufficient documents.** A spec, proposal or task states the technical fact it needs, in its own words and with
 no customer data. A research path may be named as local audit information, never as the only source of a fact.
 
-**A guard with two layers.** `check_sdd_privacy` reads the added lines of a change:
+**A guard with two layers.** Always check paths independently of file contents, ignore rules and the availability
+of a terms list. The private paths are the exact file `.parrot/private-terms.txt`, the trees `.parrot/research/`
+and `artifacts/private/`, and `sdd/state/` except `jira-auto/` and `jira-auto-deferred/`. Match repository-relative
+path components, including a file or symlink replacing a protected directory. Other artifacts remain unaffected.
 
 | Check | Applies to | Pre-commit | CI |
 |---|---|---|---|
-| Forbidden path: `sdd/state/` except the two Jira folders, and `.parrot/research/` | staged files · all tracked files | yes | yes |
+| Private paths | staged destinations · each published commit's destinations · final tracked paths | yes | yes |
 | Credentials from the operator's `env/` | `sdd/` | yes | no `env/`; GitHub push protection covers known token formats |
 | Email addresses outside the allowed domains | `sdd/`, except generated `sdd/ledger/` and `sdd/experience/` | yes | yes |
 | Private terms (customer names) | `sdd/` | yes, from `.parrot/private-terms.txt` | yes, from the `SDD_PRIVATE_TERMS` repository secret |
@@ -103,15 +120,17 @@ A private term counts in running text, not inside a path or an identifier (`sdd/
 `acme_schema.table`): branch names, slugs and schemas would otherwise block normal work every day. In the generated
 folders a private term is a warning, not a failure, because those files are exported automatically.
 
-Only added lines count, so the text that is already in the repository does not block anyone. A finding names the file,
-the line and the kind. It never prints the matched text, because CI logs are public.
+For content, scan added lines in the index or in each commit of `<base>..HEAD`. An addition followed by a removal
+still publishes the addition. Unchanged text inherited from the base stays exempt. Findings identify the file,
+line and kind, plus the commit in history mode. Never print matched text or file contents in diagnostics.
 
 The pre-commit hook is the layer that prevents a leak. CI runs after the push, so it can only detect one.
 
 ### Component Diagram
 ```
 /sdd-proposal · /sdd-spec · /sdd-brief · experts consult
-        │ write
+        ├── disposable copies ──▶ <current checkout>/artifacts/private/<run-id>/
+        │ resumable evidence
         ▼
 <primary>/.parrot/research/  ◀── writable bind for sandboxed workers
         │ facts, restated without customer data
@@ -125,8 +144,8 @@ sdd/specs · sdd/proposals · sdd/tasks ──▶ check_sdd_privacy ──▶ co
 |---|---|---|
 | `worktree_environment` | extended | root constant, resolver and sandbox bind |
 | `native_claude_sandbox` | extended | same directory in the native `allowWrite` list |
-| `experts.contributions`, `prune_intake`, `installer` | modified | new root |
-| `check_secret_leaks` | reused | `load_secrets` and the patch parser |
+| `experts.contributions`, `experts_cli`, `prune_intake`, `installer` | modified | run directories, safe cleanup and Git exclusions |
+| `check_secret_leaks` | reused | `load_secrets`, commit traversal and patch parsing |
 | `install_hooks` | extended | installs the pre-commit block |
 | `.github/workflows/ci.yml` | modified | one step in `lint-and-registry` |
 
@@ -143,22 +162,22 @@ sdd/specs · sdd/proposals · sdd/tasks ──▶ check_sdd_privacy ──▶ co
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Shared research root | R7 | `experience_dirs` pattern — verified: `packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py:292`. Nothing resolves a research directory: Does NOT Exist `research_root` (query: `git grep -nE "research_root\|research_dirs" -- packages scripts`) | G1, AC1, AC2 | 1 constant, 2 functions, 3 call sites | ~45 |
-| M2: Python writers | R6 | `contribution_dir` — verified: `packages/ai-parrot/src/parrot/experts/contributions.py:37` | G1, G2, AC3, AC4 | new root at existing sites | ~20 |
+| M1: Shared research root | R7 | `experience_dirs` pattern — verified: `packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py:292`. Does NOT Exist `research_root` (query: `git grep -n research_root -- packages scripts`) | G1, AC1, AC2 | 1 constant, 2 functions, path validation, 3 call sites | ~60 |
+| M2: Python writers | R6 | `contribution_dir` — verified: `packages/ai-parrot/src/parrot/experts/contributions.py:37`, `tempfile.mkdtemp` | G1, G2, AC3, AC4, AC18 | isolate runs and validate pruning | ~40 |
 | M3: Commands, skills and templates | R6 | existing command text and the primary-checkout idiom | G2, G3, AC5, AC6 | text only | ~0 |
-| M4: Privacy guard | R7 | `load_secrets` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/check_secret_leaks.py:82`. Nothing checks emails, terms or paths: Does NOT Exist `check_sdd_privacy` (query: `git grep -nE "private_terms\|check_sdd_privacy" -- packages scripts .github`) | G4, AC7, AC8, AC9, AC10 | 1 module, 1 CLI verb, 1 extracted parser | ~150 |
-| M5: Pre-commit hook | R7 | `install` / `uninstall` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/install_hooks.py:96`. No installer writes a blocking hook: Does NOT Exist `render_privacy_block` (query: `git grep -n "render_.*block" -- packages/ai-parrot/src/parrot/sdd`) | G4, AC11 | 1 block, marker parameter | ~45 |
+| M4: Privacy guard | R7 | `load_secrets` and `published_lines` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/check_secret_leaks.py:82` and `packages/ai-parrot/src/parrot/sdd/scripts/check_secret_leaks.py:130`. Does NOT Exist `check_sdd_privacy` (query: `git grep -n check_sdd_privacy -- packages scripts .github`) | G4, AC7, AC8, AC9, AC10, AC12, AC16, AC18 | 1 module, 1 CLI verb, shared traversal and parser | ~190 |
+| M5: Pre-commit hook | R7 | `install` / `uninstall` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/install_hooks.py:96`. Does NOT Exist `render_privacy_block` (query: `git grep -n render_privacy_block -- packages/ai-parrot/src/parrot/sdd`) | G4, AC11, AC16, AC18 | 1 block, marker parameter | ~45 |
 | M6: CI step | R6 | `lint-and-registry` job | G4, AC12 | one step | ~10 |
-| M7: Existing references | R6 | the facts themselves, from the local research copy | G5, AC13, AC14 | text only | ~5 |
+| M7: Existing references | R6 | existing `--cases` option and inline evidence | G5, AC13, AC14 | documentation and required CLI input | ~5 |
 
-Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 3 · deferred 3 · est. new LOC 275
+Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 3 · deferred 3 · est. new LOC 350
 
 #### Delegation-eligible modules
 
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
-| M1 | yes | mirrors `experience_dirs` and its three call sites | — |
-| M2 | yes | same layout, new root | — |
+| M1 | yes | exact path checks on each writable grant | — |
+| M2 | yes | exclusive run directories and exact intake boundary | — |
 | M3 | no | — | deciding which facts a document must restate needs judgement |
 | M4 | yes | checks, scopes, exit codes and output fixed in §2 and below | — |
 | M5 | yes | shell behaviour fixed below | — |
@@ -184,15 +203,21 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   def research_dirs(root: Path, git_dir: Path | None) -> tuple[Path, ...]:
       """Return the research root to bind writable for a linked worktree, creating it when missing.
 
-      Empty for the primary checkout, missing Git metadata or a creation error, like ``experience_dirs``.
+      Reject symlinks and redirection before creating or binding. Return an empty tuple on unsafe paths,
+      the primary checkout, missing Git metadata or any resolution or creation error.
       """
       # experience_dirs verified: worktree_environment.py:292
   ```
   Call sites: `protected_argv` (`worktree_environment.py:507`), `native_sandbox_settings`
   (`native_claude_sandbox.py:627`) and `_prefix_writable_roots` (`native_claude_sandbox.py:1136`).
+  Derive the expected path from the canonical primary checkout plus the literal components `.parrot/research`.
+  Check each component before creating it and recheck the result before granting access. Reject symlinks,
+  including dangling links, non-directories and canonical mismatches. A failed check grants nothing, even
+  when the target is another directory inside the primary checkout. All three callers consume the same validated
+  result. Never fall back to a broader writable parent or grant access to the primary scratch directory.
 
 ### Module 2: Python writers
-- **Path**: `packages/ai-parrot/src/parrot/experts/contributions.py`,
+- **Path**: `packages/ai-parrot/src/parrot/experts/contributions.py`, `packages/ai-parrot/src/parrot/sdd/experts_cli.py`,
   `packages/ai-parrot/src/parrot/sdd/scripts/prune_intake.py`, `packages/ai-parrot/src/parrot/sdd/installer.py`,
   `.gitignore`
 - **Responsibility**: write and prune under the new root.
@@ -201,16 +226,35 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```python
   # modifies experts/contributions.py:37 — signature unchanged
   def contribution_dir(repo_root: Path, *, feature_id: str | None, doc_slug: str) -> Path:
-      """Return ``<research root>/<FEAT>/contributions`` or ``<research root>/.contributions/<doc-slug>``."""
+      """Return the parent of the runs for a feature or a document slug under the shared research root."""
+
+  # verified: sdd/experts_cli.py:185 — signature unchanged
+  async def consult(
+      *, repo_root: Path, doc: Path, feature_id: str | None, registry: Any, scopes: dict[str, ScopeGrid]
+  ) -> list[Path]:
+      """Write one isolated run and return only its files. Return an empty list when no scope matches."""
 
   # modifies sdd/scripts/prune_intake.py:25
-  DEFAULT_ROOT: Path = Path(".parrot/research/.intake")
-  # prune_intake._check_root (:54) accepts only a root ending in .parrot/research/.intake inside the repository
+  # Resolve the omitted --root at runtime. Remove the checkout-relative DEFAULT_ROOT.
+  def _check_root(root: Path, repo_root: Path | None = None) -> Path:
+      """Require the primary checkout's exact intake directory. Raise ValueError on unsafe paths."""
   ```
-  `GITIGNORE_BLOCK` (`installer.py:61`) replaces its four staging lines with `sdd/state/*`,
-  `!sdd/state/jira-auto/` and `!sdd/state/jira-auto-deferred/`: `.parrot/` is already in that block. The root
-  `.gitignore` drops the lines that `sdd/state/*` makes redundant (`.design_research`, `.intake`, `.brief`, `e2e` and
-  the two `FEAT-*` lines).
+  - Allocate one fresh directory per consultation with `tempfile.mkdtemp` under the validated parent returned
+    by `contribution_dir`. Use `<FEAT-ID>/contributions/<run-id>/<expert>.json` with a feature ID and
+    `.contributions/<doc-slug>/<run-id>/<expert>.json` otherwise. Keep the existing feature ID check, require safe
+    single path components and refuse redirected parents. Limit writes and stale marking to this run. Preserve
+    other runs and their triage. The CLI already prints the returned paths. An advisory failure returns no usable
+    paths for promotion. Never infer a run from directory timestamps.
+  - For pruning, require valid Git metadata and derive the only eligible directory as
+    `research_root(repo_root) / ".intake"`, including from subdirectories and linked worktrees. Validate
+    `--root` and the default against that exact path using M1's component checks before testing existence or
+    claiming the shared daily stamp. Refuse nested lookalikes, worktree-local copies and redirected components
+    with exit 2 and no side effects. An absent valid directory is a clean no-op. Revalidate before deletion and
+    retain the direct-child, age, symlink, dry-run and daily safeguards.
+  - `GITIGNORE_BLOCK` (`installer.py:61`) replaces its four staging lines with `/artifacts/private/`, `sdd/state/*`,
+    `!sdd/state/jira-auto/` and `!sdd/state/jira-auto-deferred/`. The block already ignores `.parrot/`. The root
+    `.gitignore` drops the lines that `sdd/state/*` makes redundant (`.design_research`, `.intake`, `.brief`, `e2e` and
+    the two `FEAT-*` lines).
 
 ### Module 3: Commands, skills and templates
 - **Path**: `.claude/commands/sdd-proposal.md`, `.claude/commands/sdd-spec.md`, `sdd/templates/proposal.md`; the rest of
@@ -221,9 +265,17 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Responsibility**: write to the new root, stop staging research, and state the self-sufficiency rule.
 - **Depends on**: Module 1 (the root's location) and Module 2 (where `experts consult` writes)
 - **Contract** (no Python symbols):
-  - Every research path becomes `$RESEARCH/...`, with `RESEARCH` set by the §2 idiom in each block that uses it.
+  - Set roots using §2 in each shell block that needs them. Keep resumable state and evidence under `$RESEARCH`.
+    Put disposable material only in an exclusively created `$SCRATCH/<run-id>/`. Before writing, reject symlinks
+    in the selected path, require Git to ignore the destination and refuse tracked targets. Run Git checks with
+    `git -C` in the checkout that owns the destination, using paths relative to that checkout. If these checks fail,
+    stop that write and report the unsafe path. Never fall back to `sdd/state/` or a general log directory.
   - The `git add` of research paths and the "expected staged files" text for them are removed. The Jira intent stays.
-  - Promotion keeps its "never overwrite an existing folder" behaviour.
+  - Triage only the files returned by this invocation of `experts consult`. When a feature ID becomes available,
+    move only that run from `.contributions/<doc-slug>/<run-id>/` to `<FEAT-ID>/contributions/<run-id>/`.
+    Skip promotion for empty results or an already feature-scoped run. Never move or clean a parent or sibling.
+    For all promotions use a no-replace move within the shared root. On collision or failure preserve the original
+    run, warn and leave the existing destination untouched.
   - `/sdd-proposal --resume` reads `$RESEARCH/<FEAT-ID>/state.json`.
   - The proposal template drops its links to findings files and requires each finding's evidence inline.
   - The spec, proposal and task templates carry the rule: *restate the fact, leave out customer names, emails and data
@@ -235,11 +287,15 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Path**: `packages/ai-parrot/src/parrot/sdd/scripts/check_sdd_privacy.py` (new),
   `packages/ai-parrot/tests/sdd/test_check_sdd_privacy.py` (new), `wiki/sdd-tooling/sdd/private-research.md` (new),
   `packages/ai-parrot/src/parrot/sdd/scripts/check_secret_leaks.py`, `packages/ai-parrot/src/parrot/sdd/cli.py`
-- **Responsibility**: the four checks of §2, for the pre-commit hook and CI.
+- **Responsibility**: the four checks of §2, for the pre-commit hook and CI. Run the path checks even if
+  `SDD_PRIVATE_TERMS` is empty or neither local configuration file exists.
 - **Depends on**: Module 1 (`RESEARCH_DIR`)
 - **Interface Skeleton**:
   ```python
-  # modifies check_secret_leaks.py:130 — parser extracted from published_lines, whose output does not change
+  # verified: check_secret_leaks.py:130 — extract shared traversal and parsing from published_lines
+  def published_patches(worktree: Path, base: str) -> Iterator[tuple[str, str]]:
+      """Yield each commit ID and its patch in base..HEAD. Raise on incomplete history or Git failure."""
+
   def added_lines(patch: str) -> Iterator[tuple[str, int, str]]:
       """Yield ``(path, line number, text)`` for every added line of a unified or combined patch."""
 
@@ -249,7 +305,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
   @dataclass(frozen=True)
   class PrivacyFinding:
-      """One finding: ``path``, ``line`` (0 for a path finding), ``kind`` and ``blocking``. Never holds the matched text."""
+      """Carry path, line (0 for paths), kind, blocking and optional commit ID. Never hold matched text."""
 
   def load_terms(primary: Path) -> list[str]:
       """Read private terms from ``SDD_PRIVATE_TERMS`` or, when unset, ``<primary>/.parrot/private-terms.txt``.
@@ -259,7 +315,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       """
 
   def forbidden_paths(paths: Iterable[str]) -> list[PrivacyFinding]:
-      """Return paths under ``sdd/state/`` (except the two Jira folders) or ``.parrot/research/``."""
+      """Reject every private path in §2, including the terms file, without reading its contents."""
 
   def scan_lines(
       lines: Iterable[tuple[str, int, str]], *, terms: Sequence[str], secrets: Collection[str]
@@ -274,8 +330,17 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       """CLI: ``--staged`` or ``--base <ref>``. Exit 0 clean, 1 findings, 2 the check could not run."""
   ```
 - **Rules**:
-  - `--staged` reads `git diff --cached`; `--base` reads `git diff <ref>...HEAD` and all tracked paths. Both use
-    rename detection, so moving a file does not count its lines as added.
+  - `--staged` reads the index via `git diff --cached`, including initial commits. Scan staged destinations before
+    loading local terms. A staged terms file blocks immediately without parsing it. Never read staged content
+    from the working tree. Deletions can remove a forbidden file.
+  - `--base <ref>` walks `git rev-list <ref>..HEAD` through `published_patches`. Inspect each commit's changed
+    destinations and added lines, then check every path in the final HEAD tree. Include root commits, side
+    branches and merge resolutions. Use combined patches for merges so inherited lines stay exempt. Keep
+    `published_lines` compatible, including commit messages and the existing secret check's output.
+  - In both modes, get destinations independently of patch hunks from NUL-delimited Git output. Include binary
+    and empty files, copies, type changes and rename targets. A pure rename adds no text but still checks the
+    destination. Enable rename detection and disable color, external diffs and text conversion. A missing base,
+    incomplete history, failed Git command or unreadable patch returns 2, never a clean result.
   - Allowed email domains: the reserved ones (`example.com`, `example.net`, `example.org` and their subdomains,
     `.example`, `.test`, `.invalid`, `.localhost`), `users.noreply.github.com`, `noreply@anthropic.com` and the SSH
     form `git@<host>`.
@@ -298,8 +363,11 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       """Return the pre-commit block: run ``check_sdd_privacy --staged`` and stop the commit on a non-zero exit."""
   ```
   - The block runs in the committing worktree, not in the primary checkout.
-  - It starts Python only when a staged path is under `sdd/` or `.parrot/research/`, so other commits pay nothing.
-  - When the interpreter no longer exists it prints a warning and lets the commit through.
+  - Start Python for any staged destination under `sdd/` or matching a private path in §2, including a commit
+    containing only `.parrot/private-terms.txt` or `artifacts/private/`. Use Git pathspecs from the checkout root.
+    Skip only on a successful empty check. A Git error stops the commit.
+  - If a relevant commit cannot be inspected because the interpreter is missing, block it and print the
+    `parrot sdd hooks install` recovery command. Unrelated commits still skip Python.
   - Other blocks in the same hook file stay byte-identical.
 
 ### Module 6: CI step
@@ -307,15 +375,17 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Responsibility**: run the guard in `lint-and-registry`, which runs on every pull request and every push to `dev`
   and `main`.
 - **Depends on**: Module 4
-- **Contract**: base is `origin/${{ github.base_ref }}` for a pull request and `${{ github.event.before }}` for a push.
+- **Contract**: keep the full checkout history (`fetch-depth: 0`). Pass `origin/${{ github.base_ref }}` for a pull
+  request and `${{ github.event.before }}` for a push to `--base`. Fail the job on exit 1 or 2.
   `SDD_PRIVATE_TERMS` comes from the repository secret and is passed as `env`, never on the command line. Pull requests
-  from forks have no secrets, so there the terms check prints its notice.
+  from forks have no secrets. An empty secret skips only term matching with a notice. CI never loads terms from
+  the checkout. Path and email checks remain active.
 
 ### Module 7: Existing references
 - **Path**: `packages/ai-parrot/src/parrot/memory/dynamics/fsrs.py`, `scripts/spikes/tool_call_delegate_spike.py`;
   active tasks of FEAT-670 (TASK-4375, 4376, 4397), FEAT-704 (TASK-4701) and FEAT-815 (TASK-5222, 5223, 5228)
   with the two specs that name the same files; the source files, tests, examples and wiki pages that
-  `git grep -n 'sdd/state/FEAT-' -- packages scripts examples tests wiki` lists
+  `git grep -n 'sdd/state/' -- packages scripts examples tests wiki` lists, including non-feature references
 - **Responsibility**: remove every dependency on an unpublished file.
 - **Depends on**: none
 - **Contract**:
@@ -329,7 +399,12 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     `packages/ai-parrot/tests/memory/dynamics/spikes/s1_fsrs/reference/`.
   - Other comments, docstrings and wiki pages keep the fact and drop the path. If the fact is not in the text yet, it is
     restated. No new permalink to an old commit of `sdd/state/` is added.
-  - Scripts whose default path was under `sdd/state/` use `.parrot/research/`.
+  - Require `--cases PATH` in `scripts/spikes/tool_call_delegate_spike.py`. Omitting it gives argparse exit 2
+    before file access. Document JSONL objects with `id`, `instruction`, `tools` (tool names and parameter schemas)
+    and `expected` (null for abstention or an object with `name` and `arguments`). Include a synthetic example
+    that works without private data. Only output defaults may point to a private root, chosen by lifetime.
+  - Update `wiki/sdd-tooling/sdd/expert-consult.md` for run isolation and the promotion rule. Restate the
+    shell-prefix qualification result in `wiki/sdd-tooling/dev_loop/claude-native-sandbox.md`.
   - Kept as they are: E2E run paths, and test inputs that only need a string of that shape.
 
 ---
@@ -343,8 +418,10 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_research_root_is_shared_by_worktrees` | M1 | primary checkout and linked worktree resolve to the same path |
 | `test_research_dirs_contract` | M1 | empty for the primary, created for a worktree, empty when `mkdir` fails |
 | `test_native_settings_allow_research_root` | M1 | the native `allowWrite` list has the root and not the primary checkout |
+| `test_redirected_research_is_never_writable` | M1 | redirect either component to a sibling, outside directory or dangling link. No creation, Bubblewrap bind, native grant or extra prefix entry |
 | `test_added_lines_numbers_and_combined_patch` | M4 | line numbers, several hunks, merge patches, text that looks like a header |
-| `test_forbidden_paths` | M4 | blocks `sdd/state/FEAT-1/x` and `.parrot/research/x`; allows both Jira folders and `sdd/tasks/e2e/` |
+| `test_forbidden_paths` | M4 | block every §2 private path including the exact terms file. Allow both Jira folders, `sdd/tasks/e2e/`, ordinary artifacts and similar prefixes |
+| `test_history_failures_block` | M4 | missing base, shallow range and Git errors exit 2 without exposing input |
 | `test_email_domains` | M4 | allowed and blocked domains, SSH form, package versions such as `pkg@1.0.0.js`, generated folders |
 | `test_terms_whole_word_any_case` | M4 | matches the word in any case and at the end of a sentence; not a part of another word, a path, a slug or a schema name |
 | `test_term_in_generated_folder_warns` | M4 | prints a warning and exits 0; a credential in the same folder still blocks |
@@ -353,12 +430,20 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_short_term_is_an_error` | M4 | exit 2, with the line number and without the term |
 | `test_missing_terms_prints_notice` | M4 | exit 0 and one notice |
 | `test_privacy_block_coexists_with_other_blocks` | M5 | install twice, then uninstall: other blocks stay byte-identical |
+| `test_missing_interpreter_blocks_protected_paths` | M5 | a staged terms file fails with reinstall instructions while an unrelated change still passes |
 
 ### Integration Tests
 
 | Test | Description |
 |---|---|
 | `test_commit_with_private_term_is_blocked` | temporary repository with the hook installed: `git commit` fails in the primary checkout and in a linked worktree |
+| `test_private_path_only_commit_is_blocked` | force-stage just the synthetic terms file, then just a scratch file. Check both worktrees, hook, staged mode and CI without a secret. No matched content in either output stream |
+| `test_private_history_survives_removal` | add then remove private text and each forbidden path in separate commits. Require exit 1 for each isolated case despite an empty net diff. Cover a merge resolution, a renamed empty file and a binary destination |
+| `test_consult_runs_do_not_interfere` | run the same slug and expert concurrently in linked checkouts with different digests, with and without a feature ID. Promote one run. Verify sibling bytes, triage and stale flags survive, including on destination collision |
+| `test_prune_from_linked_checkout` | invoke the daily CLI from a linked subdirectory. Delete only stale direct children of the primary intake directory and share its stamp |
+| `test_prune_requires_exact_primary_intake` | invoke the CLI with nested, redirected and linked-local roots. Require exit 2 before touching the stamp. Preserve unrelated children and scratch |
+| `test_scratch_is_local_and_ignored` | exercise repo and installer ignore rules. Scratch stays local, no primary artifact permission is added and shared resume works without scratch |
+| `test_spike_requires_explicit_cases` | run the spike without private state. Missing `--cases` exits 2. A temporary synthetic JSONL file with no backend enabled exits 0 |
 | `test_flow_documents_do_not_write_state` | commands, skills and templates name `sdd/state/` only for the Jira folders and E2E run output |
 | `test_active_tasks_do_not_cite_state` | no file in `sdd/tasks/active/` cites `sdd/state/FEAT-` |
 
@@ -384,29 +469,31 @@ markers: none
 
 ### Test Data / Fixtures
 
-Synthetic names only (for example `Acme Robotics`). A real customer name must not appear in a test.
+Use temporary repositories, synthetic names and fake credentials only. Never read a developer's real terms,
+credentials or research in tests. Put the spike and document checks in `test_state_tracking.py`.
 
 ---
 
 ## 5. Acceptance Criteria
 
 - [ ] **AC1** `research_root()` returns the same `.parrot/research` directory from the primary checkout and from a linked worktree.
-- [ ] **AC2** A sandboxed worker can write under `.parrot/research/`, and the rest of the primary checkout keeps its current protection.
-- [ ] **AC3** `parrot sdd experts consult` run from a linked worktree writes its files under the primary checkout's `.parrot/research/`.
-- [ ] **AC4** The daily prune deletes stale runs only under `.parrot/research/.intake` and refuses any other root.
-- [ ] **AC5** No SDD command, skill or template writes or stages research under `sdd/state/`; the Jira intent is still staged.
+- [ ] **AC2** Both sandboxes grant writes only to the validated shared research directory beyond existing permissions. Redirected components grant no access and cause no creation at the target.
+- [ ] **AC3** Concurrent expert consultations from linked worktrees use distinct run directories under the primary research root. Writing, triaging or promoting one run leaves every other run untouched, even for the same document and expert.
+- [ ] **AC4** From either checkout, daily pruning deletes only stale direct children of the primary `.parrot/research/.intake`. Unsafe or alternate roots fail before deletion or claiming the shared stamp.
+- [ ] **AC5** No SDD command, skill or template writes research under `sdd/state/` or stages private files. Jira intents remain staged and promotion preserves both runs on collision.
 - [ ] **AC6** The spec, proposal and task templates state the self-sufficiency rule, and the packaged assets are in sync.
-- [ ] **AC7** The guard blocks an added file under `sdd/state/` outside the two Jira folders, and one under `.parrot/research/`.
-- [ ] **AC8** The guard blocks an added `sdd/` line that holds a credential from `env/`, an email outside the allowed domains or a private term in running text.
-- [ ] **AC9** The guard output names the file, line and kind of each finding and never the matched text.
-- [ ] **AC10** Text already in the repository and renamed files do not block a change.
-- [ ] **AC11** With the hook installed, a commit with a finding fails in the primary checkout and in a linked worktree.
-- [ ] **AC12** CI runs the guard on pull requests and on pushes to `dev` and `main`, and reads the terms only from the repository secret.
+- [ ] **AC7** Both modes reject every private path in §2, including force-added files, binary files and rename destinations. The two Jira directories remain eligible for content checks.
+- [ ] **AC8** The guard blocks added SDD lines containing a loaded credential, disallowed email or private term in running text according to the scope and generated-folder exceptions in §2.
+- [ ] **AC9** Findings identify path, line, kind and originating commit when applicable. Neither output stream includes matched content.
+- [ ] **AC10** Unchanged base text and pure renames between allowed paths pass. A removal in a subsequent commit cannot hide a new violation.
+- [ ] **AC11** In both checkouts the installed hook rejects blocking findings and Git inspection failures, including commits containing only a private path. Warnings alone pass.
+- [ ] **AC12** CI checks each commit in the pull request or push range for `dev` and `main` plus the final tracked paths. It fails on incomplete history and reads terms only from the repository secret.
 - [ ] **AC13** No file in `sdd/tasks/active/` cites `sdd/state/FEAT-`.
-- [ ] **AC14** No source file, script, example or wiki page depends on an unpublished research file.
-- [ ] **AC15** `wiki/sdd-tooling/sdd/private-research.md` explains the layout, the guard, the terms list and what to do after a leak.
-- [ ] **AC16** The customer list is not in the repository, in a test or in a log.
-- [ ] **AC17** No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies.
+- [ ] **AC14** No source file, script, example or wiki page requires unpublished research. The spike accepts documented synthetic input via required `--cases` in a clean checkout.
+- [ ] **AC15** `wiki/sdd-tooling/sdd/private-research.md` explains both storage lifetimes, cleanup, the guard, terms configuration and leak response.
+- [ ] **AC16** Both guard modes and the hook reject `.parrot/private-terms.txt` even when it is the only changed file and no terms are configured. The real list stays out of Git, tests and logs.
+- [ ] **AC17** Changes are limited to §3 interfaces and module files, §6 edit sites, existing §4 tests and fixtures needed for these contracts, and §7 dependencies.
+- [ ] **AC18** Disposable material under `artifacts/private/<run-id>/` stays ignored and local to the current checkout. No shared workflow, resume, tracked document or CI upload depends on it. Other artifact paths retain their existing policy.
 
 ---
 
@@ -447,7 +534,8 @@ def contribution_dir(repo_root: Path, *, feature_id: str | None, doc_slug: str) 
 
 ### Does NOT Exist (Anti-Hallucination)
 - ~~`research_root`, `research_dirs`, `RESEARCH_DIR`~~ — created by Module 1
-- ~~`check_sdd_privacy`, `load_terms`, `.parrot/private-terms.txt`~~ — created by this feature
+- ~~`check_sdd_privacy`, `load_terms`, `published_patches`, `added_lines`~~ — created by Module 4
+- `.parrot/private-terms.txt` is operator-managed. Never generate, package or commit it.
 - ~~`render_privacy_block`~~ — created by Module 5
 - ~~an active `.githooks/pre-commit`~~ — the file is tracked, but `core.hooksPath` is unset; the live hooks are in the
   common git directory
@@ -455,7 +543,7 @@ def contribution_dir(repo_root: Path, *, feature_id: str | None, doc_slug: str) 
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: 353462ca82
+Verified against: adab4527eb
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
@@ -465,8 +553,10 @@ Verified against: 353462ca82
 | `packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py` | MODIFY | `allow_paths.extend(_we.experience_dirs(root, git_dir))` | `native_claude_sandbox.py:627` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py` | MODIFY | `_canonical(primary / ".parrot" / "experience"),` | `native_claude_sandbox.py:1136` | 1 |
 | `packages/ai-parrot/src/parrot/experts/contributions.py` | MODIFY | `state = Path(repo_root) / "sdd" / "state"` | `contributions.py:48` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/experts_cli.py` | MODIFY | `out_dir = contribution_dir(repo_root, feature_id=feature_id, doc_slug=_slug(doc.name))` | `experts_cli.py:204` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/scripts/prune_intake.py` | MODIFY | `DEFAULT_ROOT: Path = Path("sdd/state/.intake")` | `prune_intake.py:25` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/scripts/prune_intake.py` | MODIFY | `if resolved.parts[-3:] != ("sdd", "state", ".intake"):` | `prune_intake.py:54` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/scripts/prune_intake.py` | MODIFY | `if args.daily:` | `prune_intake.py:153` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | `"sdd/state/.brief/\nsdd/state/.intake/\nsdd/state/.design_research/\nsdd/state/.contributions/\n"` | `installer.py:61` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/scripts/check_secret_leaks.py` | MODIFY | `def published_lines(worktree: Path, base: str) -> Iterator[tuple[str, str]]:` | `check_secret_leaks.py:130` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/scripts/check_sdd_privacy.py` | CREATE | — | — | — |
@@ -478,13 +568,26 @@ Verified against: 353462ca82
 | `.github/workflows/ci.yml` | MODIFY | `      - name: Check packaged SDD assets are in sync (FEAT-633)` | `ci.yml:166` | 1 |
 | `.claude/commands/sdd-proposal.md` | MODIFY | `STATE_DIR="sdd/state/${FEAT_ID}"` | `sdd-proposal.md:88` | 1 |
 | `.claude/commands/sdd-spec.md` | MODIFY | `DR="sdd/state/.design_research/<feature-name>-${RUN_ID}"` | `sdd-spec.md:265` | 1 |
+| `.claude/commands/sdd-spec.md` | MODIFY | `CONTRIB_STAGING="sdd/state/.contributions"` | `sdd-spec.md:799` | 1 |
 | `sdd/templates/proposal.md` | MODIFY | `research_state: sdd/state/FEAT-XXX/` | `proposal.md:22` | 1 |
 | `.gitignore` | MODIFY | `sdd/state/.design_research/` | `.gitignore:449` | 1 |
 | `packages/ai-parrot/src/parrot/memory/dynamics/fsrs.py` | MODIFY | ``and license are retained in ``sdd/state/FEAT-571/spikes/s1-fsrs-parity/reference``.`` | `fsrs.py:6` | 1 |
-| `scripts/spikes/tool_call_delegate_spike.py` | MODIFY | `default=Path("sdd/state/FEAT-590/spike/cases.jsonl")` | `tool_call_delegate_spike.py:434` | 1 |
+| `scripts/spikes/tool_call_delegate_spike.py` | MODIFY | `parser.add_argument("--cases", type=Path, default=Path("sdd/state/FEAT-590/spike/cases.jsonl"))` | `tool_call_delegate_spike.py:434` | 1 |
+| `packages/ai-parrot/tests/sdd/test_experts_consult.py` | MODIFY | `async def test_consult_writes_and_marks_stale(tmp_path: Path) -> None:` | `test_experts_consult.py:66` | 1 |
+| `packages/ai-parrot/tests/sdd/test_consult_step_twins.py` | MODIFY | `def test_contribution_path_reference(rel_path: str) -> None:` | `test_consult_step_twins.py:65` | 1 |
+| `tests/sdd_scripts/test_prune_intake.py` | MODIFY | `def test_gitignore_ignores_intake_staging() -> None:` | `test_prune_intake.py:144` | 1 |
+| `packages/ai-parrot/tests/sdd/test_state_tracking.py` | MODIFY | `def test_research_state_is_ignored(rel: str) -> None:` | `test_state_tracking.py:23` | 1 |
+| `packages/ai-parrot/tests/sdd/test_installer.py` | MODIFY | `def test_gitignore_block_ignores_sdd_staging(empty_repo: Path, rel: str) -> None:` | `test_installer.py:820` | 1 |
+| `packages/ai-parrot/tests/flows/dev_loop/test_worktree_environment.py` | MODIFY | `def test_experience_dirs_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:` | `test_worktree_environment.py:657` | 1 |
+| `packages/ai-parrot/tests/flows/dev_loop/test_native_claude_sandbox.py` | MODIFY | `def test_protected_argv_binds_experience(` | `test_native_claude_sandbox.py:87` | 1 |
+| `packages/ai-parrot/tests/sdd/test_check_secret_leaks.py` | MODIFY | `def test_leak_removed_by_a_later_commit_still_blocks(repo: Path) -> None:` | `test_check_secret_leaks.py:77` | 1 |
+| `tests/sdd_scripts/test_install_hooks.py` | MODIFY | `def test_install_preserves_other_blocks(hooks: Path, block: str) -> None:` | `test_install_hooks.py:73` | 1 |
+| `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | `SCENARIOS: dict[str, Scenario] = {` | `test_wheel_only_foreign_repo.py:448` | 1 |
 
-The text files of Modules 3 and 7 have many occurrences each. Their work list is the output of
-`git grep -n 'sdd/state'` over the paths named in the module, taken when the task starts.
+Use `git grep -n 'sdd/state'` to locate existing references within the Modules 3 and 7 scope. Also apply the
+template and sandbox rules to the named documents that lack an old path. Change the §4 test fixtures that
+assert the old location, including the command twins and prune tests. Use synthetic data for schema compatibility
+instead of reading a checkout's ignored files (`tests/sdd_scripts/test_intake_templates.py:197`).
 
 ---
 
@@ -499,8 +602,10 @@ The text files of Modules 3 and 7 have many occurrences each. Their work list is
 - **The hook is per clone.** A contributor who did not run `parrot sdd hooks install` has only the CI layer.
 - **CI is late by design.** When it fails, the branch is already public. The wiki page says so and lists the steps:
   rotate the credential, remove the text, and decide about the history.
-- **Commits built with git plumbing skip the hook.** Id reservations, Jira receipts and ledger delivery do this. Their
-  paths are checked in CI.
+- **Commits built with git plumbing skip the hook.** CI checks the paths and SDD additions of each published commit,
+  even after a revert. Remove leaked material from every affected commit before publishing.
+- **Scratch is disposable.** The repository already ignores `artifacts/` (`.gitignore:286`) and also tracks files
+  under it. Reserve only `artifacts/private/`. The installer must leave other repositories' artifact policies intact.
 - **Generated folders carry author emails.** `sdd/ledger/` and `sdd/experience/` record who acted, so the email check
   skips them; otherwise the first automatic export would break CI. For the same reason a private term there only warns.
   Credentials still block.
@@ -540,7 +645,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:c1e001c1253bcd830907252c495da4ac9e652e5a64d2309517cc7cfab5b9c953 evaluation_digest=sha256:25166b4de4697dc19b7fbc155ef8148f81588fad0bc1c981d117abda0cc257ca rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d3b5ede47e7316fa2e2a717ea28a8a6ded9756e72421d3dcd5ad30e4621832b3 evaluation_digest=sha256:5ad8ef774be3a78c15181b08e936da595dd26fd675612522c85b79f5e5f92c09 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -589,10 +694,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:25166b4de4697dc19b7fbc155ef8148f81588fad0bc1c981d117abda0cc257ca",
+  "evaluation_digest": "sha256:5ad8ef774be3a78c15181b08e936da595dd26fd675612522c85b79f5e5f92c09",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:c1e001c1253bcd830907252c495da4ac9e652e5a64d2309517cc7cfab5b9c953",
+  "input_digest": "sha256:d3b5ede47e7316fa2e2a717ea28a8a6ded9756e72421d3dcd5ad30e4621832b3",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -638,7 +743,8 @@ Status: skipped (no accepted exploration document; the spec was written from the
 
 - **Policy**: `required`
 - **Pages**:
-  - `wiki/sdd-tooling/sdd/private-research.md` — create: layout, self-sufficiency rule, guard, terms list, response to a leak
+  - `wiki/sdd-tooling/sdd/private-research.md` — explain shared research, local scratch and cleanup, run isolation,
+    self-sufficient documents, history checks, private terms and leak response
 - **API modules** (informational):
   - `parrot.sdd.scripts.check_sdd_privacy`
 
@@ -661,3 +767,4 @@ Status: skipped (no accepted exploration document; the spec was written from the
 |---|---|---|---|
 | 0.1 | 2026-12-30 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-30 | Jesus Lara | Open questions resolved; private terms count only in running text and only warn in generated folders; approved |
+| 0.3 | 2026-12-30 | Codex | Protect the terms file and local scratch, check published history, isolate expert runs, constrain grants and pruning, require explicit spike input and authorize fixture updates. |
