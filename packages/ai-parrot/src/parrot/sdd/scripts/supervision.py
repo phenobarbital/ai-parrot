@@ -1,10 +1,20 @@
 """Arm, inspect and cancel the supervisor that suspends the host once every sdd-worker is quiet."""
 
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import logging
 import os
 from pathlib import Path
+import re
 import subprocess
+import tempfile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from parrot.sdd.scripts.worktree_status import WorktreeReport
 
 SESSION_NAME = "parrot-supervision"  # never "sdd-…": live_worker_sessions counts those as workers
 # verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:854
@@ -35,6 +45,22 @@ _PANE_FORMAT = "\t".join(
 # -u: without a UTF-8 locale tmux replaces the tab separators (and non-ASCII paths) with "_".
 _LIST_PANES = ("tmux", "-u", "-L", "default", "list-panes", "-a", "-F", _PANE_FORMAT)
 _TREE_ATTEMPTS = 2
+
+_REPORT_LINES = 20
+_REPORT_MODE = 0o600
+_UNAVAILABLE = "unavailable"
+_TERMINAL_STATUSES = ("done", "done-with-issues")  # mirrors worktree_status._TERMINAL_STATUSES
+_BRIEF_KEY = re.compile(r"^key:[ \t]*[\"']?([^\s\"']+)", re.MULTILINE)
+_TMUX = ("tmux", "-u", "-L", "default")
+_PANE_IDENTITY = "\t".join(("#{session_id}", "#{session_name}", "#{pane_id}", "#{pane_dead}", "#{pane_pid}"))
+_RUN_ERRORS = (OSError, subprocess.SubprocessError, UnicodeError)
+
+# Discovery results per repository, scoped to one write_report call.
+_DISCOVERY_CACHE: ContextVar[dict[Path, "list[WorktreeReport] | None"] | None] = ContextVar(
+    "supervision_discovery_cache", default=None
+)
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -395,3 +421,248 @@ def all_quiet(
         if started is None or now - started < quiet_seconds:
             return False
     return True
+
+
+def _stdout(run: Runner, argv: Sequence[str]) -> str | None:
+    """Return the stdout of a successful command, ``None`` when it fails in any way."""
+    try:
+        result = run(argv)
+    except _RUN_ERRORS as exc:
+        logger.warning("report command %s failed: %s", argv[0], exc)
+        return None
+    if result.returncode != 0 or not isinstance(result.stdout, str):
+        return None
+    return result.stdout
+
+
+def _repository(worktree: Path, run: Runner) -> Path | None:
+    """Return the primary checkout that owns ``worktree``, ``None`` when Git cannot tell."""
+    argv = ("git", "-C", str(worktree), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    output = _stdout(run, argv)
+    if output is None:
+        return None
+    common = Path(output.rstrip("\n"))
+    if not common.is_absolute():
+        return None
+    return common.parent if common.name == ".git" else common
+
+
+def _brief_indexes(worktree: Path, branch: str) -> list[tuple[str, Path]]:
+    """Return (slug, index path) of every brief in ``worktree`` whose key and slug name ``branch``."""
+    if not branch.startswith(("fix-", "hotfix-")):
+        return []
+    matches: list[tuple[str, Path]] = []
+    for index_path in sorted((worktree / "sdd" / "briefs").glob("*.index.json")):
+        slug = index_path.name.removesuffix(".index.json")
+        if not branch.endswith(f"-{slug}"):
+            continue
+        try:
+            text = index_path.with_name(f"{slug}.brief.md").read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        parts = text.split("---", 2)
+        found = _BRIEF_KEY.search(parts[1]) if len(parts) == 3 and not parts[0] else None
+        if found is None:
+            continue
+        names = {f"{prefix}-{found.group(1)}-{slug}".casefold() for prefix in ("fix", "hotfix")}
+        if branch.casefold() in names:
+            matches.append((slug, index_path))
+    return matches
+
+
+def _brief_statuses(slug: str, index_path: Path) -> list[str] | None:
+    """Return the task statuses of one brief index, ``None`` when any part is unreadable or malformed."""
+    try:
+        header = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(header, dict) or header.get("type") != "brief" or header.get("feature") != slug:
+        return None
+    tasks = header.get("tasks")
+    if not isinstance(tasks, list):
+        return None
+    statuses = [task.get("status") if isinstance(task, dict) else None for task in tasks]
+    if not all(isinstance(status, str) for status in statuses):
+        return None
+    return statuses
+
+
+def _task_statuses(report: "WorktreeReport", worktree: Path) -> list[str] | None:
+    """Return the statuses that decide this worktree's verdict, ``None`` when they are unknown."""
+    if report.flow_type != "feature":
+        briefs = _brief_indexes(worktree, report.branch)
+        if briefs:
+            return _brief_statuses(*briefs[0]) if len(briefs) == 1 else None
+    if report.flow_type not in ("feature", "hotfix") or not report.index_found:
+        return None
+    return [task.status for task in report.tasks]
+
+
+def _pane_output(sample: WorkerSample, pane_id: str, run: Runner) -> list[str] | str:
+    """Capture the last lines of one pane only while it still is the pane that was sampled."""
+    identity = _stdout(run, (*_TMUX, "display-message", "-p", "-t", pane_id, _PANE_IDENTITY))
+    fields = identity.rstrip("\n").split("\t") if identity is not None else []
+    live = sample.panes.get(pane_id)
+    expected = [sample.session_id, sample.name, pane_id, "1" if live is None else "0"]
+    if len(fields) != 5 or fields[:4] != expected or (live is not None and fields[4] != str(live[0])):
+        return _UNAVAILABLE
+    output = _stdout(run, (*_TMUX, "capture-pane", "-p", "-t", pane_id, "-S", f"-{_REPORT_LINES}"))
+    if output is None:
+        return _UNAVAILABLE
+    lines = output.rstrip().splitlines()
+    return lines[-_REPORT_LINES:]
+
+
+def worker_report(
+    sample: WorkerSample, *, vanished: bool, quiet_seconds: float | None, run: Runner
+) -> dict[str, object]:
+    """Report one last-known worker, using its worktree and exact surviving pane IDs only.
+
+    Match discover_worktree_reports by resolved worktree path. For a brief, match its own
+    sdd/briefs/<slug>.index.json. Missing, unreadable, ambiguous or empty indexes are unknown.
+    Every task done or done-with-issues means finished. Any open task means unfinished.
+    Respect dirty_unknown. Mark unavailable output explicitly, including for vanished workers.
+
+    Args:
+        sample: The last observation of the worker.
+        vanished: True when the session is gone. Its panes are then never captured.
+        quiet_seconds: The quiet duration at the last observation, ``None`` when unknown.
+        run: Executes one argv and returns its completed process.
+
+    Returns:
+        The report fields. Unknown counts are ``None``; unavailable output and health are explicit.
+    """
+    from parrot.sdd.scripts.worktree_status import discover_worktree_reports
+
+    cache = _DISCOVERY_CACHE.get()
+    if cache is None:
+        cache = {}
+
+    statuses: list[str] | None = None
+    health = _UNAVAILABLE
+    dirty_count: int | None = None
+    repository = _repository(sample.path, run)
+    if repository is not None:
+        try:
+            if repository not in cache:
+                cache[repository] = None  # a failed discovery is not repeated within one report
+                cache[repository] = discover_worktree_reports(repository)
+            worktree = sample.path.resolve()
+            matches = [item for item in cache[repository] or () if Path(item.worktree_path).resolve() == worktree]
+            if len(matches) == 1:
+                if not matches[0].health.dirty_unknown:
+                    dirty_count = matches[0].health.dirty_count
+                    health = "dirty" if dirty_count else "clean"
+                statuses = _task_statuses(matches[0], worktree)
+        except Exception:  # noqa: BLE001 - task and Git data are optional; the report must still be written
+            logger.warning("worktree data unavailable for %s", sample.path, exc_info=True)
+
+    done: int | None = None
+    total: int | None = None
+    verdict = "unknown"
+    if statuses:
+        done = sum(status in _TERMINAL_STATUSES for status in statuses)
+        total = len(statuses)
+        verdict = "finished" if done == total else "unfinished"
+
+    last_lines: dict[str, list[str] | str] | str = _UNAVAILABLE
+    pane_ids = [*sample.panes, *sample.dead_pane_ids]
+    if not vanished and pane_ids:
+        last_lines = {pane_id: _pane_output(sample, pane_id, run) for pane_id in pane_ids}
+
+    return {
+        "session_id": sample.session_id,
+        "name": sample.name,
+        "worktree": str(sample.path),
+        "presence": "vanished" if vanished else ("live" if sample.panes else "dead"),
+        "tasks_done": done,
+        "tasks_total": total,
+        "verdict": verdict,
+        "health": health,
+        "dirty_count": dirty_count,
+        "quiet_seconds": quiet_seconds,
+        "last_lines": last_lines,
+    }
+
+
+def _render_section(report: Mapping[str, object]) -> list[str]:
+    """Render one worker report as Markdown. Pane text is indented so it cannot break the layout."""
+    done, total, quiet = report["tasks_done"], report["tasks_total"], report["quiet_seconds"]
+    health = report["health"]
+    if health == "dirty":
+        health = f"dirty ({report['dirty_count']} changed files)"
+    lines = [
+        f"## {report['name']} (session {report['session_id']})",
+        "",
+        f"- Worktree: {report['worktree']}",
+        f"- Presence: {report['presence']}",
+        f"- Tasks done/total: {_UNAVAILABLE if total is None else f'{done}/{total}'}",
+        f"- Verdict: {report['verdict']}",
+        f"- Tree health: {health}",
+        f"- Quiet time: {_UNAVAILABLE if quiet is None else f'{quiet:.0f} s'}",
+    ]
+    output = report["last_lines"]
+    if not isinstance(output, Mapping):
+        return [*lines, f"- Last output: {output}", ""]
+    for pane_id, captured in output.items():
+        if isinstance(captured, str) or not captured:
+            lines.append(f"- Last output of pane {pane_id}: {captured or '(empty)'}")
+        else:
+            lines.extend([f"- Last output of pane {pane_id}:", "", *(f"      {line}" for line in captured), ""])
+    return [*lines, ""]
+
+
+def write_report(
+    history: Mapping[str, WorkerSample],
+    current_ids: set[str],
+    quiet_seconds: Mapping[str, float | None],
+    *,
+    wall_now: float,
+    run: Runner,
+    directory: Path,
+) -> Path:
+    """Write one section per observed session, including history IDs absent from current_ids.
+
+    Use a private atomic file. Propagate write errors so the watcher cannot suspend.
+
+    Args:
+        history: Last observation of every session seen during the run, keyed by session ID.
+        current_ids: Session IDs present in the latest complete poll.
+        quiet_seconds: Quiet duration per session ID, frozen for vanished ones.
+        wall_now: Current UTC wall time as an epoch, used for the file name.
+        run: Executes one argv and returns its completed process.
+        directory: Existing directory that receives the report.
+
+    Returns:
+        The path of the published report.
+
+    Raises:
+        OSError: The report could not be written and published.
+    """
+    stamp = datetime.fromtimestamp(wall_now, tz=timezone.utc)
+    lines = ["# SDD supervision report", "", f"Generated: {stamp.isoformat()}", ""]
+    token = _DISCOVERY_CACHE.set({})
+    try:
+        for session_id, sample in history.items():
+            report = worker_report(
+                sample,
+                vanished=session_id not in current_ids,
+                quiet_seconds=quiet_seconds.get(session_id),
+                run=run,
+            )
+            lines.extend(_render_section(report))
+    finally:
+        _DISCOVERY_CACHE.reset(token)
+
+    target = directory / f"report-{stamp.strftime('%Y%m%dT%H%M%S%fZ')}.md"
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", errors="backslashreplace") as handle:
+            os.fchmod(handle.fileno(), _REPORT_MODE)
+            handle.write("\n".join(lines))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    finally:
+        Path(temporary).unlink(missing_ok=True)  # already renamed on success
+    return target
