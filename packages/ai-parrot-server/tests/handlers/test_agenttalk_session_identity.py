@@ -351,7 +351,16 @@ class _Part:
 
 
 async def _record_method(sink: list):
-    async def record(authorized_identity: Any = "DEFAULT", persist_turn: Any = "DEFAULT", **kwargs: Any) -> dict:
+    async def record(
+        authorized_identity: Any = "DEFAULT",
+        persist_turn: Any = "DEFAULT",
+        permission_context: Any = "DEFAULT",
+        tenant: Any = "DEFAULT",
+        tenant_id: Any = "DEFAULT",
+        user_id: Any = "DEFAULT",
+        **kwargs: Any,
+    ) -> dict:
+        assert (permission_context, tenant, tenant_id, user_id) == ("DEFAULT",) * 4
         sink.append({"authorized_identity": authorized_identity, "persist_turn": persist_turn, **kwargs})
         return {"ok": True}
 
@@ -382,7 +391,9 @@ async def test_dispatch_strips_authorized_identity(monkeypatch, caplog, handler_
     assert sink[-1]["x"] == 1
 
 
-@pytest.mark.parametrize("key", ["authorized_identity", "persist_turn"])
+@pytest.mark.parametrize(
+    "key", ["authorized_identity", "persist_turn", "permission_context", "tenant", "tenant_id", "user_id"]
+)
 @pytest.mark.parametrize("handler_kind", ["agenttalk", "chat"])
 async def test_dispatch_strips_authorized_identity_attachment(monkeypatch, caplog, handler_kind, key):
     sink: list = []
@@ -401,7 +412,8 @@ async def test_dispatch_strips_authorized_identity_attachment(monkeypatch, caplo
         handler.handle_upload = AsyncMock(return_value=(attachments, {"query": "q"}))
         with caplog.at_level(logging.WARNING):
             await _unwrap(ChatHandler.post)(handler)
-        assert f"Ignoring client-supplied '{key}'" in caplog.text
+        if key in {"authorized_identity", "persist_turn"}:
+            assert f"Ignoring client-supplied '{key}'" in caplog.text
     assert sink, "the method was reached"
     assert sink[-1]["authorized_identity"] == "DEFAULT"
     assert sink[-1]["persist_turn"] == "DEFAULT"  # a named parameter: the attachment must not reach it

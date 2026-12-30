@@ -1190,7 +1190,14 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
         final_kwargs = method_params | remaining_kwargs
         # Server-only kwargs (FEAT-975): body keys AND multipart attachment fields are stripped here.
-        for server_only in ("authorized_identity", "persist_turn"):
+        for server_only in (
+            "authorized_identity",
+            "persist_turn",
+            "tenant",
+            "tenant_id",
+            "permission_context",
+            "user_id",
+        ):
             if server_only in final_kwargs:
                 final_kwargs.pop(server_only)
                 self.logger.warning("Ignoring client-supplied '%s' for method %s (FEAT-975)", server_only, method_name)
