@@ -51,6 +51,24 @@
       "started_at": "2026-12-30T00:45:16Z",
       "completed_at": "2026-12-30T02:22:09Z",
       "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-2-restore-session-tools.md"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-3",
+      "slug": "keep-session-mcp-clients",
+      "title": "Conservar los clientes MCP propios de la sesión",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Corrige issue:411681b74a55 sobre el código de las tareas anteriores.",
+      "assigned_to": "sdd-worker",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-3-keep-session-mcp-clients.md"
     }
   ]
 }
