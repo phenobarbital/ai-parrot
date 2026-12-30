@@ -1790,8 +1790,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 manager = base
                 if updates is not None or (getattr(agent, "enable_mcp_restore", False) and base is not None):
                     manager = await self._request_mcp_tools(
-                        stack, agent, request_session, base, configs if updates is not None else [],
-                        tenant, session_mcp.read_servers(target, key)
+                        stack,
+                        agent,
+                        request_session,
+                        base,
+                        configs if updates is not None else [],
+                        tenant,
+                        session_mcp.read_servers(target, key),
                     )
                 await self._restrict_configured_tools(manager)
                 if manager is not None:
@@ -3412,7 +3417,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
                     if isinstance(dataset_result, web.Response):
                         return dataset_result
-                    summary.update({key: value for key, value in dataset_result.items() if key not in ("agent", "message")})
+                    summary.update(
+                        {key: value for key, value in dataset_result.items() if key not in ("agent", "message")}
+                    )
 
                 response = self.json_response(summary, status=200)
                 if self._pending_mcp_changes is not None:

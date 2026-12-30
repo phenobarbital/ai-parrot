@@ -98,14 +98,14 @@ class UserObjectsHandler:
 
         def keys() -> set[str]:
             return {
-                key for key in session
-                if key in (pointer, base, f"{base}_query_slugs") or key.startswith(f"{base}:")
+                key for key in session if key in (pointer, base, f"{base}_query_slugs") or key.startswith(f"{base}:")
             }
 
         previous = {key: session[key] for key in keys()}
         catalogs = [
             (manager, dict(manager._datasets), set(manager._inherited_names))
-            for manager in previous.values() if isinstance(manager, DatasetManager)
+            for manager in previous.values()
+            if isinstance(manager, DatasetManager)
         ]
 
         def restore() -> None:

@@ -18,7 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, fie
 from parrot.mcp.integration import MCPServerConfig, MCPToolProxy
 from parrot.tools.manager import ToolManager
 from parrot.tools.spec import agent_tooling_ref
-from parrot.tools.tooling_policy import TenantToolingRefused, ToolingSubject, detect_transport, get_tenant_tooling_policy
+from parrot.tools.tooling_policy import (
+    TenantToolingRefused,
+    ToolingSubject,
+    detect_transport,
+    get_tenant_tooling_policy,
+)
 
 Identifier = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$")]
 
