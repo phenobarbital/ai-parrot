@@ -10,6 +10,7 @@ import aiohttp
 
 from parrot.mcp.config import MCPServerConfig
 from parrot.mcp.transports.base import RemoteMCPServerBase
+from parrot.mcp.transports.websocket import PUBLIC_ONLY_ATTR
 from parrot.mcp.oauth_server import OAuthRoutesMixin
 from parrot.mcp.client import (
     MCPClientConfig,
@@ -19,6 +20,7 @@ from parrot.mcp.client import (
     parse_retry_after,
     raise_for_jsonrpc_error,
 )
+from parrot.tools.egress import guarded_session
 
 class HttpMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
     """MCP server using HTTP transport."""
@@ -343,6 +345,11 @@ class HttpMCPSession:
             self.logger.debug("OAuth2 token check failed: %s", exc)
         return None
 
+    def _create_http_session(self) -> aiohttp.ClientSession:
+        """Create the request session with the destination policy of this client."""
+        factory = guarded_session if getattr(self.config, PUBLIC_ONLY_ATTR, False) else aiohttp.ClientSession
+        return factory(timeout=aiohttp.ClientTimeout(total=self.config.timeout), headers=self._base_headers)
+
     async def connect(self):
         """Connect to MCP server via HTTP."""
         try:
@@ -363,11 +370,7 @@ class HttpMCPSession:
             self._base_headers.update(self.config.headers)
 
             # Create HTTP session
-            timeout = aiohttp.ClientTimeout(total=self.config.timeout)
-            self._session = aiohttp.ClientSession(
-                timeout=timeout,
-                headers=self._base_headers
-            )
+            self._session = self._create_http_session()
 
             # Initialize MCP session
             await self._initialize_session()

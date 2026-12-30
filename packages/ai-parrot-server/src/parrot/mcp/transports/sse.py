@@ -5,13 +5,14 @@ import contextlib
 import logging
 from typing import Dict, Any, Optional
 from aiohttp import web
-import aiohttp
 from aiohttp_sse_client import client as sse_client
 from parrot.mcp.config import MCPServerConfig
 from parrot.mcp.transports.base import RemoteMCPServerBase
 from parrot.mcp.oauth_server import OAuthRoutesMixin
 from parrot.mcp.client import MCPClientConfig, MCPConnectionError
 from parrot.mcp.transports.http import HttpMCPSession
+from parrot.mcp.transports.websocket import PUBLIC_ONLY_ATTR
+from parrot.tools.egress import guarded_session
 
 # Reduce noisy logging from aiohttp_sse_client
 logging.getLogger("aiohttp_sse_client.client").setLevel(logging.WARNING)
@@ -271,6 +272,7 @@ class SseMCPSession(HttpMCPSession):
 
     async def connect(self):
         """Connect to MCP server via SSE + HTTP."""
+        public_only = getattr(self.config, PUBLIC_ONLY_ATTR, False)
         try:
             # 1. Setup headers (auth etc) - reusing logic from HttpMCPSession
             # We need to manually trigger auth setup if we want headers for SSE connection
@@ -289,6 +291,8 @@ class SseMCPSession(HttpMCPSession):
             self._base_headers["X-Session-Id"] = self._session_id
 
             # 2. Start SSE Listener
+            if public_only:
+                self._sse_ready.clear()
             self._sse_task = asyncio.create_task(self._listen_sse())
             
             # Wait for connection to be ready
@@ -298,17 +302,17 @@ class SseMCPSession(HttpMCPSession):
                 self.logger.warning("Timeout waiting for SSE connection ready, proceeding anyway")
 
             # 3. Create HTTP session for POST requests
-            timeout = aiohttp.ClientTimeout(total=self.config.timeout)
-            self._session = aiohttp.ClientSession(
-                timeout=timeout,
-                headers=self._base_headers
-            )
+            self._session = self._create_http_session()
 
             # 4. Initialize MCP
             await self._initialize_session()
             self._initialized = True
             self.logger.info("SSE connection established to %s (session %s)", self.config.name, self._session_id)
 
+        except asyncio.CancelledError:
+            if public_only:
+                await self.disconnect()
+            raise
         except Exception as e:
             await self.disconnect()
             raise MCPConnectionError(f"SSE connection failed: {e}") from e
@@ -319,35 +323,45 @@ class SseMCPSession(HttpMCPSession):
         if not events_url:
             events_url = self.config.url
         
-        self.logger.debug("Connecting to SSE endpoint: %s", events_url)
+        public_only = getattr(self.config, PUBLIC_ONLY_ATTR, False)
+        if not public_only:
+            self.logger.debug("Connecting to SSE endpoint: %s", events_url)
 
         try:
-            async with sse_client.EventSource(
-                events_url,
-                headers=self._base_headers
-            ) as event_source:
+            async with contextlib.AsyncExitStack() as stack:
+                if public_only:
+                    # The listener owns a separate session so POST timeouts do not cut off the event stream.
+                    session = await stack.enter_async_context(guarded_session())
+                    source = sse_client.EventSource(events_url, headers=self._base_headers.copy(), session=session)
+                else:
+                    source = sse_client.EventSource(events_url, headers=self._base_headers)
+                event_source = await stack.enter_async_context(source)
                 self._sse_ready.set()
                 
                 async for event in event_source:
                     try:
                         if event.type == 'error':
-                            self.logger.error("SSE Error: %s", event.data)
+                            if public_only:
+                                self.logger.error("SSE stream reported an error")
+                            else:
+                                self.logger.error("SSE Error: %s", event.data)
                             continue
                             
                         if event.type == 'connection':
-                            self.logger.debug("SSE Connection event: %s", event.data)
+                            if not public_only:
+                                self.logger.debug("SSE Connection event: %s", event.data)
                             continue
 
                         if event.type == 'message':
                             await self._handle_sse_message(event.data)
                             
                     except Exception as e:
-                        self.logger.error("Error processing SSE event: %s", e)
+                        self.logger.error("Error processing SSE event: %s", type(e).__name__ if public_only else e)
 
         except asyncio.CancelledError:
             self.logger.debug("SSE listener cancelled")
         except Exception as e:
-            self.logger.error("SSE connection error: %s", e)
+            self.logger.error("SSE connection error: %s", type(e).__name__ if public_only else e)
 
     async def _handle_sse_message(self, data: str):
         """Handle incoming JSON-RPC message from SSE."""

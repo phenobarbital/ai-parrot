@@ -1,0 +1,153 @@
+{
+  "feature": "mcp-redis-session-persistence",
+  "feature_id": "BRIEF-b49f3bc27d06",
+  "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-30",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [
+    "issue:b49f3bc27d06"
+  ],
+  "claim_actor": "agent:sdd-brief",
+  "tasks": [
+    {
+      "id": "HOTFIX-b49f3bc27d06-1",
+      "slug": "persist-session-descriptors",
+      "title": "Guardar descriptores MCP seguros con el alcance de la sesión Navigator",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "La integración utiliza el contrato y las pruebas de la primera tarea.",
+      "assigned_to": "sdd-worker",
+      "started_at": "2026-12-30T00:42:37Z",
+      "completed_at": "2026-12-30T00:45:04Z",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-1-persist-session-descriptors.md"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-2",
+      "slug": "restore-session-tools",
+      "title": "Restaurar las herramientas en una sesión fría y cerrar los clientes por petición",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "La integración utiliza el contrato y las pruebas de la primera tarea.",
+      "assigned_to": "sdd-worker",
+      "started_at": "2026-12-30T00:45:16Z",
+      "completed_at": "2026-12-30T02:22:09Z",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-2-restore-session-tools.md"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-3",
+      "slug": "keep-session-mcp-clients",
+      "title": "Conservar los clientes MCP propios de la sesión",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Corrige issue:411681b74a55 sobre el código de las tareas anteriores.",
+      "assigned_to": "sdd-worker",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-3-keep-session-mcp-clients.md",
+      "completed_at": "2026-12-30T10:38:22Z"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-4",
+      "slug": "bind-session-servers-tenant",
+      "title": "Ligar los servidores MCP de sesión al tenant y rechazar en POST lo no permitido",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Corrige issue:04ec405a2fa4 e issue:a4fd282621cb.",
+      "assigned_to": "sdd-worker",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-4-bind-session-servers-tenant.md",
+      "completed_at": "2026-12-30T11:15:15Z"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-5",
+      "slug": "authenticate-mcp-post-delete",
+      "title": "POST y DELETE de mcp-servers deben identificar al usuario autenticado",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-4"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Corrige issue:43a50dd8292c.",
+      "assigned_to": "sdd-worker",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-5-authenticate-mcp-post-delete.md",
+      "completed_at": "2026-12-30T12:30:12Z"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-6",
+      "slug": "guard-mcp-post-permissions-destinations",
+      "title": "POST de mcp-servers debe aplicar permisos y rechazar destinos internos",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-5"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Corrige issue:1812e7081f0b e issue:c18f1cca282f.",
+      "assigned_to": "sdd-worker",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-6-guard-mcp-post-permissions-destinations.md",
+      "started_at": "2026-12-30T14:18:56Z",
+      "completed_at": "2026-12-30T14:47:45Z"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-7",
+      "slug": "guard-session-mcp-destinations",
+      "title": "PATCH mcp_servers debe rechazar destinos internos",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-6"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Corrige issue:3d6a5f91d4a0.",
+      "assigned_to": "sdd-worker",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-7-guard-session-mcp-destinations.md",
+      "started_at": "2026-12-30T16:27:31Z",
+      "completed_at": "2026-12-30T16:42:28Z"
+    }
+  ]
+}

@@ -26,7 +26,7 @@ try:
 except ImportError:
     AbstractLoader = None  # type: ignore[assignment,misc]
 
-from .client_input import restrict_llm_override, sanitize_search_params
+from .client_input import is_mcp_server_mutation, restrict_llm_override, sanitize_search_params
 from .models import BotModel
 from .uploads import SafeUploadMixin
 from .studio.access import studio_scope_kwargs
@@ -165,7 +165,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
         }
         if not method_name:
             return None
-        if method_name.startswith("_") or method_name in forbidden_methods:
+        if method_name.startswith("_") or method_name in forbidden_methods or is_mcp_server_mutation(method_name):
             raise AttributeError(f"Method {method_name} error, not found or forbidden.")
         if not hasattr(bot, method_name):
             raise AttributeError(f"Method {method_name} error, not found or forbidden.")
@@ -568,7 +568,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
             except Exception as exc:
                 if stream_response is None:
                     if dispatch_denial is not None:
-                        raise dispatch_denial
+                        raise dispatch_denial from None
                     if isinstance(exc, web.HTTPException):
                         raise
                     self.logger.warning("Chat turn failed (%s)", type(exc).__name__)

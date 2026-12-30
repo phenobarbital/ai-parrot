@@ -91,6 +91,63 @@ class UserObjectsHandler:
         key = self.get_session_key(agent_name, "dataset_manager")
         return f"{key}:{context}" if context else key
 
+    def dataset_rollback(self, session: Any, agent_name: str) -> Callable[[], None]:
+        """Capture the pointer, reassigned slug records and warm registries touched by a mixed PATCH."""
+        pointer = self.get_session_key(agent_name, "dataset_context")
+        base = self.get_dataset_session_key(agent_name)
+
+        def keys() -> set[str]:
+            return {
+                key for key in session if key in (pointer, base, f"{base}_query_slugs") or key.startswith(f"{base}:")
+            }
+
+        previous = {key: session[key] for key in keys()}
+        # Catalog synchronization changes fingerprints, hidden entries and retry queues
+        # together. Keep the indexes consistent without copying user frames or live sources.
+        indexes = {
+            "_datasets",
+            "_inherited_names",
+            "_catalog_applied",
+            "_policy_hidden",
+            "_pending_descriptors",
+            "_snapshot_seeds",
+            "_file_entries",
+            "_filter_defs",
+            "df_guide",
+        }
+        catalogs = []
+        semantic_slots = []
+        for manager in previous.values():
+            if not isinstance(manager, DatasetManager):
+                continue
+            state = {
+                name: value.copy() if isinstance(value, (dict, set, list)) else value
+                for name, value in vars(manager).items()
+                if name in indexes or name.startswith("_semantic_")
+            }
+            catalogs.append((manager, state))
+            for alias in manager._semantic_bindings:
+                entry = manager._datasets.get(alias) or manager._policy_hidden.get(alias)
+                if entry is not None:
+                    semantic_slots.append((entry, entry._frame_slots.copy(), entry._semantic_published.copy()))
+
+        def restore() -> None:
+            # A rejected Navigator save has already disabled middleware retries.
+            dirty = session.is_changed
+            for key in keys() - previous.keys():
+                session.pop(key, None)
+            session.update(previous)
+            for manager, state in catalogs:
+                # The catalog fingerprint index is created lazily on the first sync.
+                vars(manager).pop("_catalog_applied", None)
+                vars(manager).update(state)
+            for entry, slots, published in semantic_slots:
+                entry._frame_slots = slots
+                entry._semantic_published = published
+            session.is_changed = dirty
+
+        return restore
+
     def get_active_dataset_context(self, request_session: Any, agent_name: str) -> Optional[str]:
         """Return the session's last activated dataset context for an agent, if present."""
         if request_session is None:
@@ -247,7 +304,7 @@ class UserObjectsHandler:
         This method handles:
         1. Extracting tool configuration from request data
         2. Creating or retrieving existing ToolManager from session
-        3. Registering tools and MCP servers
+        3. Registering ordinary tools and returning MCP configs for caller-owned authorization
         4. Persisting the ToolManager back to session
         5. Cold-session hydration from DocumentDB when user_id and agent_id
            are provided and no ToolManager exists in the session.
@@ -285,8 +342,8 @@ class UserObjectsHandler:
                 config_payload.update(tool_config_payload)
             if tools_payload is not None:
                 config_payload["tools"] = tools_payload
-            if mcp_servers:
-                config_payload.setdefault("mcp_servers", mcp_servers)
+            # AgentTalk owns authorization, secret validation and the client lifetime.
+            mcp_servers = config_payload.pop("mcp_servers", mcp_servers)
 
             try:
                 tool_config = ToolConfig(**config_payload)
@@ -307,14 +364,12 @@ class UserObjectsHandler:
 
             if tool_config.tools:
                 tool_manager.register_tools(tool_config.tools)
-            if tool_config.mcp_servers:
-                await self._add_mcp_servers_to_tool_manager(tool_manager, tool_config.mcp_servers)
 
             if request_session is not None:
                 request_session[session_key] = tool_manager
-                request_session[config_key] = tool_config.dict()
+                request_session[config_key] = tool_config.model_dump(exclude={"mcp_servers"})
 
-            return tool_manager, []
+            return tool_manager, mcp_servers
 
         if request_session:
             tool_manager = request_session.get(session_key)
