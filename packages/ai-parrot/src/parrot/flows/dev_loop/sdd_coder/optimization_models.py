@@ -21,6 +21,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from parrot.knowledge.wiki.ledger.resolution_models import EvidenceRef
+
 # ---------------------------------------------------------------------------
 # Reusable identity/state validators (shared shapes, not new business logic).
 # ---------------------------------------------------------------------------
@@ -119,16 +121,6 @@ class OptimizationModel(BaseModel):
     """Reject extra keys; never manufacture unknown measurements."""
 
     model_config = ConfigDict(extra="forbid")
-
-
-class EvidenceRef(OptimizationModel):
-    """Resolve content-addressed references only under durable storage."""
-
-    artifact_id: str = Field(min_length=1)
-    sha256: str = Field(pattern=_SHA256_HEX_PATTERN)
-    relative_path: str = Field(min_length=1)
-    size_bytes: int = Field(ge=0)
-    media_type: str = Field(min_length=1)
 
 
 class ReviewArtifact(OptimizationModel):

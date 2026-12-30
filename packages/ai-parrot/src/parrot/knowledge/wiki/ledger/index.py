@@ -17,7 +17,8 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 
 from parrot.knowledge.wiki.ledger.events import (
     IssueAcknowledgedPayload,
@@ -29,6 +30,7 @@ from parrot.knowledge.wiki.ledger.events import (
     LedgerEvent,
 )
 from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
+from parrot.knowledge.wiki.ledger.resolution_models import GuardedMutationResult, IssueExpectation
 from parrot.knowledge.wiki.ledger.store import LedgerCursorInvalid
 from parrot.knowledge.wiki.store import WikiPageRecord
 from parrot.knowledge.wiki.timing import emit_timing, timing_outcome
@@ -83,6 +85,118 @@ def _check_claim_owner(issue_id: str, state: dict[str, Any], actor: str, force: 
     if force or state.get("status") != "claimed" or not claimed_by or claimed_by == actor:
         return
     raise ClaimHeldByOther(issue_id, claimed_by, actor)
+
+
+_TERMINAL_STATUSES = ("closed", "superseded")
+
+
+def _is_guarded(event: LedgerEvent) -> bool:
+    """Return whether a close/unclaim carries guard metadata (FEAT-1031)."""
+    return event.kind in ("issue.closed", "issue.unclaimed") and (
+        event.payload.get("operation_id") is not None or event.payload.get("expected") is not None
+    )
+
+
+def _read_guard(event: LedgerEvent) -> tuple[str, IssueExpectation]:
+    """Return ``(operation_id, expected)`` of a guarded event.
+
+    Raises:
+        ValueError: The payload is invalid, e.g. a half-specified guard.
+    """
+    model = IssueClosedPayload if event.kind == "issue.closed" else IssueUnclaimedPayload
+    payload = model(**event.payload)
+    if payload.operation_id is None or payload.expected is None:
+        raise ValueError("event carries no guard")
+    return payload.operation_id, payload.expected
+
+
+def _guard_matches(state: dict[str, Any], expected: IssueExpectation) -> bool:
+    """Compare an issue state with an expectation; an unknown revision never matches."""
+    return (
+        state.get("status") == expected.status
+        and state.get("lifecycle_event_id") == expected.lifecycle_event_id
+        and state.get("claimed_by") == expected.claimed_by
+    )
+
+
+def _operation_applied(state: dict[str, Any], event: LedgerEvent) -> bool:
+    """Return whether this exact guarded operation already changed ``state``."""
+    applied = state.get("applied_operations", {}).get(event.payload.get("operation_id"))
+    return bool(applied) and applied["kind"] == event.kind
+
+
+def _apply_transition(state: dict[str, Any], event: LedgerEvent) -> bool:
+    """Reduce one lifecycle event into ``state``; shared by live, derivation and delivery replay.
+
+    ``lifecycle_event_id`` advances only when the status actually changes. A
+    guarded event whose expectation does not match leaves ``state`` untouched.
+
+    Args:
+        state: Mutable issue state of an already opened issue.
+        event: A claimed, unclaimed, closed or superseded event.
+
+    Returns:
+        ``True`` when the state must be written back.
+    """
+    status = state.get("status")
+    operation_id: str | None = None
+    if _is_guarded(event):
+        try:
+            operation_id, expected = _read_guard(event)
+        except ValueError:
+            logger.warning("Ignoring %s with an invalid guard for %s", event.kind, event.subject)
+            return False
+        if operation_id in state.get("applied_operations", {}) or status in _TERMINAL_STATUSES:
+            return False
+        if not _guard_matches(state, expected):
+            return False
+
+    if event.kind == "issue.claimed":
+        if status != "open":
+            return False
+        state.update(status="claimed", claimed_by=event.payload.get("claimed_by"))
+        changed = True
+    elif event.kind == "issue.unclaimed":
+        if status != "claimed":
+            return False
+        state.update(status="open", claimed_by=None)
+        changed = True
+    elif event.kind == "issue.closed":
+        # A legacy unguarded re-close still overwrites the evidence, without a new revision.
+        changed = status != "closed"
+        state.update(
+            status="closed",
+            closed_by=event.payload.get("closed_by"),
+            closed_reason=event.payload.get("reason"),
+            resolved_by=event.payload.get("resolved_by"),
+        )
+    elif event.kind == "issue.superseded":
+        changed = status != "superseded"
+        state["status"] = "superseded"
+    else:
+        return False
+
+    if changed:
+        state["lifecycle_event_id"] = event.event_id
+    if operation_id is not None:
+        state.setdefault("applied_operations", {})[operation_id] = {"event_id": event.event_id, "kind": event.kind}
+    return True
+
+
+def _replay_issue(events: list[LedgerEvent], issue_id: str, before: str | None) -> dict[str, Any] | None:
+    """Replay one issue's history up to (excluding) ``before``; ``None`` when it has no opening."""
+    state: dict[str, Any] | None = None
+    for event in events:
+        if before is not None and event.event_id == before:
+            break
+        if event.subject != issue_id:
+            continue
+        if event.kind == "issue.opened":
+            if state is None:
+                state = {"status": "open", "claimed_by": None, "lifecycle_event_id": event.event_id}
+        elif state is not None:
+            _apply_transition(state, event)
+    return state
 
 
 # An issue page's ``body`` column carries a machine-readable state header —
@@ -235,6 +349,7 @@ class LedgerIndex:
             "closed_by": None,
             "closed_reason": None,
             "resolved_by": None,
+            "lifecycle_event_id": event.event_id,
         }
         await self._write_issue(conn, issue_id, state, event.actor, event.ts)
 
@@ -247,10 +362,8 @@ class LedgerIndex:
         """Claim an open issue; a non-open issue makes this a no-op (first claim wins)."""
         payload = IssueClaimedPayload(**event.payload)
         state = await self._read_issue(conn, event.subject)
-        if state is None or state.get("status") != "open":
+        if state is None or not _apply_transition(state, event):
             return
-        state["status"] = "claimed"
-        state["claimed_by"] = payload.claimed_by
         await self._write_issue(conn, event.subject, state, event.actor, event.ts)
         await self.store.add_edges_in(conn, [(event.subject, payload.claimed_by, "claimed-by", "asserted")])
 
@@ -266,23 +379,13 @@ class LedgerIndex:
 
     async def _apply_issue_closed(self, event: LedgerEvent, conn: "aiosqlite.Connection") -> None:
         """Close an issue, recording the resolver and reason."""
-        payload = IssueClosedPayload(**event.payload)
-        state = await self._read_issue(conn, event.subject)
-        if state is None:
-            return
-        state["status"] = "closed"
-        state["closed_by"] = payload.closed_by
-        state["closed_reason"] = payload.reason
-        state["resolved_by"] = payload.resolved_by
-        await self._write_issue(conn, event.subject, state, event.actor, event.ts)
+        if not _is_guarded(event):
+            IssueClosedPayload(**event.payload)  # a malformed legacy payload still fails replay
+        await self._apply_lifecycle(event, conn)
 
     async def _apply_issue_superseded(self, event: LedgerEvent, conn: "aiosqlite.Connection") -> None:
         """Mark an issue superseded."""
-        state = await self._read_issue(conn, event.subject)
-        if state is None:
-            return
-        state["status"] = "superseded"
-        await self._write_issue(conn, event.subject, state, event.actor, event.ts)
+        await self._apply_lifecycle(event, conn)
 
     async def _apply_issue_unclaimed(self, event: LedgerEvent, conn: "aiosqlite.Connection") -> None:
         """Revert ``claimed -> open`` and clear ``claimed_by``; any other status is a no-op.
@@ -290,14 +393,64 @@ class LedgerIndex:
         Reverse of :meth:`_apply_issue_claimed` (FEAT-572 Module 2): a page that is
         ``open``, ``closed``, ``superseded`` or missing is left untouched.
         """
-        payload = IssueUnclaimedPayload(**event.payload)
+        if not _is_guarded(event):
+            IssueUnclaimedPayload(**event.payload)
+        if await self._apply_lifecycle(event, conn):
+            actor = event.payload["unclaimed_by"]
+            await self.store.add_edges_in(conn, [(event.subject, actor, "unclaimed-by", "asserted")])
+
+    async def _apply_lifecycle(self, event: LedgerEvent, conn: "aiosqlite.Connection") -> bool:
+        """Apply :func:`_apply_transition` to the stored page; return whether it was written."""
         state = await self._read_issue(conn, event.subject)
-        if state is None or state.get("status") != "claimed":
-            return
-        state["status"] = "open"
-        state["claimed_by"] = None
+        if state is None:
+            return False
+        if _is_guarded(event) and not state.get("lifecycle_event_id"):
+            state["lifecycle_event_id"] = await self._derive_revision(event.subject, state, before=event.event_id)
+        if not _apply_transition(state, event):
+            return False
         await self._write_issue(conn, event.subject, state, event.actor, event.ts)
-        await self.store.add_edges_in(conn, [(event.subject, payload.unclaimed_by, "unclaimed-by", "asserted")])
+        return True
+
+    async def _derive_revision(self, issue_id: str, state: dict[str, Any], before: str | None = None) -> str | None:
+        """Derive a legacy row's lifecycle ID from a strict read of the local log.
+
+        Args:
+            issue_id: Issue whose history is replayed.
+            state: Materialized state the replay must agree with.
+            before: Stop before this event ID (used while that event is being applied).
+
+        Returns:
+            The last effective lifecycle event ID, or ``None`` when the history is
+            unreadable, incomplete or disagrees with ``state``.
+        """
+        # Imported here: outbox -> shared_log -> coder_suspensions -> service imports this module.
+        from parrot.knowledge.wiki.ledger.outbox import StrictLedgerReadError, read_strict_events
+
+        try:
+            history = await asyncio.to_thread(read_strict_events, Path(self.log.path))
+        except (StrictLedgerReadError, OSError) as exc:
+            logger.warning("Ledger history of %s is unavailable: %s", issue_id, exc)
+            return None
+        if history.truncated_tail:
+            return None
+        replayed = _replay_issue(history.events, issue_id, before)
+        if replayed is None or any(replayed.get(key) != state.get(key) for key in ("status", "claimed_by")):
+            return None
+        return replayed["lifecycle_event_id"]
+
+    async def _cached_revision(self, conn: "aiosqlite.Connection", issue_id: str, state: dict[str, Any]) -> str | None:
+        """Return ``state``'s lifecycle ID, deriving and caching it for a pre-upgrade row."""
+        if state.get("lifecycle_event_id"):
+            return state["lifecycle_event_id"]
+        revision = await self._derive_revision(issue_id, state)
+        if revision is None:
+            return None
+        state["lifecycle_event_id"] = revision
+        async with conn.execute("SELECT asserted_by, updated_at FROM pages WHERE concept_id = ?", (issue_id,)) as cur:
+            actor, updated_at = await cur.fetchone()
+        # Caching is not a transition: the page keeps its writer and age.
+        await self._write_issue(conn, issue_id, state, actor, updated_at)
+        return revision
 
     async def _apply_issue_linked(self, event: LedgerEvent, conn: "aiosqlite.Connection") -> None:
         """Store the external-tracker link on the issue state under ``external`` (FEAT-986).
@@ -675,6 +828,118 @@ class LedgerIndex:
             return True
 
     # ------------------------------------------------------------------
+    # Guarded resolution (FEAT-1031)
+    # ------------------------------------------------------------------
+
+    async def issue_expectation(self, issue_id: str) -> IssueExpectation:
+        """Strictly sync and expose the last effective lifecycle revision.
+
+        Args:
+            issue_id: Open or claimed issue.
+
+        Returns:
+            The expectation to pass to :meth:`apply_guarded_resolution`.
+
+        Raises:
+            ValueError: The issue is unknown or terminal, or its history is unavailable.
+            WikiStoreBusy: The writer lock is busy; a stale read is never returned.
+        """
+        async with self.store.ledger_transaction("ledger.expectation") as conn:
+            await self._sync_locked(conn)
+            state = await self._read_issue(conn, issue_id)
+            if state is None or state.get("status") not in ("open", "claimed"):
+                raise ValueError(f"{issue_id} is not an open or claimed issue")
+            revision = await self._cached_revision(conn, issue_id, state)
+            if revision is None:
+                raise ValueError(f"lifecycle history of {issue_id} is unavailable")
+            return IssueExpectation(
+                status=state["status"], lifecycle_event_id=revision, claimed_by=state.get("claimed_by")
+            )
+
+    async def apply_guarded_resolution(
+        self,
+        issue_id: str,
+        *,
+        expected: IssueExpectation,
+        operation_id: str,
+        action: Literal["close", "unclaim"],
+        actor: str,
+        reason: str,
+        resolved_by: str | None = None,
+    ) -> GuardedMutationResult:
+        """Compare and apply one close/unclaim under a single ledger transaction.
+
+        No claimant check and no ``force``: the matching expectation is the authorization.
+
+        Args:
+            issue_id: Issue to close or release.
+            expected: Status, claimant and lifecycle ID the caller observed.
+            operation_id: SHA-256 identity of the operation; retries reuse it.
+            action: ``"close"`` or ``"unclaim"``.
+            actor: Actor applying the transition.
+            reason: Reason recorded on the event.
+            resolved_by: Evidence ref, only for ``"close"``.
+
+        Returns:
+            The outcome; only ``"applied"`` means this call changed the issue.
+
+        Raises:
+            ValueError: Invalid ``action``, ``operation_id`` or guard, or ``resolved_by`` on an unclaim.
+        """
+        model: IssueClosedPayload | IssueUnclaimedPayload
+        if action == "close":
+            kind = "issue.closed"
+            model = IssueClosedPayload(
+                reason=reason, closed_by=actor, resolved_by=resolved_by, operation_id=operation_id, expected=expected
+            )
+        elif action == "unclaim" and resolved_by is None:
+            kind = "issue.unclaimed"
+            model = IssueUnclaimedPayload(
+                unclaimed_by=actor, reason=reason, operation_id=operation_id, expected=expected
+            )
+        else:
+            raise ValueError(f"unsupported guarded action {action!r} (resolved_by is only valid for close)")
+        payload = model.model_dump()
+        if payload.get("resolved_by") is None:
+            payload.pop("resolved_by", None)
+
+        def result(outcome: str, event_id: str | None, detail: str) -> GuardedMutationResult:
+            return GuardedMutationResult(outcome=outcome, event_id=event_id, detail=detail)
+
+        async with self.store.ledger_transaction("ledger.guarded") as conn:
+            _applied, offset, last_event_id = await self._sync_locked(conn)
+            state = await self._read_issue(conn, issue_id)
+            if state is None:
+                return result("unknown_revision", None, f"{issue_id} has no known history")
+
+            previous = state.get("applied_operations", {}).get(operation_id)
+            if previous is not None:
+                if previous["kind"] != kind:
+                    return result("conflict", previous["event_id"], "operation was applied with another action")
+                return result("already_applied", previous["event_id"], "operation already applied")
+
+            revision = await self._cached_revision(conn, issue_id, state)
+            status = state.get("status")
+            if status in _TERMINAL_STATUSES:
+                evidence = (
+                    f"status={status} closed_by={state.get('closed_by')} "
+                    f"reason={state.get('closed_reason')} resolved_by={state.get('resolved_by')}"
+                )
+                return result("already_terminal", revision, evidence)
+            if revision is None:
+                return result("unknown_revision", None, f"lifecycle history of {issue_id} is unavailable")
+            if not _guard_matches(state, expected) or (action == "unclaim" and status != "claimed"):
+                return result("conflict", None, f"expectation is stale: status={status} revision={revision}")
+
+            event = LedgerEvent(kind=kind, subject=issue_id, actor=actor, payload=payload)
+            await self._append_durably(event)
+            await self._apply_from(conn, offset, last_event_id)
+            current = await self._read_issue(conn, issue_id)
+            if current is None or not _operation_applied(current, event):
+                return result("conflict", event.event_id, "the appended event lost to an earlier log entry")
+            return result("applied", event.event_id, f"{action} applied")
+
+    # ------------------------------------------------------------------
     # Compaction (index-only; never rewrites events.jsonl)
     # ------------------------------------------------------------------
 
@@ -722,6 +987,9 @@ class LedgerIndex:
                     "resolved_by": state.get("resolved_by"),
                     "compacted": True,
                 }
+                for key in ("lifecycle_event_id", "applied_operations"):
+                    if state.get(key):
+                        compact_state[key] = state[key]
                 await self._write_issue(conn, concept_id, compact_state, "agent:ledger-compact", updated_at)
                 folded += 1
 

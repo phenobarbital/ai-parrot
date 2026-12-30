@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-15T01:23:49.012154+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-30T19:30:28+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -59,19 +59,20 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: creates the common models and their schema tests; no shared external state.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6467-ledger-closure-models.md",
+      "started_at": "2026-12-30T00:10:43+00:00",
+      "completed_at": "2026-12-30T00:21:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6467-ledger-closure-models.md",
       "acceptance_criteria": [
         "AC6"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6468",
@@ -80,7 +81,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -89,16 +90,17 @@
       "parallel": true,
       "parallelism_notes": "Consumes IssueResolution/ResolutionPlan/ClosureValidation from TASK-6467 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); serializes its packages/ai-parrot/tests/sdd/test_issue_resolution_plan.py writer.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6468-ledger-resolution-planning.md",
+      "started_at": "2026-12-30T00:10:43+00:00",
+      "completed_at": "2026-12-30T01:11:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6468-ledger-resolution-planning.md",
       "acceptance_criteria": [
         "AC1",
         "AC2",
         "AC3",
         "AC4",
         "AC12"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6469",
@@ -107,7 +109,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -116,14 +118,15 @@
       "parallel": true,
       "parallelism_notes": "Consumes ClosureIntent/ClosureReceipt/ClaimBinding from TASK-6467 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); independent of planner and live ledger changes.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6469-ledger-closure-storage.md",
+      "started_at": "2026-12-30T00:10:43+00:00",
+      "completed_at": "2026-12-30T01:11:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6469-ledger-closure-storage.md",
       "acceptance_criteria": [
         "AC5",
         "AC6",
         "AC7"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6470",
@@ -132,7 +135,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -141,15 +144,16 @@
       "parallel": true,
       "parallelism_notes": "Consumes IssueExpectation and GuardedMutationResult from TASK-6467 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); modifies ledger files disjoint from storage and planning.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6470-ledger-guarded-transitions.md",
+      "started_at": "2026-12-30T00:10:43+00:00",
+      "completed_at": "2026-12-30T00:33:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6470-ledger-guarded-transitions.md",
       "acceptance_criteria": [
         "AC8",
         "AC9",
         "AC10",
         "AC11"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6471",
@@ -158,7 +162,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -169,9 +173,9 @@
       "parallel": true,
       "parallelism_notes": "Consumes collect_resolution_plan/validate_closure_evidence from TASK-6468 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py), ClosureStore from TASK-6469 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py), and guarded LedgerService methods from TASK-6470 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6471-ledger-closure-coordinator.md",
+      "started_at": "2026-12-30T00:10:43+00:00",
+      "completed_at": "2026-12-30T01:27:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6471-ledger-closure-coordinator.md",
       "acceptance_criteria": [
         "AC3",
         "AC4",
@@ -182,7 +186,8 @@
         "AC15",
         "AC16",
         "AC23"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6472",
@@ -191,7 +196,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -200,12 +205,13 @@
       "parallel": true,
       "parallelism_notes": "Consumes prepare_closure/confirm_closure/retry_closures from TASK-6471 (packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py); its dependency path includes the earlier packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py and packages/ai-parrot/tests/sdd/test_close_resolved_issues.py writers.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6472-ledger-closure-cli.md",
+      "started_at": "2026-12-30T00:10:43+00:00",
+      "completed_at": "2026-12-30T01:42:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6472-ledger-closure-cli.md",
       "acceptance_criteria": [
         "AC17"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6473",
@@ -214,7 +220,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -223,16 +229,17 @@
       "parallel": true,
       "parallelism_notes": "Consumes completed closure dispatch from TASK-6472 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and serializes that writer; transitively consumes ClosureStore, guarded LedgerService and pending-closure classification.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6473-ledger-claim-recovery.md",
+      "started_at": "2026-12-30T00:10:43+00:00",
+      "completed_at": "2026-12-30T02:00:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6473-ledger-claim-recovery.md",
       "acceptance_criteria": [
         "AC17",
         "AC18",
         "AC19",
         "AC20",
         "AC21"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6474",
@@ -241,7 +248,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -250,9 +257,9 @@
       "parallel": true,
       "parallelism_notes": "Consumes the complete nine-action CLI from TASK-6473 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and its dependency APIs; owns only the 22 workflow/worker documents and packaged twins (four of them host-applied from a host session) and the four document-contract tests that pin their text.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6474-ledger-closure-workflow-wiring.md",
+      "started_at": "2026-12-30T10:57:55+00:00",
+      "completed_at": "2026-12-30T11:30:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6474-ledger-closure-workflow-wiring.md",
       "acceptance_criteria": [
         "AC12",
         "AC13",
@@ -263,7 +270,8 @@
         "AC21",
         "AC22",
         "AC23"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6475",
@@ -272,7 +280,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -281,9 +289,9 @@
       "parallel": true,
       "parallelism_notes": "Consumes the host and packaged command examples updated by TASK-6474 (including .claude/commands/sdd-done.md); exercises their transitive CLI/ledger implementations in isolated fixtures.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6475-ledger-closure-workflow-regressions.md",
+      "started_at": "2026-12-30T12:14:21+00:00",
+      "completed_at": "2026-12-30T12:27:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6475-ledger-closure-workflow-regressions.md",
       "acceptance_criteria": [
         "AC2",
         "AC4",
@@ -296,7 +304,8 @@
         "AC22",
         "AC23",
         "AC24"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6476",
@@ -305,7 +314,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -322,13 +331,14 @@
       "parallel": true,
       "parallelism_notes": "TASK-6467 supplies documented resolution/claim models (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); TASK-6468 supplies documented assertion/evidence APIs (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py); TASK-6469 supplies documented durable storage (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py); TASK-6470 supplies documented guarded LedgerService transitions (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py); TASK-6471 supplies documented confirmation/retry APIs (packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py); TASK-6472 supplies documented closure CLI flags/exits (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py); TASK-6473 supplies documented claim recovery APIs (packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py); TASK-6474 supplies documented host workflow sequences (.claude/commands/sdd-done.md); TASK-6475 supplies the tested examples/fixtures consumed by Usage Examples (packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py and packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6476-ledger-closure-documentation.md",
+      "started_at": "2026-12-30T14:27:35+00:00",
+      "completed_at": "2026-12-30T14:32:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6476-ledger-closure-documentation.md",
       "acceptance_criteria": [
         "AC17",
         "AC24"
-      ]
+      ],
+      "verification": "verified"
     }
   ]
 }

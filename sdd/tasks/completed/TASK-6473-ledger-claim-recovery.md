@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1031 — Reliable Ledger Issue Closure and Claim Recovery
 **Spec**: `sdd/specs/ledger-issue-closure-reliability.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6472
@@ -101,6 +101,10 @@ def main(argv: list[str] | None = None) -> int:
 ```
 
 ## Implementation Notes
+
+**Produced by TASK-6469.** Release and handoff hold `ClosureStore._binding_lock(issue_id, revision)` before the
+ledger transaction. Inside it write with `ClosureStore._write_binding` (run off the event loop); `bind_claim` takes
+the same lock and fails there.
 
 **Voluntary withdrawal (§2).** Add `--owner-binding FILE` to release-claim only. Reject combination
 with `--reviewed-orphan`. Parse the supplied file as a bounded, strict `ClaimBinding`. Require the
@@ -246,4 +250,14 @@ Use the test scaffolds in the per-file blueprint. Complete the assertions and fi
 
 ## Completion Note
 
-Pending implementation; populated by the deterministic finalizer after evidence validation.
+- Task: TASK-6473
+- Feature: ledger-issue-closure-reliability
+- Implementation SHA: 7a9bf1fe40c828767cc926cd4b2db31428bbfea8
+- Closed at (UTC): 2026-12-30T02:00:49+00:00
+- Fix commits: 7bb35db39cbac1fb747cb3a2d7d53e1c16b84640
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 825s · Tokens: n/a |

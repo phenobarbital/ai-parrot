@@ -40,9 +40,9 @@ LINKED_MEMBERS = {"issue:000000000001", "issue:000000000002", "issue:00000000000
 LIFECYCLE_RULES = (
     "a non-zero exit DROPS that issue and continues",
     "**Scope is fixed at claim time**",
-    "two keys, fail-closed",
-    "wikitoolkit ledger unclaim <issue-id>",
-    "never pass `--force` to get past it",
+    "**Close** — assert, prepare, confirm",
+    "--action release-claim --root <root> --issue <issue-id>",
+    "never pass `--force` and never add `--reviewed-orphan` automatically",
     "**SDD-lane hand-off**",
     "**Fast-lane failure**",
 )

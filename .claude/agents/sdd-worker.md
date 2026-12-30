@@ -789,6 +789,21 @@ the only listed operation until two or three real features provide evidence for 
 
 ## Completion
 
+**Ledger resolution assertions (FEAT-1031).** When the feature or brief links ledger issues (`ledger_issue`,
+`ledger_issues`, `discovered_from`, a task's `Discovered-from` or the spec frontmatter), record one explicit
+`resolved`, `partial` or `deferred` assertion per owned issue once its tasks are closed, then commit the index:
+
+```bash
+parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
+```
+
+`resolution.json` holds `issue_id`, `outcome`, `reason`, `task_ids` (every task attributed to the issue), full
+`commit_shas` and `resolution_files`, bound to commits and files you checked. A status or a file overlap is not an
+assertion. Flag deferred signing so the host re-attests the signed commits. Report the host actions still pending
+(`bind-claim`, `prepare`, `confirm`, `retry`) with their exact issue, task and operation IDs. Never run `confirm`,
+release a claim or publish ledger events from the worker sandbox. Task evidence, finalization and index ownership
+rules are unchanged.
+
 **Light profile (FEAT-965).** When `PROFILE == light` (Brief Lane only): skip step 0 and record
 `checkpoint: skipped (light profile)` in the summary; in step 1 run exactly one `code-reviewer` pass and add the
 line `External cross-check: skip (light profile)` to its brief. Everything else below applies unchanged.

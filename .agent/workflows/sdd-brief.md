@@ -78,21 +78,48 @@ source title or text.
 
 ### 4. Claim a Ledger Source
 
-For a ledger source only, claim the issue before research:
+For a ledger source only, claim the issue before research. Mint this session's actor ONCE,
+`ACTOR=agent:sdd-brief:<8 hex>` (`od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`), and reuse that literal string:
 
 ```bash
-wikitoolkit ledger claim <id> --actor agent:sdd-brief
+wikitoolkit ledger claim <id> --actor <ACTOR>
 ```
 
-Record that claim. Every abort after this claim and before step 8 must release
-it with the verified ledger subcommand:
+**Bind the claim immediately (FEAT-1031).** A binding records which process owns this exact claim, so recovery
+never guesses. `<root>` is the main checkout, `<execution-key>` is `BRIEF-<KEY>`, and `<supervisor-pid>` is this
+agent session's own long-lived process (`$PPID` in a tool-run shell; check with `ps -o pid,comm -p $PPID`):
 
 ```bash
-wikitoolkit ledger unclaim <id> --reason "<why>" --actor agent:sdd-brief
+DIR="<root>/sdd/state/.brief/claims-<8 hex>"; mkdir -p "$DIR"      # git-ignored
+parrot sdd closeout resolve-issues --action audit-claims --root <root> > "$DIR/audit.json"   # exit 4 is normal here
+SUP=<supervisor-pid>; STAT=$(cat "/proc/$SUP/stat")
+# SESSION and PANE stay empty except for a handed-off tmux worker.
+sed -n '/^{/,$p' "$DIR/audit.json" | jq -e --arg issue <id> --arg actor <ACTOR> --arg key <execution-key> \
+  --arg phase running --arg session "" --arg pane "" --argjson pid "$SUP" \
+  --arg start "$(awk '{print $20}' <<<"${STAT##*) }")" --arg host "$(uname -n)" \
+  --arg boot "$(cat /proc/sys/kernel/random/boot_id)" '
+  [.audits[] | select(.issue_id == $issue and .expectation.claimed_by == $actor)]
+  | if length == 1 then .[0] else error("this session does not own the claim") end
+  | {issue_id: $issue, expectation, execution_key: $key, phase: $phase, host_id: $host, boot_id: $boot,
+     pid: $pid, process_start: $start, tmux_session: (if $session == "" then null else $session end),
+     tmux_pane: (if $pane == "" then null else $pane end)}' > "$DIR/binding.json"
+parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file "$DIR/binding.json"
 ```
 
-If release fails, print that exact recovery command and the reason; do not
-silently leave the issue claimed.
+`<id>` is the full `issue:<12 hex>` form; `$DIR` does not survive into a later tool call, so reuse the literal path.
+Binding runs on the host only. If it fails, report the claim as unbound.
+
+**Voluntary withdrawal.** Every abort after the claim and before delegation (including step 8 onwards and *Cancel*)
+withdraws it, and only the running supervisor bound above may do so:
+
+```bash
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <id> \
+    --expected-revision <lifecycle_event_id> --reason "<why>" --owner-binding "$DIR/binding.json"
+```
+
+On refusal keep the claim and report the blocker. Never fall back to `ledger unclaim`, `--force` or
+`--reviewed-orphan`. Never release during a launch, after a hand-off or over a pending closure. Recovery after this
+session ends goes through `--action audit-claims` and a `release-claim` of a positively inactive owner.
 
 ### 5. Research
 
@@ -173,7 +200,8 @@ no worktree.
    - *Implement here* — this session implements the plan.
    - *Launch worker* — a detached `sdd-worker` implements it. Do not offer it with `--inline`.
    - *Revise* — apply the correction to the staged plan, print it and ask again, as often as needed.
-   - *Cancel* — release any ledger claim as step 4 requires, leave the staged plan for inspection and stop.
+   - *Cancel* — withdraw any ledger claim as step 4 describes (report a refusal), leave the staged plan for
+     inspection and stop.
 3. **Materialize the approved plan** with steps 9-11 and these differences:
    - The document is `<wt>/sdd/briefs/<slug>.plan.md`, not `<slug>.brief.md`. Use that path in `write-index`, in
      `parrot sdd jira prepare` and in `git add`. The `ledger_issue`, `ledger_issues` and `claim_actor` rules of
@@ -205,8 +233,10 @@ no worktree.
    5. Fill in `## Completion Note`, run `parrot sdd task close HOTFIX-<KEY>-1 <slug> verified` from `<wt>`, and
       check that `git -C <wt> status --short` lists the plan and the index as staged and no other tracked change.
       Commit
-      `sdd: complete HOTFIX-<KEY>-1 — <title>` and push the branch.
-   6. Skip step 12 and finish with `/sdd-done <KEY>`, which opens the PR; never open it here.
+      `sdd: complete HOTFIX-<KEY>-1 — <title>`. For a ledger source, record the assertion of step 12a for every
+      owned issue and commit the index. Then push the branch.
+   6. Skip the launch of step 12 and finish with `/sdd-done <KEY>`, which opens the PR and prepares and confirms
+      the closures; never open it here.
 
    When a **Demo** check, a validation command or lint is still red after one fix attempt, stop: leave the task
    `in-progress`, do not push, and report the failing command and its output.
@@ -237,7 +267,7 @@ upstream; do not add one until step 11.
 
 Inside `<wt>`, render `sdd/briefs/<slug>.brief.md` from
 `sdd/templates/brief.md`, including `ledger_issue` in its frontmatter for a
-ledger source. For a ledger source also write `ledger_issues: [<id>]` and `claim_actor: agent:sdd-brief` (the actor of the
+ledger source. For a ledger source also write `ledger_issues: [<id>]` and `claim_actor: <ACTOR>` (the actor of the
 step 4 claim). Write every ledger id in its full `issue:<12 hex>` form, as `wikitoolkit ledger show` prints it, even
 when the source was given as a bare hex id: `/sdd-done` finds the issues to close by that form. Pass the issue's severity and kind to the index writer —
 `parrot sdd brief write-index <brief.md> --tasks <tasks.json> --worktree-root <wt> --max-severity <severity> --kind <kind>` —
@@ -303,7 +333,11 @@ Do not push to or merge into the `hotfix_base` branch (`main` by default).
 ### 12. Hand Off
 
 Report the worktree path, brief path (the plan path with `--plan`) and materialized task IDs. Unless `--inline`
-was given, launch the worker yourself, detached:
+was given, launch the worker yourself, detached.
+
+For a ledger source, hand the binding over with the launch (FEAT-1031). Check `command -v tmux` first. Before
+launching, persist `launch_pending` for each claimed issue (step 4 recipe, phase `launch_pending`, same execution
+key and supervisor, then `--action bind-claim`):
 
 ```bash
 parrot sdd launch worker <KEY> --host google --tmux --detach
@@ -313,6 +347,23 @@ If the launcher refuses with `network domain restrictions are not supported with
 run the same command once without `--host google`. That starts a Claude worker, whose sandbox enforces the configured
 domains; report that a Claude worker is building, and treat a failure of that launch like any other launch failure.
 Never remove or override the configured domains to get an agy worker.
+
+Once it succeeded, bind the worker for the same claim: read `tmux list-panes -t <session> -F '#{pane_id} #{pane_pid}'`
+and run the recipe with that pane PID, phase `handed_off`, the session and the pane ID (`%<n>`), then
+`--action bind-claim`. A failed launch leaves the binding `launch_pending`, which no automatic path releases:
+giving the issue back then is the owner's manual decision.
+
+**12a. Assertions.** Whoever implements records one explicit assertion per owned issue (`resolved`, `partial` or
+`deferred`) once the task is closed, and keeps partial and deferred ones:
+
+```bash
+parrot sdd closeout resolve-issues --action record-resolution --worktree <wt> \
+    --index sdd/briefs/<slug>.index.json --resolution-file <resolution.json>
+```
+
+`resolution.json` holds `issue_id`, `outcome`, `reason`, `task_ids` (every task of the brief), full 40-character
+`commit_shas` and the `resolution_files` those commits changed. Commit the index. Closure is then prepared and
+confirmed by `/sdd-done`; an opened PR never closes an issue.
 
 On success print the tmux session it names, `tmux attach -t <session>`, and `/sdd-done <KEY>` as the closing
 step, then stop: the worker builds the brief. If `tmux` is not installed, say so and fall back to the

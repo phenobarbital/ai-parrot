@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1031 — Reliable Ledger Issue Closure and Claim Recovery
 **Spec**: `sdd/specs/ledger-issue-closure-reliability.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (under 2h)
 **Depends-on**: TASK-6467, TASK-6468, TASK-6469, TASK-6470, TASK-6471, TASK-6472, TASK-6473, TASK-6474, TASK-6475
@@ -173,6 +173,9 @@ Preserve valid frontmatter and the existing page title; follow sdd/templates/tec
 - [ ] `wiki/sdd-tooling/sdd/ledger-fix-groups.md` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 - [ ] `wiki/sdd-tooling/sdd/delegated-fix-lane.md` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
+**Added after code review:** Document `supersede` and the closeout ownership rule (ten actions, not nine): a claimed
+issue needs a claim binding for the index `feature_id`; unbound claims, including older ones, are refused.
+
 ## Acceptance Criteria
 
 Covers: AC17, AC24
@@ -203,4 +206,14 @@ Run the declared existing checker/smoke suite and verify each changed document a
 
 ## Completion Note
 
-Pending implementation; populated by the deterministic finalizer after evidence validation.
+- Task: TASK-6476
+- Feature: ledger-issue-closure-reliability
+- Implementation SHA: 85454c320c0cd0caefa9b9c2bc9e6464bac64e11
+- Closed at (UTC): 2026-12-30T14:32:42+00:00
+- Fix commits: 85454c320c0cd0caefa9b9c2bc9e6464bac64e11
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 197s · Tokens: n/a |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1031 — Reliable Ledger Issue Closure and Claim Recovery
 **Spec**: `sdd/specs/ledger-issue-closure-reliability.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6474
@@ -163,6 +163,9 @@ class TestClosureWorkflowContract:
 - [ ] `packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 - [ ] `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
+**Added after code review:** The action list now includes `supersede` (ten actions). Closeout refuses every claimed
+issue without a binding for the index `feature_id`, so SDD-lane claims bind as `FEAT-<NNN>`.
+
 ## Acceptance Criteria
 
 Covers: AC2, AC4, AC12, AC13, AC14, AC19, AC20, AC21, AC22, AC23, AC24
@@ -194,4 +197,17 @@ Use the test scaffolds in the per-file blueprint. Complete the assertions and fi
 
 ## Completion Note
 
-Pending implementation; populated by the deterministic finalizer after evidence validation.
+- Task: TASK-6475
+- Feature: ledger-issue-closure-reliability
+- Implementation SHA: 439fc4516fc6bfa895a5ef60295c739d6e0174f0
+- Closed at (UTC): 2026-12-30T12:27:02+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| open_red | test_ledger_workflow_twins TestFixTwins::test_complete_procedure_is_identical_across_hosts: commit b7d89def14 did not update .claude/commands/sdd-fix.md or its packaged copy. |
+| review | Self-review only, no independent reviewer. |
+| seat_summary | Host session, Claude Sonnet 5.6, /sdd-start |
+| validation | Task validation commands: 39 passed. Merge tier: 1 failed, outside this task. |

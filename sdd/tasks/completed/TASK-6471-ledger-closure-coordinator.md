@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1031 — Reliable Ledger Issue Closure and Claim Recovery
 **Spec**: `sdd/specs/ledger-issue-closure-reliability.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6468, TASK-6469, TASK-6470
@@ -127,6 +127,14 @@ def _gh(wt: Path, endpoint: str, *, patch: bool = False) -> str:
 ```
 
 ## Implementation Notes
+
+**Produced by TASK-6469.** To check a claim under the binding lock, then the ledger transaction, use
+`ClosureStore._binding_lock(issue_id, revision)`; `bind_claim` takes the same lock and fails if called inside it.
+
+**Owner decision (2026-12-30, spec 0.4 §2).** Record repository identity as the symlink-resolved
+`git rev-parse --path-format=absolute --git-common-dir` and reject a stored operation whose identity differs from
+the current repository. Snapshot the verdict artifact (`application/vnd.parrot.closure-verdict+json`) with the
+other evidence at prepare, so confirm and retry never read the worktree.
 
 **Final history (FEAT-1059).** Signing is the host workflow's job. Never disable protection here.
 At prepare, read the effective Git marker `parrot-sdd.signingDeferred` (absent is normal) and resolve
@@ -258,4 +266,14 @@ Use the test scaffolds in the per-file blueprint. Complete the assertions and fi
 
 ## Completion Note
 
-Pending implementation; populated by the deterministic finalizer after evidence validation.
+- Task: TASK-6471
+- Feature: ledger-issue-closure-reliability
+- Implementation SHA: fcb117bfd4e4a13ed63321b15e9c0decddee25ea
+- Closed at (UTC): 2026-12-30T01:27:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 · Duration: 831s · Tokens: n/a |

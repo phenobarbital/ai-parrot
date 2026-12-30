@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1031 — Reliable Ledger Issue Closure and Claim Recovery
 **Spec**: `sdd/specs/ledger-issue-closure-reliability.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6473
@@ -176,6 +176,24 @@ No runtime symbols are imported. Existing document anchors and template usage ar
 ```
 
 ## Implementation Notes
+
+**From code review.** `bind-claim` and `release-claim` refuse when `PARROT_SDD_SANDBOX_BACKEND` is set. A workflow
+must not wire either into a sandboxed worker, and changing a `running` or `launch_pending` binding requires the
+stored supervisor (the launching process or its descendant).
+
+**Produced by TASK-6473.** A binding with `tmux_session` must store `tmux_pane` as the pane ID
+(`#{pane_id}`, for example `%3`); any other format reads as unknown.
+
+**Produced by TASK-6468 and TASK-6469.** The validation file's `review` reference must point to a JSON object that
+contains `head_sha` equal to the validated HEAD; planning and preparation reject any other review evidence.
+
+**Owner decision (2026-12-30, spec 0.4 §2): the closeout step writes the verdict artifact.** Before `prepare`,
+every host copy must: record `git rev-parse HEAD`; run `parrot sdd tests select ... --verdict --fresh` for the
+tier the closeout already requires; stop if HEAD moved or a tracked file changed; write
+`{"schema_version": 1, "head_sha": <HEAD>, "verdict": <that JSON>}` to an untracked file inside the worktree; and
+reference it from the validation file's `artifacts` with `media_type`
+`application/vnd.parrot.closure-verdict+json`, worktree-relative `relative_path`, size and SHA-256. Verify the
+selector flags against the installed CLI. Never synthesize or edit a verdict.
 
 **Required ordering for every source and installed copy (§2).**
 
@@ -751,6 +769,8 @@ Keep task completion evidence/finalization and index ownership rules intact.
 - [ ] `tests/sdd/test_ledger_workflow_twins.py` — update only the superseded assertions; verify the fresh anchor before editing.
 - [ ] `packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py` — update only the superseded assertions; verify the fresh anchor before editing.
 
+**Added after code review:** Document `--action supersede` (host-only, explicit, never automatic) with the retry guidance. Non-inline closeout needs a matching `claim_actor` or a binding whose `execution_key` equals the index `feature_id`: wire claim/bind steps so one of them exists.
+
 ## Acceptance Criteria
 
 Covers: AC12, AC13, AC14, AC18, AC19, AC20, AC21, AC22, AC23
@@ -785,4 +805,18 @@ Run the declared existing checker/smoke suite and verify each changed document a
 
 ## Completion Note
 
-Pending implementation; populated by the deterministic finalizer after evidence validation.
+- Task: TASK-6474
+- Feature: ledger-issue-closure-reliability
+- Implementation SHA: 1c7c63877d20031cce3ec77ba8c21422bf917ea4
+- Closed at (UTC): 2026-12-30T11:30:24+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| limitation | A launch_pending claim binding has no automatic exit; a permanently failed launch needs a manual owner decision. |
+| preexisting_reds | test_worker_notification_protocol: 2 tests expect a push step that sdd-worker.md no longer had before this task. |
+| review | Self-review only, no independent reviewer. |
+| seat_summary | Host session, Claude Sonnet 5.6, /sdd-start |
+| validation | Task validation commands: 197 passed. Merge tier: 1 failed (test_wheel_only_foreign_repo, new argv placeholders, scenario owned by TASK-6475). Validation ran on the tree before the commit was split; the tree is identical. |

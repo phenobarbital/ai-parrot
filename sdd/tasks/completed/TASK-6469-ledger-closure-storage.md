@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1031 — Reliable Ledger Issue Closure and Claim Recovery
 **Spec**: `sdd/specs/ledger-issue-closure-reliability.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6467
@@ -91,6 +91,15 @@ class ExecutionEvidenceStore:
 ```
 
 ## Implementation Notes
+
+**Owner decision (2026-12-30, spec 0.4 §2): repository identity** is the symlink-resolved
+`git rev-parse --path-format=absolute --git-common-dir`. `prepare` requires `intent.repository` to equal it for
+`repo_root`. `load` verifies the stored identity is covered by the operation ID; the coordinator compares it with
+the repository it runs in.
+**Evidence store limits.** `ClosureStore` enforces the manifest and artifact size caps before calling
+`put_artifact`, and takes its own nonblocking `flock` for receipts and bindings. Without `fcntl` it fails closed
+before writing. The blocking lock inside `put_artifact` is acceptable off the event loop; do not modify
+`evidence.py`.
 
 Snapshot inline assertions, issue provenance and the verified final commit identities in the immutable
 intent before acknowledging preparation. A retry must survive removal of both the temporary inline index
@@ -221,4 +230,14 @@ Use the test scaffolds in the per-file blueprint. Complete the assertions and fi
 
 ## Completion Note
 
-Pending implementation; populated by the deterministic finalizer after evidence validation.
+- Task: TASK-6469
+- Feature: ledger-issue-closure-reliability
+- Implementation SHA: b010ba99b40fe766c42c347c1572154a553057d6
+- Closed at (UTC): 2026-12-30T01:11:22+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 · Duration: 814s · Tokens: n/a |
