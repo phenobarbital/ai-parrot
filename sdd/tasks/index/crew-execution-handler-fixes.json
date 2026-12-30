@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-30T02:00:45Z",
-  "completed_at": null,
+  "completed_at": "2026-12-30T02:06:10+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1098",
       "feature": "crew-execution-handler-fixes",
       "spec": "sdd/specs/crew-execution-handler-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -52,9 +52,10 @@
       "parallel": true,
       "parallelism_notes": "single task; no shared resources outside its two files",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6911-deny-unknown-crew-jobs.md"
+      "started_at": "2026-12-30T02:01:43Z",
+      "completed_at": "2026-12-30T02:03:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6911-deny-unknown-crew-jobs.md",
+      "verification": "verified"
     }
   ]
 }
