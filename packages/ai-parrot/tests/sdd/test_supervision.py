@@ -1029,8 +1029,15 @@ def test_arm_handshake(host: Host, capsys: pytest.CaptureFixture[str], monkeypat
     def cli_arm(*, quiet_minutes: float, grace_seconds: float, dry_run: bool, run: supervision.Runner) -> int:
         """Bind the CLI launch to the temporary host."""
         return arm(
-            quiet_minutes=quiet_minutes, grace_seconds=grace_seconds, dry_run=dry_run, run=run,
-            clock=host.clock, wall_clock=lambda: 0.0, sleep=host.clock.sleep, proc_root=host.proc, env=host.env,
+            quiet_minutes=quiet_minutes,
+            grace_seconds=grace_seconds,
+            dry_run=dry_run,
+            run=run,
+            clock=host.clock,
+            wall_clock=lambda: 0.0,
+            sleep=host.clock.sleep,
+            proc_root=host.proc,
+            env=host.env,
         )
 
     host.clock.events.append(lambda: host.claim(dry_run=True))
@@ -1367,9 +1374,7 @@ def test_incomplete_poll_inhibits_suspend(
 
 @pytest.mark.parametrize("grace", [0.0, 17.0])
 @pytest.mark.parametrize("change", ["new-worker", "activity", "failed-poll"])
-def test_final_poll_is_required(
-    watch_host: Host, monkeypatch: pytest.MonkeyPatch, grace: float, change: str
-) -> None:
+def test_final_poll_is_required(watch_host: Host, monkeypatch: pytest.MonkeyPatch, grace: float, change: str) -> None:
     """A new worker, activity or a failed poll at the deadline prevents dispatch."""
     host = watch_host
 
@@ -1410,7 +1415,7 @@ def test_watch_suspends_once_and_disarms(watch_host: Host, monkeypatch: pytest.M
     assert host.calls.count(LIST_ARGV) == 7
     assert host.calls.count(supervision.SUSPEND_COMMAND) == 1
     assert host.state() is None
-    report, = host.directory.glob("report-*.md")
+    (report,) = host.directory.glob("report-*.md")
     assert "Generated: 1970-01-01T00:00:30+00:00" in report.read_text()
     assert report.stat().st_mode & 0o777 == 0o600
 

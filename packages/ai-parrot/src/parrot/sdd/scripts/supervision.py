@@ -1519,7 +1519,12 @@ def _report_grace(
         if state is None or state["run_id"] != claim.run_id or state["phase"] not in _SAMPLING_PHASES:
             return None
         path = write_report(
-            history.samples, set(history.current), history.quiet, wall_now=wall_clock(), run=run, directory=claim.directory
+            history.samples,
+            set(history.current),
+            history.quiet,
+            wall_now=wall_clock(),
+            run=run,
+            directory=claim.directory,
         )
         state.update(phase="grace", report_path=str(path), workers=history.entries(), error=None)
         _save_state(claim.directory, state, wall_clock)
@@ -1539,9 +1544,7 @@ def _notify_grace(path: Path, *, run: Runner, env: Mapping[str, str]) -> None:
         logger.warning("notify-send failed: %s", exc)
 
 
-def _dispatch_watch(
-    claim: _Claim, *, dry_run: bool, run: Runner, wall_clock: Callable[[], float]
-) -> int | None:
+def _dispatch_watch(claim: _Claim, *, dry_run: bool, run: Runner, wall_clock: Callable[[], float]) -> int | None:
     """Start at most one suspend and reap it outside the lock. None means ownership was unverified."""
     process: subprocess.Popen[str] | None = None
     result: subprocess.CompletedProcess[str] | None = None
@@ -1552,15 +1555,15 @@ def _dispatch_watch(
         nonlocal process, result, error
         try:
             if run is _run:
-                process = subprocess.Popen(SUSPEND_COMMAND, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                process = subprocess.Popen(
+                    SUSPEND_COMMAND, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+                )
             else:
                 result = run(SUSPEND_COMMAND)
         except _RUN_ERRORS as exc:
             error = str(exc)
 
-    if not _begin_dispatch(
-        claim.directory, claim.run_id, run=run, wall_clock=wall_clock, start=start, dry_run=dry_run
-    ):
+    if not _begin_dispatch(claim.directory, claim.run_id, run=run, wall_clock=wall_clock, start=start, dry_run=dry_run):
         return None
     if dry_run:
         return 0
@@ -1625,8 +1628,12 @@ def _watch_claimed(
             if not quiet:
                 deadline = None
                 if not _publish(
-                    claim.directory, claim.run_id, wall_clock=wall_clock,
-                    phase="watching", workers=history.entries(), error=None,
+                    claim.directory,
+                    claim.run_id,
+                    wall_clock=wall_clock,
+                    phase="watching",
+                    workers=history.entries(),
+                    error=None,
                 ):
                     return 0
                 continue
@@ -1646,8 +1653,12 @@ def _watch_claimed(
                     deadline = clock() + grace_seconds
             else:
                 if not _publish(
-                    claim.directory, claim.run_id, wall_clock=wall_clock,
-                    phase="grace", workers=history.entries(), error=None,
+                    claim.directory,
+                    claim.run_id,
+                    wall_clock=wall_clock,
+                    phase="grace",
+                    workers=history.entries(),
+                    error=None,
                 ):
                     return 0
                 if poll_started >= deadline:
@@ -1664,8 +1675,12 @@ def _watch_claimed(
         history.invalidate()
         deadline = None
         if not _publish(
-            claim.directory, claim.run_id, wall_clock=wall_clock,
-            phase="observation-failed", workers=history.entries(incomplete=True), error=error,
+            claim.directory,
+            claim.run_id,
+            wall_clock=wall_clock,
+            phase="observation-failed",
+            workers=history.entries(incomplete=True),
+            error=error,
         ):
             return 0
 
@@ -1689,14 +1704,27 @@ def watch(
     values = os.environ if env is None else env
     try:
         claim = _claim(
-            quiet_minutes=quiet_minutes, grace_seconds=grace_seconds, dry_run=dry_run,
-            run=run, wall_clock=wall_clock, proc_root=proc_root, env=values,
+            quiet_minutes=quiet_minutes,
+            grace_seconds=grace_seconds,
+            dry_run=dry_run,
+            run=run,
+            wall_clock=wall_clock,
+            proc_root=proc_root,
+            env=values,
         )
         if claim is None:
             return 2
         return _watch_claimed(
-            claim, quiet_seconds=quiet_minutes * 60, grace_seconds=grace_seconds, dry_run=dry_run,
-            run=run, clock=clock, wall_clock=wall_clock, sleep=sleep, proc_root=proc_root, env=values,
+            claim,
+            quiet_seconds=quiet_minutes * 60,
+            grace_seconds=grace_seconds,
+            dry_run=dry_run,
+            run=run,
+            clock=clock,
+            wall_clock=wall_clock,
+            sleep=sleep,
+            proc_root=proc_root,
+            env=values,
         )
     except (OSError, ValueError) as exc:
         _complain(str(exc))
@@ -1730,7 +1758,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             _complain(reason)
             return 2
         command = _arm if args.verb == "arm" else watch
-        return command(quiet_minutes=args.quiet_minutes, grace_seconds=args.grace_seconds, dry_run=args.dry_run, run=_run)
+        return command(
+            quiet_minutes=args.quiet_minutes, grace_seconds=args.grace_seconds, dry_run=args.dry_run, run=_run
+        )
     except (OSError, ValueError) as exc:
         _complain(str(exc))
         return 1
