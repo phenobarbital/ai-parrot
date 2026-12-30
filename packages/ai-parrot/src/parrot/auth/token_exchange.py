@@ -39,7 +39,8 @@ class ExchangeResult:
 class TokenExchangeClient:
     """POST an external token to Navigator's TokenExchangeAuth backend.
 
-    Proven end to end in sdd/state/FEAT-729/poc/exchange_run.transcript.md.
+    The end-to-end Teams exchange returned HTTP 200 and a Navigator session
+    for the account linked to the Azure identity.
     """
 
     def __init__(self, auth_url: str, timeout: int = 15, prefer_id_token: bool = True) -> None:

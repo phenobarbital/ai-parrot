@@ -1,15 +1,12 @@
 """Process-shared mutation coordination for one local LanceDB directory.
 
-The asyncio lock here is an in-process optimization only. Cross-process
-correctness comes from the coordinator interface TASK-3057's gate proved
-sufficient (recorded in ``sdd/state/FEAT-542/lancedb-sdk-contract.md``): a
-POSIX ``fcntl.flock`` guarding a critical section, since the pinned SDK
-(lancedb==0.38.0) raises NO distinguishable conflict exception for a
-colliding-insert race between two independent processes — an in-process
-lock and/or catching an exception is not sufficient by itself. The bounded
-retry in :meth:`MutationCoordinator.run_mutation` is defense-in-depth for
-genuine ``CommitConflict``-raising failures (e.g. lock acquisition
-contention), not the primary correctness mechanism.
+The asyncio lock coordinates writers within one process. TASK-3057 observed
+that two processes using LanceDB 0.38.0 could concurrently insert the same
+logical ID and produce duplicate rows without a distinguishable conflict
+exception. A POSIX ``fcntl.flock`` guards reopening the latest table and
+mutating it as one critical section. :meth:`MutationCoordinator.run_mutation`
+also applies bounded retries to genuine ``CommitConflict`` failures such as
+lock acquisition contention.
 """
 
 from __future__ import annotations

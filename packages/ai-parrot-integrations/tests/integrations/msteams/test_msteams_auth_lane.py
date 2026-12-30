@@ -27,7 +27,7 @@ from parrot.integrations.msteams.auth import MSTeamsAuthStrategy, MSTeamsSession
 from parrot.integrations.msteams.commands import MSTeamsCommandRouter
 from parrot.integrations.msteams.commands.auth_commands import register_auth_commands
 
-# Constants mirror sdd/state/FEAT-729/poc/ (the recorded 200 exchange run).
+# The Teams sign-in test exercises the observed HTTP 200 exchange response shape.
 TEAMS_OID = "4e2aa0ea-56b8-49fe-85cf-05e97d479ba6"
 TENANT_ID = "af176793-abc4-423e-8fab-dfc4e2bf8b9d"
 NAV_USER_ID = "35"
@@ -65,7 +65,7 @@ def fake_adapter() -> MagicMock:
 
 @pytest.fixture
 def exchange_response_200() -> Dict[str, Any]:
-    """The PoC's real 200 body shape, redacted."""
+    """Provide the response fields from a successful Navigator exchange."""
     return {
         "user_id": int(NAV_USER_ID),
         "username": "jlara@trocglobal.com",

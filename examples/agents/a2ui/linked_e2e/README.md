@@ -75,8 +75,10 @@ ENV=dev python examples/agents/a2ui/linked_e2e/seed_staging.py describe         
 5. `seed --confirm` runs `seed-sql` first and then upserts `epson_e2e_activity_vs_targets_mq`.
    - Both writes ask for an interactive `yes` (`--yes` skips the prompt).
    - Both are idempotent, so run them a second time to show that.
-6. Record the outcome in `sdd/state/FEAT-611/findings/F020-staging-slug-definitions.md`. That includes the
-   slug definitions, the frame keys, and two date ranges with different data for S2.
+6. Compare the final `describe` output with the definitions in `seed_staging.py` and run `preview` for two
+   date ranges with different activity data for S2. Record the target environment, seed insert/update status,
+   slug and placeholder names, frame keys and date ranges. Keep connection details, credentials and row data
+   out of the evidence.
 
 The multiquery has no server-side Join, because a Join output can never be named `result`. The two frames
 are `result` and `targets`, and the join lives in the descriptor's `transform.ops`.
@@ -207,9 +209,8 @@ S4 is exploratory and never required. Record each expectation as observed or not
 - **Stale-refresh 409.** Against a live target, this check depends on winning a race. It is SKIP when the race is
   not won.
 - **Share bearers must be logged in.** There is no anonymous share viewing.
-- **`MQ_PIPELINE` is provisional** (open placeholder comment in `seed_staging.py`). It is not yet known whether
-  `epson_e2e_targets` (which has no date placeholders) tolerates the `firstdate`/`lastdate` that MultiQS
-  forwards to every query. The live `preview` run confirms this.
+- **Staging `MQ_PIPELINE` verification remains pending.** Use `preview` on staging to verify that both child
+  queries accept the date conditions and return the expected frames.
 - **Python left join with a real null left key.** The right-hand columns still become object dtype (pd.NA),
   so a `derive` on them fails. The fix covers only the empty-null case.
 - **`$state` proxy vs `structuredClone`.** `InfographicCanvas` passes `$state.snapshot(envelope)`.
@@ -229,7 +230,8 @@ Staging Postgres was unreachable from the workstation, so the live tier ran on `
 **Results**
 - `run_e2e.py`: 32/32 PASS, exit 0 (33 checks since S5 also probes the browser's v2 route, `s5.v2_route`).
 - `pytest -m staging`: 4/4 PASS.
-- Evidence: `sdd/state/FEAT-611/findings/F020-staging-slug-definitions.md`.
+- The first dev seed inserted the three slugs and the second updated them. `preview` returned `result` and
+  `targets`. The targets slug declared no-op date placeholders and the stored multiquery pinned child conditions.
 
 **Things you need to know before running it elsewhere**
 1. **querysource 5.1.2 needs a schema migration.** Run
