@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6829, TASK-6832
@@ -128,15 +128,17 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6833
+- Feature: navigator-auth-1
+- Implementation SHA: fe8b980479eed734467abd0f92ae9c311ffb0710
+- Closed at (UTC): 2026-12-30T14:29:24+00:00
+- Fix commits: none
 
-
-### Orchestrator note (2026-12-29): BLOCKED, needs a spec owner decision
-
-The coder (gpt-6.2-sol) stopped before editing. AC 5 requires no history write on denial. Denial at turn
-admission can be met in agent.py. Denial of a tool mid-turn cannot: `AbstractBot.ask_stream`
-(packages/ai-parrot/src/parrot/bots/base.py, around line 3127) saves partial output itself, and at least one
-client collects dispatch exceptions and continues the tool loop (ai-parrot-client-google client.py, around
-line 5446, per the coder; not re-verified). Decide: (a) AC 5 covers admission only, or (b) authorize a shared
-denial check before persistence, which extends this task beyond agent.py. TASK-6834, 6837, 6842 and 6849
-depend on this task.
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review | Manual implementation review. Independent review outstanding. |
+| scope | The approved option B covers refusals after admission. The dispatch outcome is shared with nested same-principal checks and child tasks. Both save paths and completed-agent memory check it. Reviewed the AgentTalk entry and stream gates from 8d70abeb92 alongside the new persistence changes. Swallowed refusal, cancellation, parallel allowed turns and history-disabled publication are covered. |
+| tested_head | a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f |
+| tests | 1080 feature and regression tests, 41 observer tests, 6 UI tests passed. Ruff and techwiki passed. |
