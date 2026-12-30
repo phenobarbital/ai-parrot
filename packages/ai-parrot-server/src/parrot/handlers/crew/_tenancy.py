@@ -91,16 +91,12 @@ async def resolve_session_tenant(
 
     if declared is not None and declared != resolved:
         logger.warning(
-            "_tenancy: declared tenant '%s' conflicts with resolved tenant "
-            "'%s' — rejecting with 400.",
+            "_tenancy: declared tenant '%s' conflicts with resolved tenant " "'%s' — rejecting with 400.",
             declared,
             resolved,
         )
         raise web.HTTPBadRequest(
-            reason=(
-                f"Declared tenant '{declared}' does not match the "
-                f"authenticated session's tenant."
-            )
+            reason=(f"Declared tenant '{declared}' does not match the " f"authenticated session's tenant.")
         )
 
     return resolved
