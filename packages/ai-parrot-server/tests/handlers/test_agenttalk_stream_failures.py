@@ -13,7 +13,7 @@ from parrot.exceptions import PublicAgentError
 from parrot.memory.hydration import SessionDeletedError
 from parrot.models.responses import AIMessage
 
-from ..test_agenttalk_resume_unit import _FakeAgentTalk, _make_suspended, _mock_interaction
+from ..test_agenttalk_resume_unit import _FakeAgentTalk, _authorized_request, _make_suspended, _mock_interaction
 from ..conftest import host_method
 from .test_agenttalk_sse_stream import (
     _Bot,
@@ -229,9 +229,10 @@ class _PublicFakeAgentTalk(_FakeAgentTalk):
 
 
 async def _hitl(error: BaseException) -> Any:
-    from parrot.human.models import InteractionResult, InteractionStatus
+    from parrot.human.models import InteractionResult, InteractionStatus, PromptState
 
     view = _PublicFakeAgentTalk()
+    view.request = _authorized_request("test-agent")
     view.logger = MagicMock()
     agent = MagicMock()
     agent.name = "test-agent"
@@ -244,7 +245,7 @@ async def _hitl(error: BaseException) -> Any:
     manager.get_result = AsyncMock(side_effect=[None, winner])
     manager._load_interaction = AsyncMock(return_value=_mock_interaction())
     manager.is_valid_respondent = AsyncMock(return_value=True)
-    manager.receive_response = AsyncMock(return_value=None)
+    manager.receive_response = AsyncMock(return_value=PromptState.COMPLETED)
     manager._get_redis = AsyncMock(return_value=MagicMock())
     with patch("parrot.human.get_default_human_manager", return_value=manager), patch(
         "parrot.human.suspended_store.SuspendedExecutionStore"

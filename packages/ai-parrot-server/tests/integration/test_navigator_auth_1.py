@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 import re
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -25,8 +25,11 @@ import parrot.handlers.navigator_access as access
 import parrot.handlers.scope as scope_module
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.auth.session_identity import resolve_user_id
+from parrot.handlers.agent import AgentTalk
 from parrot.handlers.navigator_access import guard_navigator_credentials, navigator_request_identity
 from parrot.handlers.scope import RequestScope
+from parrot.human.models import InteractionType
+from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionStore
 from parrot.mcp import oauth_server
 from parrot.mcp.agent_mount import AgentMCPMount
 from parrot.mcp.agent_tools import mcp_tool
@@ -65,7 +68,9 @@ def auth_harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
         "alice": {"user_id": "alice", "session": {"user_id": "alice"}},
         "bob": {"user_id": "bob", "session": {"user_id": "bob"}},
     }
-    state: dict[str, object] = {"scope": RequestScope("alice", "org-a", frozenset({"org-a", "org-b"}))}
+    state: dict[str, object] = {
+        "scope": RequestScope("alice", "org-a", frozenset(), tenants=frozenset({"org-a", "org-b"}))
+    }
 
     async def read_session(request: _Request) -> dict[str, object] | None:
         """Return the session selected by the test request."""
@@ -148,7 +153,7 @@ async def test_request_identity_requires_membership(
     with pytest.raises(web.HTTPForbidden):
         await navigator_request_identity(request, resource=None, channel="http")
 
-    state["scope"] = RequestScope("alice", "org-a", frozenset({"org-a", "org-b"}))
+    state["scope"] = RequestScope("alice", "org-a", frozenset(), tenants=frozenset({"org-a", "org-b"}))
     with pytest.raises(web.HTTPForbidden):
         await navigator_request_identity(request, resource=None, channel="http", single_tenant="org-c")
 
@@ -782,9 +787,13 @@ async def test_mounted_navigator_delegation(
         claims["client_id"] = "client-b"
         assert (await client.post(path, headers=headers, json=call)).status == 404
         claims["client_id"] = "client-a"
-        auth_harness["state"]["scope"] = RequestScope("alice", "org-b", frozenset({"org-a", "org-b"}))
+        auth_harness["state"]["scope"] = RequestScope(
+            "alice", "org-b", frozenset(), tenants=frozenset({"org-a", "org-b"})
+        )
         assert (await client.post(path, headers=headers, json=call)).status == 404
-        auth_harness["state"]["scope"] = RequestScope("alice", "org-a", frozenset({"org-a", "org-b"}))
+        auth_harness["state"]["scope"] = RequestScope(
+            "alice", "org-a", frozenset(), tenants=frozenset({"org-a", "org-b"})
+        )
         assert agent.calls == []
         claims["jti"] = "rotated"
         allowed = await client.post(path, headers=headers, json=call)
@@ -894,3 +903,58 @@ async def test_agenttalk_cancelled_dispatch_is_not_reusable(monkeypatch: pytest.
     with pytest.raises(PermissionError):
         await child
     assert effects == ["valid"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["revoked", "tenant", "user", "agent", "session", "missing", "interaction"])
+async def test_resume_rechecks_before_recording(
+    auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A changed identity, revoked policy or mismatched suspension must not consume the reply."""
+    _configure_agent_http(auth_harness, monkeypatch, device_clients=None)
+    talk = AgentTalk.__new__(AgentTalk)
+    talk._request = _session_request(auth_harness)
+    talk.logger = MagicMock()
+    talk._turn_context = await access.authorize_protected_action(
+        talk.request, action="agent:chat", resource_name="probe"
+    )
+    suspended = SuspendedExecution(
+        interaction_id="other" if change == "interaction" else "turn",
+        user_id="bob" if change == "user" else "alice",
+        session_id="other" if change == "session" else "conversation",
+        agent_name="model",
+        bot_name="other" if change == "agent" else "probe",
+        tool_call_id="call",
+        messages=[],
+    )
+    if change == "revoked":
+        _configure_agent_http(auth_harness, monkeypatch, device_clients=None, allowed=False)
+    if change == "tenant":
+        auth_harness["state"]["scope"] = RequestScope(
+            "alice", "org-b", frozenset(), tenants=frozenset({"org-a", "org-b"})
+        )
+    manager = SimpleNamespace(
+        get_result=AsyncMock(return_value=None),
+        _load_interaction=AsyncMock(return_value=SimpleNamespace(interaction_type=InteractionType.FREE_TEXT)),
+        is_valid_respondent=AsyncMock(return_value=True),
+        receive_response=AsyncMock(),
+        _get_redis=AsyncMock(),
+    )
+    monkeypatch.setattr("parrot.human.get_default_human_manager", lambda: manager)
+    monkeypatch.setattr(
+        SuspendedExecutionStore, "load", AsyncMock(return_value=None if change == "missing" else suspended)
+    )
+    delete = AsyncMock()
+    monkeypatch.setattr(SuspendedExecutionStore, "delete", delete)
+    agent = SimpleNamespace(name="probe", session=MagicMock())
+    response = await talk._handle_hitl_resume(
+        hitl_response={"turn_id": "turn", "value": "yes"},
+        agent=agent,
+        session_id="conversation",
+        user_id="alice",
+        request_session={"user_id": "alice"},
+    )
+    assert response.status == 403
+    manager.receive_response.assert_not_awaited()
+    delete.assert_not_awaited()
+    agent.session.assert_not_called()

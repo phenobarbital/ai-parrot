@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from fnmatch import fnmatch
+from types import SimpleNamespace
 import pytest
 from parrot.auth.permission import build_principal_context
 from aiohttp import web
@@ -247,7 +248,11 @@ def view():
         _handle_hitl_resume = AgentTalk._handle_hitl_resume
         _handle_hitl_resume_inner = AgentTalk._handle_hitl_resume_inner
 
-    return _FakeView()
+    from .test_agenttalk_resume_unit import _authorized_request
+
+    talk = _FakeView()
+    talk.request = _authorized_request("test-agent")
+    return talk
 
 
 def _make_interaction(
@@ -329,7 +334,6 @@ async def test_e2e_suspend_returns_paused(manager, sus_store, fake_redis, monkey
     - hitl:interaction:{id} exists (NOT deleted by the suspend catch)
     """
     import logging
-    from types import SimpleNamespace
 
     from aiohttp import web
 
@@ -528,8 +532,9 @@ async def test_denied_identity_leaves_the_turn_resumable(manager, sus_store, fak
     session_ctx.__aenter__ = AsyncMock(side_effect=web.HTTPUnauthorized(reason="denied"))
     session_ctx.__aexit__ = AsyncMock(return_value=False)
     agent = MagicMock()
+    agent.name = "test-agent"
     agent.session = MagicMock(return_value=session_ctx)
-    identity, request = MagicMock(), MagicMock()
+    identity, request = MagicMock(), view.request
     view._session_identity = AsyncMock(return_value=identity)
     view.request = request
 
@@ -583,6 +588,7 @@ async def test_resume_skipped_when_another_outcome_wins(status, manager, sus_sto
 
     manager.receive_response = lose_the_race
     agent = MagicMock()
+    agent.name = "test-agent"
 
     with patch("parrot.human.get_default_human_manager", return_value=manager):
         response = await view._handle_hitl_resume(
@@ -686,7 +692,7 @@ async def test_resume_cross_session_rejected(manager, view):
     with patch("parrot.human.get_default_human_manager", return_value=manager):
         response = await view._handle_hitl_resume(
             hitl_response=hitl_resp,
-            agent=MagicMock(),
+            agent=SimpleNamespace(name="test-agent"),
             session_id="sess-x",
             user_id="attacker",
             request_session=bad_session,
@@ -768,6 +774,7 @@ async def test_missing_or_ambiguous_delivery_keeps_suspended_state(manager, sus_
     )
 
     agent = MagicMock()
+    agent.name = "test-agent"
     response = await view._handle_hitl_resume(
         hitl_response={"turn_id": "iid-ambiguous", "value": "yes", "delivery_id": "delivery-unknown"},
         agent=agent,
@@ -814,6 +821,7 @@ async def test_partial_response_keeps_suspended_state(manager, sus_store, fake_r
     await _record_delivery(fake_redis, interaction_id="iid-partial", delivery_id="delivery-partial")
 
     agent = MagicMock()
+    agent.name = "test-agent"
     response = await view._handle_hitl_resume(
         hitl_response={"turn_id": "iid-partial", "value": "yes", "delivery_id": "delivery-partial"},
         agent=agent,
@@ -872,6 +880,7 @@ async def test_manual_escalation_keeps_suspended_state(manager, sus_store, fake_
     )
 
     agent = MagicMock()
+    agent.name = "test-agent"
     response = await view._handle_hitl_resume(
         hitl_response={
             "turn_id": "iid-escalating",
@@ -918,6 +927,7 @@ async def test_audit_failure_before_resume_is_retryable(manager, sus_store, fake
     manager._event_journal = FailingJournal(fake_redis)
 
     agent = MagicMock()
+    agent.name = "test-agent"
     response = await view._handle_hitl_resume(
         hitl_response={
             "turn_id": "iid-audit-failure",

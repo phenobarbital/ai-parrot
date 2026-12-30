@@ -2062,19 +2062,32 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             An HTTP 200 JSON response — either the resumed ``success`` reply
             or an informational ``expired``/``already_answered`` envelope.
         """
-        # ── 0. Set current_web_session ContextVar ────────────────────────
-        # Ensures that chained multi-turn HITL (a second ask_human during
-        # resume) can resolve the web session correctly via the ContextVar.
-        # Cleared in the finally block below.
+        # Re-evaluate the resolved agent before reading or consuming a pending reply.
+        try:
+            current = await authorize_protected_action(self.request, action="agent:chat", resource_name=agent.name)
+        except web.HTTPException as error:
+            status = error.status if error.status in (401, 503) else 403
+            return web.json_response({"status": "error", "message": "Resume not authorized"}, status=status)
+        admitted = getattr(self, "_turn_context", None)
+        if current.user_id != user_id or (
+            admitted is not None and (current.user_id, current.tenant_id) != (admitted.user_id, admitted.tenant_id)
+        ):
+            return web.json_response({"status": "error", "message": "Resume not authorized"}, status=403)
+
+        gate = ToolGate(self.request, current)
         _resume_hitl_token = set_current_web_session(session_id)
         try:
-            return await self._handle_hitl_resume_inner(
-                hitl_response=hitl_response,
-                agent=agent,
-                session_id=session_id,
-                user_id=user_id,
-                request_session=request_session,
-            )
+            with protected_dispatch(current, gate):
+                response = await self._handle_hitl_resume_inner(
+                    hitl_response=hitl_response,
+                    agent=agent,
+                    session_id=session_id,
+                    user_id=user_id,
+                    request_session=request_session,
+                )
+            if gate.denial is not None:
+                return web.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+            return response
         finally:
             reset_current_web_session(_resume_hitl_token)
 
@@ -2089,7 +2102,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         """Inner implementation of _handle_hitl_resume (ContextVar already set)."""
         # Lazy imports — keep module-level free of parrot.human dependency.
         from parrot.human import get_default_human_manager as _gm  # noqa: PLC0415
-        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType  # noqa: PLC0415
+        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType, PromptState  # noqa: PLC0415
         from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
 
         # ── 1. Parse hitl_response body ──────────────────────────────────
@@ -2106,13 +2119,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             )
 
         # ── 2. Respondent from authenticated session only ─────────────────
-        respondent: str = "unknown"
-        try:
-            if request_session:
-                respondent = request_session.get("user_id", "unknown")
-        except AttributeError:
-            pass
-        if respondent == "unknown" or not respondent:
+        respondent = resolve_user_id(None, request_session)
+        if not respondent or respondent != user_id:
             self.logger.warning(
                 "AgentTalk resume: unauthenticated resume attempt for %s",
                 interaction_id,
@@ -2176,14 +2184,23 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         authorized_identity = await self._session_identity()
         redis_client = await hitl_manager._get_redis()
         sus_store = SuspendedExecutionStore(redis_client)
+        suspended = await sus_store.load(interaction_id)
+        if (
+            suspended is None
+            or suspended.interaction_id != interaction_id
+            or not session_id
+            or suspended.session_id != session_id
+            or suspended.user_id != user_id
+            or (suspended.bot_name or suspended.agent_name) != agent.name
+        ):
+            return web.json_response({"status": "error", "message": "Resume not authorized"}, status=403)
+
         authorization = nullcontext()
         if authorized_identity is not None:
-            held = await sus_store.load(interaction_id)
-            # session() evaluates an identity only when it can reach the app.
             authorization = agent.session(
                 request=self.request,
-                session_id=held.session_id if held else session_id,
-                user_id=(held.user_id if held else None) or user_id,
+                session_id=suspended.session_id,
+                user_id=suspended.user_id,
                 authorized_identity=authorized_identity,
             )
 
@@ -2207,7 +2224,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 delivery_id=hitl_response.get("delivery_id"),
             )
             try:
-                await hitl_manager.receive_response(human_response)
+                verdict = await hitl_manager.receive_response(human_response)
             except HitlAuditUnavailable:
                 self.logger.exception("AgentTalk resume: durable response receipt failed for %s", interaction_id)
                 return web.json_response(
@@ -2235,24 +2252,15 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 (bool(result.responses) or result.escalated)
                 and all(item.response_id != human_response.response_id for item in result.responses)
             )
-            if lost:
+            # A concurrent retry with an identical response_id also matches the result.
+            # Only the submission that won the manager's atomic transition may resume.
+            if lost or verdict not in (PromptState.COMPLETED, PromptState.APPROVED, PromptState.REJECTED):
                 return web.json_response(
                     {"status": "already_answered", "interaction_id": interaction_id},
                     status=200,
                 )
 
-            # ── 7. Load suspended state and resume the agent ──────────────────
-            suspended = await sus_store.load(interaction_id)
-            if suspended is None:
-                self.logger.error(
-                    "AgentTalk resume: SuspendedExecution missing for %s — " "cannot resume tool-loop",
-                    interaction_id,
-                )
-                return web.json_response(
-                    {"status": "error", "message": "suspended state not found"},
-                    status=500,
-                )
-
+            # Resume the same snapshot authorized before recording this response.
             resume_state = {
                 "session_id": suspended.session_id,
                 "messages": suspended.messages,
