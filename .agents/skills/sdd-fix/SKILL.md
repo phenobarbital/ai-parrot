@@ -7,8 +7,8 @@ description: Drain the SDD work ledger — plan-fix, claim, route to the Fast or
 
 Drain the SDD work ledger: plan a severity-ordered, file-grouped batch with
 `wikitoolkit ledger plan-fix --json`, claim the selected issues, route each group to the
-Fast lane (branch → PR) or the SDD lane (spec → tasks → worktree), close by evidence and
-release the rest. The twins never re-implement ordering, grouping or lane rules — the plan is
+Fast lane (branch → PR) or the SDD lane (spec → tasks → worktree), close by evidence once the fix is
+integrated and release the rest. The twins never re-implement ordering, grouping or lane rules — the plan is
 the contract (`planner_version` is checked before use).
 
 **Read-only ledger**: the ledger resolves to the main checkout. If a sandbox makes it read-only,
@@ -73,11 +73,18 @@ $sdd-fix ... --inline             # build every selected group in this session (
    - exactly `1`: select every issue of that group and nothing from any other group. Selection only schedules the
      members together; the per-issue claims of step 3 still decide what this session owns.
 3. **Claim** — first mint this session's actor ONCE: `ACTOR=agent:sdd-fix:<8 hex>` from
-   `od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`, and reuse that literal string for every claim, close and unclaim
+   `od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`, and reuse that literal string for every claim, binding and release
    below (a constant `agent:sdd-fix` cannot tell this session's claims from a parallel session's). Then one
    `wikitoolkit ledger claim <issue-id> --actor <ACTOR>` per issue in the group, immediately before
    executing. The plan is a snapshot; the claim is authoritative: a non-zero exit DROPS that issue and continues. Never close an
    issue merely because an earlier plan listed it. Skip groups with no successful claims; preserve the planned lane for remaining issues.
+   **Bind each claim immediately (FEAT-1031)** with the binding recipe of `$sdd-brief` step 4, keeping the binding file:
+   ```bash
+   parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <binding.json>
+   ```
+   The execution key is `inline:<run_id>` for a Fast-lane group built in this session (choose the fresh UUID
+   `<run_id>` before binding), `BRIEF-<issue-short-id>` for a delegated brief, and `<ACTOR>` otherwise. If binding
+   fails, report that claim as unbound.
    **Scope is fixed at claim time**: the issues this session claimed are its whole scope. Never widen it afterwards (a group
    sibling, a QA follow-up, "fix the whole group?") — and never offer to — without first claiming each added issue with the
    same actor; one whose claim fails belongs to another session and is dropped, never fixed or closed here.
@@ -98,9 +105,10 @@ $sdd-fix ... --inline             # build every selected group in this session (
      issue of the group, `claim_actor` = this session's `<ACTOR>`. The task carries one
      `` **Discovered-from**: `issue:<id>` `` line per claimed issue. Pass `--max-severity <group.max_severity>` and
      one `--kind <kind>` per issue kind to `parrot sdd brief write-index`. If the research floor is not met, write
-     no brief and unclaim the group's issues with that reason (step 7). Once the brief is committed and pushed,
-     run `parrot sdd launch worker <issue-short-id> --tmux --detach`. Edit no source, open no PR, close nothing:
-     the hand-off rule of step 7 applies. The rest of this bullet is the inline path.
+     no brief and withdraw the group's claims with that reason (step 7). Once the brief is committed and pushed,
+     persist `launch_pending` bindings, run `parrot sdd launch worker <issue-short-id> --tmux --detach`, then bind
+     the worker for the same claims (`handed_off`), as in `$sdd-brief` step 12. Edit no source, open no PR, close
+     nothing: the hand-off rule of step 7 applies. The rest of this bullet is the inline path.
      `parrot sdd worktree ensure --json --slug <suggested_slug> --brief-key <issue-short-id> --base-branch <base_branch>`
      plans `fix-<issue-short-id>-<suggested_slug>` off `origin/<base_branch>` and returns `<wt>`;
      `--base-branch <base_branch>` is what selects the `fix-` prefix. Edit inside `<wt>`, then test from `<wt>`:
@@ -109,11 +117,11 @@ $sdd-fix ... --inline             # build every selected group in this session (
      against the main checkout (a bare `pytest` there imports the main checkout). Commit the fix with `git -C <wt> commit`, then run
      `parrot sdd lint apply --worktree <wt> --base origin/<base_branch>` (it edits only lines you changed and
      commits them itself); read its report (`skipped`, `errors`, `residual`, `tool_error`) and re-run the
-     tests on the final post-lint HEAD,
+     tests on the final post-lint HEAD, then record, validate and prepare the closures (step 6) **before**
      `git -C <wt> push -u origin fix-<issue-short-id>-<suggested_slug>` (the tree has no
      upstream by design), then `gh pr create --base <base_branch> --title … --body …`.
-     ALWAYS a PR — there is no direct-push path. Once step 6 has closed the group's issues, reap
-     the tree: `/remove-worktree` for `fix-<issue-short-id>-<suggested_slug>`
+     ALWAYS a PR — there is no direct-push path. Once step 6 has durably prepared the group's closures (or there
+     are none to prepare), reap the tree: `/remove-worktree` for `fix-<issue-short-id>-<suggested_slug>`
      — never `--force`, never `--delete-branch` (the PR needs the remote branch). A refusal
      means something is uncommitted or unpushed: keep the tree and report it.
    - **SDD lane** (`lane == "sdd"`): if any `group.parents[].open` is true, reuse that parent spec (`$sdd-task <spec> --from-issue …` per issue);
@@ -126,40 +134,68 @@ $sdd-fix ... --inline             # build every selected group in this session (
      Every task filed for an issue MUST carry `` **Discovered-from**: `issue:<id>` `` — that link is how
      `$sdd-done` finds the issue to close. If implementation does not finish in this session, hand the claim off (step 7).
      Unless `--inline`, after `$sdd-task` launch `parrot sdd launch worker FEAT-<NNN> --tmux --detach` instead of
-     implementing here; the hand-off rule of step 7 applies.
-6. **Close** — a delegated issue is never closed here: `$sdd-done` closes it (a brief's issues only after a confirmed
-   merge; an SDD-lane feature's issues from its verified tasks). For the rest,
-   two keys, fail-closed: an issue closes only if the implementing agent asserts its id as resolved AND at least one of
-   its `files` appears in `git diff --name-only <base>...HEAD`. Then `wikitoolkit ledger close <issue-id> --reason "<what changed>"
-   --actor <ACTOR> --resolved-by commit:<sha>` (fast, the implementing commit on the pushed PR branch)
-   or `--resolved-by task:TASK-<NNN>` (SDD, a completed and validated task).
-   Capture `<base>` before implementation and check the diff from the implementing checkout.
-   Do not infer a merge or fabricate a merge SHA merely because a PR was opened.
-7. **Release** — every claimed issue that failed either key: `wikitoolkit ledger unclaim <issue-id> --reason "<why>" --actor <ACTOR>`.
-   `ledger close`/`unclaim` refuse an issue claimed by another actor (exit 1, naming the claimant): that issue is not
-   this session's — report it and leave it; never pass `--force` to get past it.
-   Run release on every exit path, including test/push/PR failures or interrupted execution.
-   If unclaim itself fails, report the issue ID and reason for recovery; do not claim success.
+     implementing here; the hand-off rule of step 7 applies. Persist `launch_pending` bindings before the launch and
+     bind the worker (`handed_off`) after it, as in `$sdd-brief` step 12.
+6. **Close** — assert, prepare, confirm. A delegated or SDD-lane issue is never closed here: `$sdd-done` prepares and
+   confirms it. For a Fast-lane group built in this session:
+   1. Create the run's ignored index, exclusively and under real directories, and never stage it:
+      `mkdir -p <wt>/sdd/state/.brief && mkdir <wt>/sdd/state/.brief/<run_id>`, then write
+      `closure.index.json` there (`set -C` before the redirect) with exactly `type: "inline"`,
+      `feature_id: "inline:<run_id>"`, `base_branch`, `claim_actor: <ACTOR>`, `ledger_issues` (the claimed issues),
+      `tasks: []` and `issue_resolutions: {}`.
+   2. Record one explicit assertion per claimed issue, `resolved`, `partial` or `deferred` (`task_ids` is empty;
+      full `commit_shas` and the `resolution_files` they changed):
+      ```bash
+      parrot sdd closeout resolve-issues --action record-resolution --worktree <wt> \
+          --index sdd/state/.brief/<run_id>/closure.index.json --resolution-file <resolution.json>
+      ```
+      A file outside the issue's `files` is valid evidence when the `reason` explains the relation; an overlap
+      without an assertion closes nothing.
+   3. Review the final diff, then validate and prepare on the final HEAD with `$sdd-done` Step 8.1 (tier `merge`,
+      this index):
+      ```bash
+      parrot sdd closeout resolve-issues --action plan --worktree <wt> \
+          --index sdd/state/.brief/<run_id>/closure.index.json --base origin/<base_branch>
+      parrot sdd closeout resolve-issues --action prepare --worktree <wt> \
+          --index sdd/state/.brief/<run_id>/closure.index.json --base origin/<base_branch> \
+          --validation-file <validation.json>
+      ```
+   4. After `gh pr create`, record the PR on the operation:
+      `parrot sdd closeout resolve-issues --action confirm --root <root> --operation <operation> --pr <number>`.
+      It reports `pending_merge` (exit 4) until the PR merges. An opened PR never closes an issue; a later
+      `--action retry --root <root>` (run on every `$sdd-done` entry) finishes it.
+7. **Release** — only the verified running supervisor may withdraw, and only before delegation:
+   ```bash
+   parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue-id> \
+       --expected-revision <lifecycle_event_id> --reason "<why>" --owner-binding <binding.json>
+   ```
+   Withdraw every claim that gets no prepared closure and no hand-off, on every exit path, including test/push/PR
+   failures or interrupted execution. A refusal (another owner, unknown identity, pending launch or closure,
+   changed revision) keeps the claim: report the issue ID and the blocker, never fall back to `ledger unclaim`,
+   never pass `--force` and never add `--reviewed-orphan` automatically. For separate recovery,
+   `--action audit-claims --root <root>` lists each claim; `release-claim` without `--owner-binding` releases only
+   a positively inactive one.
    Never leave an issue claimed silently; acknowledgement stays human-only and out of scope here.
    **SDD-lane hand-off**: an issue whose `Discovered-from` task is filed in the feature's per-spec index but not yet
-   implemented STAYS claimed and is reported as `handed off to $sdd-done <FEAT-ID>`, which closes it by the same two
-   keys once the task is verified. Release it instead when no filed task cites it.
+   implemented STAYS claimed and is reported as `handed off to $sdd-done <FEAT-ID>`, which closes it once the task is
+   verified, asserted and integrated. Release it instead when no filed task cites it.
    **Delegated hand-off (FEAT-965)**: an issue of a group handed to a detached worker STAYS claimed and is reported as
    `handed off to $sdd-done <KEY|FEAT-ID> (tmux: <session>)`, together with the recovery command for a worker that
-   dies: `wikitoolkit ledger unclaim <issue-id> --reason "<why>" --actor <ACTOR>`. Never release the claim across the
+   dies: `parrot sdd closeout resolve-issues --action audit-claims --root <root>`. Never release the claim across the
    hand-off. **Launch failure**: when `tmux` is not installed, say so and build that group inline in this session;
    on any other launch failure keep the brief (or the filed tasks) and the claim, print the exact
    `parrot sdd launch worker … --tmux --detach` command for the owner to run, and report `launch pending`. Never
    retry the launch in a loop and never start a second worker for the same key.
    **Fast-lane failure**: when tests, commit, push or `gh pr create` fails, KEEP the worktree,
-   report its path, and unclaim every issue claimed for that group. Never reap a tree whose
-   work is not on origin, and never force-push to rescue a rejected push.
+   report its path, and withdraw every claim of that group (a prepared closure makes the withdrawal refuse:
+   keep that claim and report it). Never reap a tree whose work is not on origin, and never force-push to rescue a
+   rejected push.
 
 ## Output
 Per group processed:
 - Lane used (Fast/SDD)
 - Branch/PR URL (Fast) or FEAT-ID + worktree path (SDD)
-- Issues closed with their resolved_by evidence
+- Closure operations (ID, phase, confirm command) and issues closed with their resolved_by evidence
 - Issues released with reason
 - Issues handed off to `$sdd-done <FEAT-ID>` (SDD lane)
 - Delegated groups: tmux session, `tmux attach -t <session>`, `$sdd-done <KEY|FEAT-ID>`
