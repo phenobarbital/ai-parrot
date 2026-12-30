@@ -257,9 +257,7 @@ async def prepare_closure(
                 try:
                     observed = await service.issue_expectation(row.issue_id)
                     if observed.status == "claimed":
-                        await claims.enter_async_context(
-                            store._binding_lock(row.issue_id, observed.lifecycle_event_id)
-                        )
+                        await claims.enter_async_context(store._binding_lock(row.issue_id, observed.lifecycle_event_id))
                         if await service.issue_expectation(row.issue_id) != observed:
                             row.eligible = False
                             row.reason_codes = ["claim_changed"]
@@ -659,9 +657,7 @@ async def _retry_pass(
         pending = [operation_id]
     else:
         pending = sorted(
-            operation_id
-            for operation_id, (_, receipt) in snapshot.operations.items()
-            if receipt.phase not in _TERMINAL
+            operation_id for operation_id, (_, receipt) in snapshot.operations.items() if receipt.phase not in _TERMINAL
         )
         pending.extend(sorted(set(unreadable) - set(pending)))
     receipts: list[ClosureReceipt] = []
@@ -688,9 +684,7 @@ async def retry_report(*, repo_root: Path, operation_id: str | None = None) -> l
     """
     receipts, failures = await _retry_pass(repo_root=repo_root, operation_id=operation_id)
     rows = [receipt.model_dump(mode="json") for receipt in receipts]
-    rows.extend(
-        {"operation_id": failed_id, "phase": "error", "error": str(error)} for failed_id, error in failures
-    )
+    rows.extend({"operation_id": failed_id, "phase": "error", "error": str(error)} for failed_id, error in failures)
     return sorted(rows, key=lambda row: str(row["operation_id"]))
 
 

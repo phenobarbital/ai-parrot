@@ -357,9 +357,7 @@ class TestClosureCoordinator:
             nonlocal calls
             calls += 1
             if calls == 1:
-                return GuardedMutationResult(
-                    outcome="unknown_revision", event_id=None, detail="history unavailable"
-                )
+                return GuardedMutationResult(outcome="unknown_revision", event_id=None, detail="history unavailable")
             return await original_apply(self, issue_id, **kwargs)
 
         monkeypatch.setattr(LedgerService, "apply_guarded_resolution", unavailable_once)
@@ -375,7 +373,9 @@ class TestClosureCoordinator:
         assert case.close_events()
 
     @pytest.mark.asyncio
-    async def test_retry_report_has_one_row_per_operation(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_retry_report_has_one_row_per_operation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A failed operation, a healthy operation and a corrupt entry each get their own row."""
         case = await _case(tmp_path, monkeypatch)
         first = await case.prepare()
