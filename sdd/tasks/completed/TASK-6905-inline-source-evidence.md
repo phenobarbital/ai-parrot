@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6904
@@ -506,4 +506,15 @@ Review all changed lines against the tracked references and rerun the dashboard 
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6905
+- Feature: private-sdd-research
+- Implementation SHA: f754674249e336083a921efce9b4e365faec8cea
+- Closed at (UTC): 2026-12-30T03:05:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py :: command=pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py -q :: prerequisite=unsandboxed host shell |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 465s · Tokens: n/a |

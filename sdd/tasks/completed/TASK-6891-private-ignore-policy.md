@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: none
@@ -29,6 +29,7 @@ New installations must reserve private scratch without hiding other projects’ 
 | `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | Replace the staging comment and string in GITIGNORE_BLOCK |
 | `.gitignore` | MODIFY | Consolidate state exclusions and retain the current artifacts policy |
 | `packages/ai-parrot/tests/sdd/test_installer.py` | MODIFY | Exercise the managed block in a clean foreign repository |
+| `tests/sdd_scripts/test_prune_intake.py` | MODIFY | Replace the assertion on the removed intake rule (added at review, owner-approved) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -154,4 +155,15 @@ Compare git check-ignore outcomes in this repo and an empty installed repo, incl
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6891
+- Feature: private-sdd-research
+- Implementation SHA: 37fab1f48fc3f4a5bb6498cee5638360c89be95c
+- Closed at (UTC): 2026-12-30T01:37:05+00:00
+- Fix commits: 7ca7f62932bf5dc877e44ed464699fd638177410
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_note | coder-feedback:2e9f254e0d0c0e5346f1419d; fix 7ca7f62932 updated tests/sdd_scripts/test_prune_intake.py |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: 91062 total |

@@ -464,6 +464,7 @@ SCENARIOS: dict[str, Scenario] = {
         expect_exit=_ANY_CLEAN,
         prose=("--spec <spec-path>",),
     ),
+    "check_sdd_privacy": Scenario(placeholders={"<ref>": "HEAD"}, env={"SDD_PRIVATE_TERMS": ""}),
     # FEAT-784 decision-audit gate: an unconfigured decision plane is a controlled skip/refusal (exit 0-3), never a traceback
     "check_spec_consequences": Scenario(
         prepare=_seed_feature,
@@ -830,6 +831,8 @@ def test_install_then_every_documented_helper_invocation(
     _install_all_hosts(repo, env)
     invocations = _collect_invocations(repo)
     assert invocations, "no `parrot sdd <noun> <verb>` invocations found - rewrite missing?"
+    # Cover both privacy modes independently of the commands found in the packaged docs.
+    invocations.update({("closeout", "check-privacy", "--staged"), ("closeout", "check-privacy", "--base <ref>")})
     unknown = sorted({(n, v) for n, v, _ in invocations if v not in VERBS.get(n, {})})
     assert not unknown, f"documented (noun, verb) pairs that are not in parrot.sdd.cli.VERBS: {unknown}"
     helpers = {VERBS[n][v][0] for n, v, _ in invocations}
@@ -884,6 +887,35 @@ def test_install_then_every_documented_helper_invocation(
                 f"  stderr: {result.stderr[-600:]}"
             )
     assert not failures, f"{len(failures)}/{len(invocations)} documented invocation(s) failed:\n" + "\n".join(failures)
+
+
+def test_installed_privacy_propagates_exit_codes(
+    managed_home: Path, tools_dir: Path, foreign_repo: tuple[Path, Path]
+) -> None:
+    """The installed guard propagates staged findings, published findings and Git inspection failures."""
+    repo, _ = foreign_repo
+    env = {**_env(managed_home, tools_dir), **SCENARIOS["check_sdd_privacy"].env}
+    path = repo / "artifacts/private/synthetic.txt"
+    path.parent.mkdir(parents=True)
+    path.write_text("synthetic fixture\n", encoding="utf-8")
+    _git(repo, "add", "-f", str(path.relative_to(repo)))
+
+    def run(*argv: str) -> subprocess.CompletedProcess[str]:
+        """Run the wheel's privacy verb and verify it exits without a traceback."""
+        result = subprocess.run(
+            ["parrot", "sdd", "closeout", "check-privacy", *argv], cwd=repo, env=env, capture_output=True, text=True
+        )
+        assert "Traceback" not in result.stderr, result.stderr
+        return result
+
+    staged = run("--staged")
+    assert staged.returncode == 1 and "kind=private-path" in staged.stderr, staged.stderr
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "commit", "-qm", "add synthetic fixture")
+    published = run("--base", base)
+    assert published.returncode == 1 and "kind=private-path" in published.stderr, published.stderr
+    invalid = run("--base", "refs/heads/nonexistent")
+    assert invalid.returncode == 2, invalid.stderr
 
 
 def test_installed_hook_denies_shared_environment_write(

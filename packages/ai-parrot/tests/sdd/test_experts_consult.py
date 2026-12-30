@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +56,12 @@ def _scope(projects: list[str], tags: list[str]) -> ScopeGrid:
     )
 
 
+@pytest.fixture(autouse=True)
+def _repository(tmp_path: Path) -> None:
+    """Anchor the research root inside ``tmp_path``, whatever lies above the temporary directory."""
+    (tmp_path / ".git").mkdir()
+
+
 def _doc(root: Path, body: str = "hello") -> Path:
     path = root / "sdd" / "specs" / "x.spec.md"
     path.parent.mkdir(parents=True)
@@ -68,14 +75,18 @@ async def test_consult_writes_and_marks_stale(tmp_path: Path) -> None:
     scopes = {"s1": _scope(["ai-parrot"], [])}
     reg = FakeRegistry("```json\n" + json.dumps(FINDINGS) + "\n```")
     written = await experts_cli.consult(repo_root=tmp_path, doc=doc, feature_id="FEAT-1", registry=reg, scopes=scopes)
-    assert written == [contribution_dir(tmp_path, feature_id="FEAT-1", doc_slug="x") / "e1.json"]
+    parent = contribution_dir(tmp_path, feature_id="FEAT-1", doc_slug="x")
+    assert parent == tmp_path.resolve() / ".parrot" / "research" / "FEAT-1" / "contributions"
+    assert [p.name for p in written] == ["e1.json"] and written[0].parent.parent == parent
     c = load_contribution(written[0])
     assert c.findings[0].severity == "major" and not c.stale and c.tier == "balanced"
-    # An older contribution from another expert with another digest becomes stale.
-    other = written[0].with_name("old.json")
-    save_contribution(other, c.model_copy(update={"expert": "old", "doc_digest": "zzz"}))
-    await experts_cli.consult(repo_root=tmp_path, doc=doc, feature_id="FEAT-1", registry=reg, scopes=scopes)
-    assert load_contribution(other).stale is True
+    # A later run for a changed document neither reads nor rewrites the earlier one.
+    before = written[0].read_bytes()
+    doc.write_text(doc.read_text(encoding="utf-8") + "changed\n", encoding="utf-8")
+    again = await experts_cli.consult(repo_root=tmp_path, doc=doc, feature_id="FEAT-1", registry=reg, scopes=scopes)
+    assert again[0].parent != written[0].parent
+    assert not load_contribution(again[0]).stale
+    assert written[0].read_bytes() == before
 
 
 @pytest.mark.asyncio
@@ -148,8 +159,11 @@ def test_cli_consult_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         sdd, ["experts", "consult", "--doc", str(doc), "--feature", "FEAT-9", "--root", str(tmp_path)]
     )
     assert result.exit_code == 0, result.output
-    assert (tmp_path / "sdd/state/FEAT-9/contributions/e1.json").exists()
-    assert isinstance(load_contribution(tmp_path / "sdd/state/FEAT-9/contributions/e1.json"), Contribution)
+    paths = [Path(line) for line in result.output.splitlines() if line.endswith(".json")]
+    assert len(paths) == 1
+    assert paths[0].parent.parent == tmp_path.resolve() / ".parrot/research/FEAT-9/contributions"
+    assert isinstance(load_contribution(paths[0]), Contribution)
+    assert not (tmp_path / "sdd" / "state").exists()
 
 
 @pytest.mark.asyncio
@@ -226,3 +240,144 @@ def test_consult_command_never_aborts_and_rejects_a_path_like_feature(
         )
         assert refused.exit_code == 2, (bad, refused.output)
     assert not (tmp_path.parent / "x").exists()
+
+
+def _linked_worktrees(tmp_path: Path) -> tuple[Path, list[Path]]:
+    """Build a primary checkout with two linked worktrees from Git's on-disk markers."""
+    primary = tmp_path / "primary"
+    (primary / ".git").mkdir(parents=True)
+    linked: list[Path] = []
+    for name in ("one", "two"):
+        admin = primary / ".git" / "worktrees" / name
+        admin.mkdir(parents=True)
+        (admin / "commondir").write_text("../..\n", encoding="utf-8")
+        root = tmp_path / name
+        root.mkdir()
+        (root / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+        linked.append(root)
+    return primary.resolve(), linked
+
+
+def _move_no_replace(run: Path, destination: Path) -> bool:
+    """Promote one run as the SDD commands do: never replace an existing destination."""
+    if destination.exists():
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    run.rename(destination)
+    return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("feature_id", ["FEAT-5", None])
+async def test_consult_runs_do_not_interfere(tmp_path: Path, feature_id: str | None) -> None:
+    """Parallel runs retain independent triage and digests."""
+    primary, roots = _linked_worktrees(tmp_path)
+    scopes = {"s1": _scope(["ai-parrot"], [])}
+    first, second = await asyncio.gather(
+        *(
+            experts_cli.consult(
+                repo_root=root,
+                doc=_doc(root, body),
+                feature_id=feature_id,
+                registry=FakeRegistry(json.dumps(FINDINGS)),
+                scopes=scopes,
+            )
+            for root, body in zip(roots, ("alpha", "beta"), strict=True)
+        )
+    )
+    research = primary / ".parrot" / "research"
+    parent = research / "FEAT-5" / "contributions" if feature_id else research / ".contributions" / "x.spec.md"
+    assert first[0].parent.parent == parent and second[0].parent.parent == parent
+    assert first[0].parent != second[0].parent
+    one, two = load_contribution(first[0]), load_contribution(second[0])
+    assert one.doc_digest != two.doc_digest and not one.stale and not two.stale
+
+    sibling = second[0].read_bytes()
+    triaged = CliRunner().invoke(experts_cli.experts, ["triage", str(first[0]), "f1", "confirm"])
+    assert triaged.exit_code == 0, triaged.output
+    assert load_contribution(first[0]).findings[0].status == "confirm"
+    assert second[0].read_bytes() == sibling
+
+    if feature_id:
+        return
+    promoted = research / "FEAT-5" / "contributions" / first[0].parent.name
+    assert _move_no_replace(first[0].parent, promoted)
+    assert second[0].read_bytes() == sibling
+    occupied = research / "FEAT-5" / "contributions" / second[0].parent.name
+    occupied.mkdir()
+    (occupied / "e1.json").write_text("existing", encoding="utf-8")
+    assert not _move_no_replace(second[0].parent, occupied)
+    assert second[0].read_bytes() == sibling
+    assert (occupied / "e1.json").read_text(encoding="utf-8") == "existing"
+
+
+@pytest.mark.asyncio
+async def test_no_match_and_advisory_failure_expose_no_candidates(tmp_path: Path) -> None:
+    doc = _doc(tmp_path)
+    no_match = await experts_cli.consult(
+        repo_root=tmp_path,
+        doc=doc,
+        feature_id="FEAT-6",
+        registry=FakeRegistry("[]"),
+        scopes={"s": _scope(["other"], [])},
+    )
+    assert no_match == []
+    assert not (tmp_path / ".parrot").exists()
+    failed = await experts_cli.consult(
+        repo_root=tmp_path,
+        doc=doc,
+        feature_id="FEAT-6",
+        registry=FakeRegistry("[]", fail={"e1"}),
+        scopes={"s1": _scope(["ai-parrot"], [])},
+    )
+    assert failed == []
+    assert not list((tmp_path / ".parrot").rglob("*.json"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirected", [".parrot", ".parrot/research", ".parrot/research/FEAT-7/contributions"])
+async def test_redirected_parents_are_refused(tmp_path: Path, redirected: str) -> None:
+    repo, outside = tmp_path / "repo", tmp_path / "outside"
+    outside.mkdir()
+    (repo / ".git").mkdir(parents=True)
+    doc = _doc(repo)
+    link = repo / redirected
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="contribution parent"):
+        await experts_cli.consult(
+            repo_root=repo,
+            doc=doc,
+            feature_id="FEAT-7",
+            registry=FakeRegistry("[]"),
+            scopes={"s1": _scope(["ai-parrot"], [])},
+        )
+    assert not list(outside.iterdir())
+
+
+@pytest.mark.parametrize("bad", ["..", ".", "a/b", "/abs"])
+def test_contribution_dir_rejects_unsafe_components(tmp_path: Path, bad: str) -> None:
+    with pytest.raises(ValueError, match="component"):
+        contribution_dir(tmp_path, feature_id=bad, doc_slug="x")
+    with pytest.raises(ValueError, match="component"):
+        contribution_dir(tmp_path, feature_id=None, doc_slug=bad)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", [["ok", "../up"], ["ok", ".."], ["a b", "a-b"]])
+async def test_unsafe_expert_names_write_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: list[str]
+) -> None:
+    async def _found(grid: ScopeGrid, registry: object, prompt: str) -> dict[str, list]:
+        return {name: [] for name in names}
+
+    monkeypatch.setattr(experts_cli, "_run_scope", _found)
+    with pytest.raises(ValueError, match="xpert"):
+        await experts_cli.consult(
+            repo_root=tmp_path,
+            doc=_doc(tmp_path),
+            feature_id="FEAT-8",
+            registry=FakeRegistry("[]"),
+            scopes={"s1": _scope(["ai-parrot"], [])},
+        )
+    assert not list((tmp_path / ".parrot").rglob("*.json"))

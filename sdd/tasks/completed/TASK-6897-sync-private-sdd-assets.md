@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6894, TASK-6895, TASK-6896
@@ -362,4 +362,14 @@ Run `python scripts/sdd/check_asset_sync.py --check` and compare each pair below
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6897
+- Feature: private-sdd-research
+- Implementation SHA: 482c4789faaf5720e91a4a3d8bae67ee7135ff4f
+- Closed at (UTC): 2026-12-30T11:09:23+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| verification | Verified 18 source and asset pairs byte for byte including the packaged-only Codex guide. Manifest unchanged. 34 asset tests passed. |

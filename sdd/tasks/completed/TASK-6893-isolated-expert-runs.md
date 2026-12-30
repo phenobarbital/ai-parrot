@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6888
@@ -190,4 +190,14 @@ Consult concurrently from linked checkouts with different digests, with and with
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6893
+- Feature: private-sdd-research
+- Implementation SHA: 02218547a545c601b99f9493d5bb1bb2c010810f
+- Closed at (UTC): 2026-12-30T01:10:15+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: 109794 total |

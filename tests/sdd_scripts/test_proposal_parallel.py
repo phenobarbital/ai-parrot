@@ -313,7 +313,7 @@ def test_state_parallel_optional(schema_validator):
         "started_at": "2026-10-20T12:00:00Z",
         "updated_at": "2026-10-20T12:00:00Z",
         "mode": "investigation",
-        "source": {"kind": "inline", "raw_path": "sdd/state/FEAT-123/source.md"},
+        "source": {"kind": "inline", "raw_path": ".parrot/research/FEAT-123/source.md"},
         "budget": {
             "profile": "default",
             "max_files_read": 40,
@@ -386,7 +386,7 @@ def test_state_lane_record_shape(schema_validator):
         "started_at": "2026-10-20T12:00:00Z",
         "updated_at": "2026-10-20T12:00:00Z",
         "mode": "investigation",
-        "source": {"kind": "inline", "raw_path": "sdd/state/FEAT-123/source.md"},
+        "source": {"kind": "inline", "raw_path": ".parrot/research/FEAT-123/source.md"},
         "budget": {
             "profile": "default",
             "max_files_read": 40,

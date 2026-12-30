@@ -234,14 +234,9 @@ class NeedleDelegate:
     async def extract(self, text: str, schema: Union[Type[BaseModel], Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """Not implemented for this backend; always declines with ``None``.
 
-        The spec's ``extract`` hook expects a ``needle.extract``-style call, but
-        ``sdd/state/FEAT-590/spike/decision.md`` (TASK-3624) verified only
-        ``Needle.complete()`` -- the extraction API was never exercised by the spike
-        and is not safe to guess at here (this backend's whole design principle is
-        "never invent a tool name or argument key"; guessing a schema-extraction
-        call shape is the same mistake). Declining is the deliberate, documented
-        behavior until a follow-up task verifies the real API against a live
-        engine, not a placeholder awaiting implementation.
+        TASK-3624 verified only ``Needle.complete()`` against the engine. This
+        backend declines extraction until a live check establishes the
+        schema-extraction API and its arguments.
         """
         return None
 

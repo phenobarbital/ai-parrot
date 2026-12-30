@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6900, TASK-6899
@@ -160,4 +160,14 @@ Check both event expressions, an empty secret, a removed violation and a missing
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6902
+- Feature: private-sdd-research
+- Implementation SHA: 2ab8fbc2e07d441a0921843f02e187d63980aa27
+- Closed at (UTC): 2026-12-30T02:36:02+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 58s · Tokens: n/a |

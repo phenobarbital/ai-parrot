@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6899
@@ -132,4 +132,15 @@ Exercise installed helper dispatch and both flag forms with synthetic inputs. Co
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6900
+- Feature: private-sdd-research
+- Implementation SHA: 2cab71aad40f7f54036fa68a71abbc4f8fa4f7c7
+- Closed at (UTC): 2026-12-30T02:30:25+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py::test_install_then_every_documented_helper_invocation :: command=pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py :: prerequisite=unsandboxed host (worktree push-protection and base sync); packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py::test_installed_hook_denies_shared_environment_write :: command=pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py :: prerequisite=host shell without sandbox launch markers |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 463s · Tokens: n/a |

@@ -48,11 +48,9 @@ INSTRUMENTS: frozenset[str] = frozenset({
     "parrot.agent.invoke.failure.count",
 })
 
-# Verified verbatim renderings from sdd/state/FEAT-548/verification/series-names.md
-# (TASK-3108, live TSDB capture). The OTel->Prometheus unit-insertion (e.g. the
-# USD/seconds/tokens segment) is not re-derived algorithmically here — these
-# are the real, empirically confirmed base names (before the
-# _total/_sum/_count/_bucket suffix is appended/stripped).
+# TASK-3108 verified these base names against the live Prometheus TSDB. They
+# retain OTel's observed USD/seconds/tokens unit segments before Prometheus
+# appends the _total/_sum/_count/_bucket suffixes.
 CONFIRMED_PROM_BASES: frozenset[str] = frozenset({
     "gen_ai_client_request_count",                # gen_ai.client.request.count
     "gen_ai_client_cost_USD",                      # gen_ai.client.cost.total, unit USD

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6888, TASK-6891
@@ -32,7 +32,7 @@ A suffix match accepts unrelated directories. An invalid daily invocation can al
 
 ### Verified Imports
 
-`from parrot.sdd.scripts.worktree_environment import repository_paths, research_root` (resolver from prerequisite). Existing Path and pytest, stdlib subprocess. Tests use the scripts.sdd.prune_intake forwarding module.
+`from parrot.sdd.scripts.worktree_environment import repository_paths, research_root` (resolver from prerequisite). `_directory_components_valid` from the same module (the M1 component check required by spec M2; verified at worktree_environment.py:332). Existing Path and pytest, stdlib subprocess. Tests use the scripts.sdd.prune_intake forwarding module.
 
 ### Existing Signatures to Use
 
@@ -175,4 +175,14 @@ Run from a linked subdirectory twice and verify both the common stamp and untouc
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6892
+- Feature: private-sdd-research
+- Implementation SHA: 0d9aa1ba7116dca49c481597a7be09189f214ea1
+- Closed at (UTC): 2026-12-30T02:07:50+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 · Duration: 458s · Tokens: n/a |
