@@ -2,11 +2,11 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: pending
+**Status**: blocked
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: HOTFIX-b49f3bc27d06-1
-**Assigned-to**: unassigned
+**Assigned-to**: sdd-worker
 
 ## Context
 
@@ -102,8 +102,8 @@ El dev de referencia todavía carece de AgentTalk._add_session_mcp_servers. Sess
 
 ## Acceptance Criteria
 
-- [ ] Ejecutar PATCH, guardar en un Redis de prueba aislado y recargar una nueva sesión para POST en un handler distinto. Invocar la herramienta con un transporte simulado. Verificar uso real de Redis y documentar cualquier prueba omitida.
-- [ ] Probar el mismo flujo con tool_config, gestores calientes, revocación de política entre peticiones, dos sesiones concurrentes y cambio de tenant. El gestor compartido y las herramientas OAuth permanecen intactos.
+- [x] Ejecutar PATCH, guardar en un Redis de prueba aislado y recargar una nueva sesión para POST en un handler distinto. Invocar la herramienta con un transporte simulado. Verificar uso real de Redis y documentar cualquier prueba omitida.
+- [x] Probar el mismo flujo con tool_config, gestores calientes, revocación de política entre peticiones, dos sesiones concurrentes y cambio de tenant. El gestor compartido y las herramientas OAuth permanecen intactos.
 - [ ] Simular rechazo al guardar, fallo parcial de conexión y cancelación de streaming. Comprobar respuestas de error, ausencia de éxito ficticio y cierre exactamente una vez por cliente propio. El listado y los logs no contienen secretos.
 - [ ] Pasan los comandos indicados y la revisión de lint de los archivos afectados.
 
@@ -125,4 +125,10 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 
 ## Completion Note
 
-Pendiente de implementación y verificación.
+Implementación en `509e29ffd9`, formato en `d4e1cc1dca` y guardado único de PATCH mixto en `5eb99e5be49471e96328aac1392870cf15191a0b`.
+
+Las 12 pruebas nuevas pasaron, incluidas las dos variantes sobre Redis real con claves únicas, rechazo de una escritura obsoleta, ejecución del proxy, cancelación y limpieza tras un fallo de registro. Ruff, Black y lint de SDD sin errores. Los cinco archivos de prueba del brief suman 45 éxitos, 6 fallos y 2 omisiones previstas por importación correcta. Evidencias en `artifacts/logs/b49f3bc27d06-{baseline,mixed,mixed-lint,full-lint,transport-baseline}.log`.
+
+Reuse Assessment | `ToolManager.clone` conserva los proxies y crea un registro de clientes independiente. Se excluyen los proxies obsoletos del usuario antes de restaurar.
+Decision | Se reutilizan las políticas MCP y de herramientas, `TenantToolingPolicy.resolve_mcp`, la pila de salida del turno y `disconnect_all_mcp`. Se comprueba el rechazo explícito de Navigator antes de confirmar PATCH.
+Close | Bloqueado por dos archivos fuera del alcance. En `test_mcp_restore_hook.py` el doble de la comprobación asíncrona de permisos es síncrono y los mismos seis casos fallan en la base. En `parrot/mcp/integration.py` un error de `list_tools` tras conectar deja el transporte sin cerrar antes de que el gestor registre el cliente. No se ha modificado ninguno de esos archivos.

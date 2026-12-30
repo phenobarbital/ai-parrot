@@ -39,7 +39,7 @@
       "feature_id": "BRIEF-b49f3bc27d06",
       "feature": "mcp-redis-session-persistence",
       "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
-      "status": "in-progress",
+      "status": "blocked",
       "priority": "high",
       "effort": "L",
       "depends_on": [
