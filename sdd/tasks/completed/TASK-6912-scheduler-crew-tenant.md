@@ -164,4 +164,4 @@ Covers: AC1, AC2, AC3, AC4, AC10
 **Date**: 2026-12-30
 **Notes**: resolve() takes an optional tenant; add_schedule and _execute_job pass it when set; saved executions store it. Server scheduler suite: 397 passed, 2 failed (test_models.py address_their_own_row; same two fail on origin/dev code).
 
-**Deviations from spec**: none
+**Deviations from spec**: also updated the `get_crew` stub in `packages/ai-parrot/tests/test_schedules.py`, which lacked the real method's `tenant` parameter.
