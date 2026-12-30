@@ -131,6 +131,10 @@ tests:
 - packages/ai-parrot-server/tests/handlers/test_crew_storage_errors.py
 markers: none
 
+### Test Data / Fixtures
+
+The existing `authenticated_execution_app` and `_plant_job` helpers.
+
 ---
 
 ## 5. Acceptance Criteria
