@@ -236,9 +236,7 @@ class MCPHelperHandler(BaseView):
             )
 
         if not await _is_mcp_server_permitted(self.request, req.server):
-            return self.json_response(
-                {"message": f"MCP server '{req.server}' is not permitted."}, status=403
-            )
+            return self.json_response({"message": f"MCP server '{req.server}' is not permitted."}, status=403)
         if not session_mcp.valid_account_id(req.server, factory_kwargs):
             return self.json_response(
                 {"message": f"Destination of MCP server '{req.server}' is not permitted."}, status=403
@@ -276,13 +274,9 @@ class MCPHelperHandler(BaseView):
             )
 
         if mcp_config.name != req.server and not await _is_mcp_server_permitted(self.request, mcp_config.name):
-            return self.json_response(
-                {"message": f"MCP server '{req.server}' is not permitted."}, status=403
-            )
+            return self.json_response({"message": f"MCP server '{req.server}' is not permitted."}, status=403)
         # A user-chosen destination must be public. Operator-registered servers replace the candidate.
-        if mcp_config is candidate and not await session_mcp.admit_destination(
-            req.server, factory_kwargs, candidate
-        ):
+        if mcp_config is candidate and not await session_mcp.admit_destination(req.server, factory_kwargs, candidate):
             return self.json_response(
                 {"message": f"Destination of MCP server '{req.server}' is not permitted."}, status=403
             )

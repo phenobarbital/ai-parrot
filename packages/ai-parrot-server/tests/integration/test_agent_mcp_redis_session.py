@@ -1379,9 +1379,7 @@ async def test_restore_checks_saved_destinations(
 
 
 @pytest.mark.parametrize("public_only", [True, False])
-async def test_websocket_transport_guards_user_destinations(
-    monkeypatch: pytest.MonkeyPatch, public_only: bool
-) -> None:
+async def test_websocket_transport_guards_user_destinations(monkeypatch: pytest.MonkeyPatch, public_only: bool) -> None:
     """A marked config cannot reach an internal address, literal or resolved; operator configs connect as before."""
     seen: list[str] = []
 
