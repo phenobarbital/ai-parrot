@@ -531,7 +531,10 @@ class ClosureStore:
                 if stage:
                     if not stat.S_ISDIR(_check_path(path).lstat().st_mode):
                         raise ValueError(f"invalid closure staging directory: {path}")
-                    if not _check_path(path / "manifest.json").exists() and not self._operation_dir(operation_id).exists():
+                    if (
+                        not _check_path(path / "manifest.json").exists()
+                        and not self._operation_dir(operation_id).exists()
+                    ):
                         continue
                 for attempt in range(2):
                     try:
@@ -597,7 +600,9 @@ class ClosureStore:
             now = datetime.now(timezone.utc)
             destination = self._root / "quarantine" / f"{now.strftime('%Y%m%dT%H%M%S%fZ')}-{uuid4().hex}-{path.name}"
             _mkdir_durable(destination)
-            _atomic_write_bytes(destination / "note.json", _json_bytes({"entry": entry, "reason": reason, "time": now.isoformat()}))
+            _atomic_write_bytes(
+                destination / "note.json", _json_bytes({"entry": entry, "reason": reason, "time": now.isoformat()})
+            )
             path.rename(destination / path.name)
             _fsync_directory(path.parent)
             _fsync_directory(destination)
