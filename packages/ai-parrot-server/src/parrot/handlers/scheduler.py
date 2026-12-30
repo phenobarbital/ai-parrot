@@ -35,7 +35,6 @@ _POST_OPTIONAL = (
     "misfire_grace_time",
 )
 _POST_FIELDS = _POST_REQUIRED | frozenset(_POST_OPTIONAL)
-_TENANT_SCOPED_FIELDS = frozenset({"tenant", "target_kind", "target_name", "target_id"})
 
 
 class _SchedulerErrorMixin:
@@ -184,9 +183,8 @@ class SchedulerJobsHandler(_SchedulerErrorMixin, BaseView):
                 # execution WITHOUT touching schedule_config/enabled/trigger.
                 schedule = await self.manager.run_schedule_now(schedule_id)
             else:
-                if not _TENANT_SCOPED_FIELDS.isdisjoint(payload):
-                    await self._check_tenant(payload.get("tenant"))
-                    await self._check_tenant((await self.manager.get_schedule(schedule_id)).tenant)
+                await self._check_tenant(payload.get("tenant"))
+                await self._check_tenant((await self.manager.get_schedule(schedule_id)).tenant)
                 schedule = await self.manager.update_schedule(schedule_id, payload)
             return self.json_response(
                 {"status": "success", "schedule": self.manager._serialize_job(schedule, source=schedule.backend)}

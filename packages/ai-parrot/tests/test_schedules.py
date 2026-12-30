@@ -78,7 +78,7 @@ async def test_execute_crew_job_uses_registered_crew(monkeypatch):
             self.registry = DummyRegistry()
             self._crew_entry = (crew, SimpleNamespace(crew_id="crew-alpha"))
 
-        async def get_crew(self, identifier, as_new=False, tenant=None):
+        async def get_crew(self, identifier):
             if identifier == "CrewAlpha":
                 return self._crew_entry
             return None

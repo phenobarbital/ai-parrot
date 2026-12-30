@@ -360,10 +360,15 @@ class CrewResolver:
         bot_manager = self._bot_manager_getter()
         if not bot_manager:
             return None
-        entry = await bot_manager.get_crew(name, tenant=tenant)
+        entry = await bot_manager.get_crew(name, **({"tenant": tenant} if tenant else {}))
         if not entry:
             return None
         crew, crew_def = entry[0], entry[1]
+        # A name such as "acme:sales" can reach another tenant's crew through the legacy, tenantless Redis key.
+        found_tenant = getattr(crew_def, "tenant", None) or "global"
+        if crew is not None and found_tenant != (tenant or "global"):
+            _log.warning("Crew %r belongs to tenant %r, not %r; ignoring it", name, found_tenant, tenant or "global")
+            return None
         if crew is not None:
             self._definitions[id(crew)] = crew_def
         return crew

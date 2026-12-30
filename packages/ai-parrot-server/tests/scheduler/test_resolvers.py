@@ -148,9 +148,9 @@ class TenantBotManager(StubBotManager):
 @pytest.mark.asyncio
 async def test_crew_resolver_uses_tenant() -> None:
     crews = {
-        ("acme", "sales"): (object(), SimpleNamespace(crew_id="acme-1")),
+        ("acme", "sales"): (object(), SimpleNamespace(crew_id="acme-1", tenant="acme")),
         ("global", "sales"): (object(), SimpleNamespace(crew_id="global-1")),
-        ("acme", "private"): (object(), SimpleNamespace(crew_id="acme-2")),
+        ("acme", "private"): (object(), SimpleNamespace(crew_id="acme-2", tenant="acme")),
     }
     resolver = CrewResolver(TargetRegistry(), lambda: TenantBotManager(crews=crews))
 
@@ -160,6 +160,14 @@ async def test_crew_resolver_uses_tenant() -> None:
     assert await resolver.resolve("sales") is crews[("global", "sales")][0]
     assert await resolver.resolve("private") is None
     assert await resolver.resolve("sales", tenant="other") is None
+
+
+@pytest.mark.asyncio
+async def test_crew_resolver_rejects_crew_of_another_tenant() -> None:
+    """The legacy Redis key resolves ``acme:sales`` for the default tenant; it must not run."""
+    acme = (object(), SimpleNamespace(crew_id="acme-1", tenant="acme"))
+    resolver = CrewResolver(TargetRegistry(), lambda: TenantBotManager(crews={("global", "acme:sales"): acme}))
+    assert await resolver.resolve("acme:sales") is None
 
 
 class Crew:

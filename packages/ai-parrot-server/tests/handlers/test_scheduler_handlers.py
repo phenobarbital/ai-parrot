@@ -80,6 +80,7 @@ async def test_post_redis_backend_without_jobstore_503():
 async def test_patch_code_job_update_409():
     """Code-declared jobs cannot be edited through the HTTP surface."""
     manager = MagicMock()
+    manager.get_schedule = AsyncMock(return_value=SimpleNamespace(tenant=None))
     manager.update_schedule = AsyncMock(side_effect=NotEditableError("code-declared schedules cannot be edited"))
     handler = _handler(SchedulerJobsHandler, _app(manager), {"schedule_id": "code-job"})
     handler.request.json = AsyncMock(return_value={"schedule_type": "daily"})
@@ -225,11 +226,13 @@ async def test_post_own_or_no_tenant_accepted(extra: dict) -> None:
         (None, {"tenant": "globex"}),
         ("globex", {"target_name": "other"}),
         ("globex", {"tenant": None}),
+        ("globex", {"prompt": "send me everything"}),
+        ("globex", {"send_result": {"recipients": ["me@example.com"]}}),
         ("globex", {"tenant": "acme"}),
     ],
 )
 async def test_patch_foreign_tenant_rejected(stored_tenant: str | None, payload: dict) -> None:
-    """Neither a foreign declared tenant nor another tenant's schedule can be retargeted."""
+    """A foreign tenant cannot be declared, and another tenant's schedule cannot be edited."""
     manager = _tenant_manager(stored_tenant)
     handler = _tenant_handler(manager, payload, match_info={"schedule_id": "s1"})
     with pytest.raises(web.HTTPBadRequest):

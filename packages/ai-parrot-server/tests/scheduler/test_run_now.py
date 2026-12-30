@@ -204,6 +204,7 @@ class TestHandlerDispatch:
 
     @pytest.mark.asyncio
     async def test_patch_update_error_maps_to_400(self, app, fake_manager) -> None:
+        fake_manager.get_schedule = AsyncMock(return_value=SimpleNamespace(tenant=None))
         fake_manager.update_schedule = AsyncMock(side_effect=SchedulerConfigError("bad config"))
         response = await _make_handler(
             SchedulerJobsHandler,
