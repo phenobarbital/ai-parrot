@@ -25,7 +25,6 @@ from parrot.handlers.bots import ChatbotHandler
 
 from .conftest import navigator_middleware, navigator_pdp
 
-
 def _bot(name: str, *, enabled: bool) -> SimpleNamespace:
     """Minimal BotModel-shaped stand-in for list/dict conversion.
 

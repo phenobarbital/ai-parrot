@@ -17,7 +17,6 @@ from parrot.handlers.scope import RequestScope, resolve_request_tenant
 
 from ..conftest import identify, navigator_pdp
 
-
 class _Resolver:
     """Resolver returning one fixed server-side tenant."""
 

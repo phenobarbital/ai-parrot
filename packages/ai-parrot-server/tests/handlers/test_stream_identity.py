@@ -26,7 +26,6 @@ from parrot.models.responses import AIMessage
 
 from ..conftest import identify, navigator_pdp, navigator_session
 
-
 class _Response:
     """In-memory StreamResponse substitute that avoids opening a socket."""
 

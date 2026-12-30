@@ -17,7 +17,6 @@ from parrot.tools.resolver import ToolkitEntry
 
 from .conftest import navigator_middleware, navigator_pdp
 
-
 def _manager() -> BotManager:
     """A ``BotManager`` instance bypassing ``__init__`` (no live services)."""
     manager = BotManager.__new__(BotManager)

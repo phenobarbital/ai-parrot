@@ -20,7 +20,6 @@ from parrot.handlers.stream import StreamHandler, _StreamConnection
 
 from ..conftest import identify, navigator_pdp
 
-
 class _StreamingBot:
     """Record actual stream work while yielding one deterministic chunk."""
 

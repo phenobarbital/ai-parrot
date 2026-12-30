@@ -27,7 +27,9 @@ def test_client_tenant_ignored_and_resolved_tenant_passed() -> None:
         call.func.attr
         for call in ast.walk(ast.parse(source))
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-        if any(kw.arg == "tenant" and isinstance(kw.value, ast.Name) and kw.value.id == "tenant" for kw in call.keywords)
+        if any(
+            kw.arg == "tenant" and isinstance(kw.value, ast.Name) and kw.value.id == "tenant" for kw in call.keywords
+        )
     }
     assert {"ask", "ask_stream", "_handle_stream_response", "_format_response"} <= forwarded
 

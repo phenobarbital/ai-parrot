@@ -22,7 +22,6 @@ from parrot.tools.abstract import AbstractTool, ToolResult
 
 from ..conftest import navigator_pdp, navigator_session
 
-
 class _OkTool(AbstractTool):
     async def _execute(self, **kwargs) -> ToolResult:
         return ToolResult(status="success", result="ok")
