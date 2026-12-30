@@ -177,6 +177,9 @@ No runtime symbols are imported. Existing document anchors and template usage ar
 
 ## Implementation Notes
 
+**Produced by TASK-6473.** A binding with `tmux_session` must store `tmux_pane` as the pane ID
+(`#{pane_id}`, for example `%3`); any other format reads as unknown.
+
 **Produced by TASK-6468 and TASK-6469.** The validation file's `review` reference must point to a JSON object that
 contains `head_sha` equal to the validated HEAD; planning and preparation reject any other review evidence.
 
