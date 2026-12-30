@@ -222,3 +222,13 @@ Use the test scaffolds in the per-file blueprint. Complete the assertions and fi
 ## Completion Note
 
 Pending implementation; populated by the deterministic finalizer after evidence validation.
+
+### Blocked (2026-12-30, execution 50675c76) — owner decision needed
+
+No code was written. Spec §2 makes "repository identity" part of `operation_id` and requires rejecting a wrong
+repository ID, but no document defines the string. Suggested: the resolved
+`git rev-parse --path-format=absolute --git-common-dir` path (stable across linked worktrees and their removal;
+not stable if the clone is moved). The alternative is the normalized `origin` URL.
+Second concern raised by the coder, solvable inside this task: `ExecutionEvidenceStore.put_artifact` uses a blocking
+`flock` (none without `fcntl`) and enforces no size limit, so `ClosureStore` must check limits and take its own
+nonblocking lock. Confirm that this satisfies spec §2.

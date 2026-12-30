@@ -310,3 +310,11 @@ Use the test scaffolds in the per-file blueprint. Complete the assertions and fi
 ## Completion Note
 
 Pending implementation; populated by the deterministic finalizer after evidence validation.
+
+### Blocked (2026-12-30, execution 50675c76) — owner decision needed
+
+No code was written. Spec §2 item 6 requires the hashed validation verdict to be bound to the HEAD the tests ran on.
+The verdict artifact carries the normalized verdict only; the per-task test record (`test_scope/report.py`) carries
+`head_sha` without a verdict reference and is keyed by task, so it cannot serve the inline lane.
+Decide what binds them: (a) `ClosureValidation.head_sha` + `checked_files` blob checks are sufficient, or
+(b) the host writes a verdict artifact that includes `head_sha` (name the task that produces it).
