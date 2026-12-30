@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6903
@@ -142,4 +142,14 @@ Run the real entry point without arguments and with temporary JSONL only. Captur
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6904
+- Feature: private-sdd-research
+- Implementation SHA: 5e4c2999444d68afc904c2b8f3de5096d757242e
+- Closed at (UTC): 2026-12-30T02:47:25+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 252s · Tokens: n/a |
