@@ -146,13 +146,14 @@ class Harness:
 
     async def scope(self, request: web.Request) -> RequestScope:
         """Return server-side scope, independent of JSON."""
-        return RequestScope(user_id="user", tenant=self.tenant, groups=frozenset())
+        return RequestScope(user_id=getattr(request.user, "id", "user"), tenant=self.tenant, groups=frozenset())
 
     async def authorize(self, request: web.Request, *, action: str, resource_name: str) -> PermissionContext:
         """Model per-tool denials independently of MCP policy."""
         if resource_name in self.denied:
             raise web.HTTPForbidden()
-        return PermissionContext(session=UserSession(user_id="user", tenant_id=self.tenant, roles=frozenset()))
+        user_id = getattr(request.user, "id", "user")
+        return PermissionContext(session=UserSession(user_id=user_id, tenant_id=self.tenant, roles=frozenset()))
 
     def filter_resources(self, context: Any, resource_type: Any, names: list[str], action: str) -> SimpleNamespace:
         """Model policy revocation by server name."""
@@ -350,6 +351,25 @@ async def test_restore_uses_tenant_authorized_at_admission(harness: Harness, ses
 
     assert "mcp_weather_ping" not in await _turn(harness, session)
     assert len(harness.clients) == 1
+
+
+@pytest.mark.parametrize("later_tenant", ["other", None])
+async def test_patch_and_listing_keep_admitted_tenant(
+    harness: Harness, session: SessionData, later_tenant: str | None
+) -> None:
+    """PATCH and GET must use the tenant admitted for that request even if the resolver changes."""
+    harness.app["scope_resolver"].resolve.side_effect = None
+    harness.app["scope_resolver"].resolve.return_value = RequestScope("user", later_tenant, frozenset())
+    patch = await harness.handler("PATCH", DIRECT, session)
+    assert (await patch.patch()).status == 200
+    key = handlers.session_mcp.session_mcp_key(session, harness.bot, "user", harness.tenant)
+    assert [server.name for server in handlers.session_mcp.read_servers(session, key)] == ["weather"]
+    listing = await harness.handler("GET", {}, session)
+    assert json.loads((await listing.get()).body)["mcp_servers"] == [{"name": "weather", "connected": False}]
+    harness.tenant = later_tenant
+    harness.app["scope_resolver"].resolve.return_value = RequestScope("user", "tenant", frozenset())
+    listing = await harness.handler("GET", {}, session)
+    assert json.loads((await listing.get()).body)["mcp_servers"] == []
 
 
 async def test_named_host_nested_and_clear(
@@ -1245,6 +1265,20 @@ async def test_post_refuses_stdio_for_tenants_without_side_effects(
     save.assert_not_awaited()
 
 
+@pytest.mark.parametrize("user_id,tenant", [("user", "other"), ("user", None), ("other", "tenant")])
+async def test_activation_rejects_changed_scope(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, user_id: str, tenant: str | None
+) -> None:
+    """Never use another principal or global policy after tenant admission."""
+    _http_factory(monkeypatch)
+    stores = _external_stores(monkeypatch)
+    harness.app["scope_resolver"].resolve.side_effect = None
+    harness.app["scope_resolver"].resolve.return_value = RequestScope(user_id, tenant, frozenset())
+    with pytest.raises(web.HTTPForbidden):
+        await _post_server(harness, session)
+    _assert_no_effects(harness, session, *stores)
+
+
 @pytest.mark.parametrize("error", [RuntimeError("PRIVATE"), web.HTTPForbidden()])
 async def test_post_fails_closed_when_scope_cannot_be_resolved(
     harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, error: Exception
@@ -1306,6 +1340,8 @@ async def test_other_tenant_is_not_listed_by_patch_or_active(
     assert await _active(harness, session) == ["perplexity"]
     harness.tenant = "other"
     assert await _active(harness, session) == []
+    harness.app["scope_resolver"].resolve.side_effect = None
+    harness.app["scope_resolver"].resolve.return_value = RequestScope("user", "tenant", frozenset())
     for body in ({"tools": []}, {"mcp_servers": []}):
         patch = await harness.handler("PATCH", body, session)
         response = await patch.patch()

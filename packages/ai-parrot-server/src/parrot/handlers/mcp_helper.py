@@ -178,7 +178,7 @@ class MCPHelperHandler(BaseView):
         """
         # Same gate as PATCH, before anything of the request is read.
         agent_id = self.request.match_info.get("agent_id", "")
-        await authorize_protected_action(self.request, action="agent:configure", resource_name=agent_id)
+        admitted = await authorize_protected_action(self.request, action="agent:configure", resource_name=agent_id)
 
         try:
             user_id = _get_user_id_from_handler(self)
@@ -256,9 +256,17 @@ class MCPHelperHandler(BaseView):
                 status=500,
             )
 
-        # The tenant is server-resolved, as for a chat turn; an unresolved scope fails closed.
+        # A later resolution may revoke admission, never switch the activation to another tenant.
         try:
-            tenant = (await get_scope_resolver(self.request.app).resolve(self.request)).tenant
+            scope = await get_scope_resolver(self.request.app).resolve(self.request)
+            if (
+                admitted is None
+                or user_id != admitted.user_id
+                or scope.user_id != admitted.user_id
+                or scope.tenant != admitted.tenant_id
+            ):
+                raise web.HTTPForbidden(reason="MCP authorization changed during activation")
+            tenant = admitted.tenant_id
         except web.HTTPException:
             raise
         except Exception as exc:

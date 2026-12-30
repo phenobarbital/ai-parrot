@@ -35,7 +35,7 @@ def _make_mock_request(
     req.match_info = match_info or {"agent_id": "test-agent"}
     req.json = AsyncMock(return_value=body or {})
     req.session = session or {}
-    resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(tenant=None)))
+    resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(user_id="test-user-42", tenant=None)))
     evaluator = SimpleNamespace(filter_resources=lambda context, kind, names, action: SimpleNamespace(allowed=names))
     req.app = {"scope_resolver": resolver, "abac": SimpleNamespace(evaluator=evaluator)}
     return req
@@ -45,7 +45,11 @@ def _make_mock_request(
 def _grant_access():
     """Simulate Navigator identity and PDP admission; denials are covered by the integration tests."""
     with (
-        patch("parrot.handlers.mcp_helper.authorize_protected_action", new_callable=AsyncMock),
+        patch(
+            "parrot.handlers.mcp_helper.authorize_protected_action",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(user_id="test-user-42", tenant_id=None),
+        ),
         patch("parrot.handlers.mcp_helper.filter_protected_resources", new_callable=AsyncMock),
         patch("parrot.handlers.mcp_helper.build_eval_context", new_callable=AsyncMock, return_value=object()),
     ):

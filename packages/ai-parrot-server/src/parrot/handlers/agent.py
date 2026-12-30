@@ -1705,18 +1705,15 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if isinstance(created, (int, float)) and isinstance(max_age, (int, float)) and max_age > 0:
             registry.schedule_expiry(repl_key, created + max_age)
 
-    async def _mcp_scope(self, session: Any, agent: AbstractBot, user_id: str | None) -> tuple[str, str | None]:
-        """Resolve the caller without the unrelated global skill-view fallback on tenant failure."""
-        try:
-            scope = await get_scope_resolver(self.request.app).resolve(self.request)
-        except web.HTTPException:
-            raise
-        except Exception:
-            raise web.HTTPServiceUnavailable(reason="MCP scope is unavailable") from None
-        key = session_mcp.session_mcp_key(session, agent, user_id, scope.tenant)
-        if not key or user_id != resolve_user_id(self.request, session) or user_id != scope.user_id:
+    def _mcp_scope(self, session: Any, agent: AbstractBot, user_id: str | None) -> tuple[str, str | None]:
+        """Bind PATCH and GET to the principal and tenant admitted for this request."""
+        admitted = getattr(self, "_turn_context", None)
+        if admitted is None:
+            raise web.HTTPServiceUnavailable(reason="MCP scope is unavailable")
+        key = session_mcp.session_mcp_key(session, agent, user_id, admitted.tenant_id)
+        if not key or user_id != resolve_user_id(self.request, session) or user_id != admitted.user_id:
             raise web.HTTPUnauthorized(reason="An authenticated session is required")
-        return key, scope.tenant
+        return key, admitted.tenant_id
 
     async def _authorized_mcp_servers(
         self,
@@ -1781,19 +1778,14 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         """
         if not isinstance(owner, ToolManager) or not owner.list_mcp_servers():
             return list(manager.list_tools())
-        try:
-            scope = await get_scope_resolver(self.request.app).resolve(self.request)
-        except web.HTTPException:
-            raise
-        except Exception:  # noqa: BLE001 - an unresolved caller sees no session-owned server
-            scope = None
+        admitted = getattr(self, "_turn_context", None)
         permitted = owner.clone()
         await self._shadow_refused_session_servers(
             permitted,
             owner,
             agent.tool_manager,
-            scope.tenant if scope else None,
-            user_id if scope and user_id == scope.user_id else None,
+            admitted.tenant_id if admitted else None,
+            user_id if admitted and user_id == admitted.user_id else None,
         )
         shown = set(permitted.list_tools())
         # Matched by instance: a same-name descriptor connected for this request stays listed.
@@ -1855,7 +1847,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         marker_key = f"{ref}_toolkit_overrides_rev"
         target = request_session
         if updates is not None or getattr(agent, "enable_mcp_restore", False):
-            key, tenant = await self._mcp_scope(request_session, agent, user_id)
+            key, tenant = self._mcp_scope(request_session, agent, user_id)
         if updates is not None:
             configs = await self._authorized_mcp_servers(agent, updates, tenant, user_id, writing=True)
             # Stage ordinary tools and overrides too. A failed connection or CAS must leave
@@ -3759,7 +3751,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             agent = await manager.get_bot(agent_name) if manager is not None else None
             if agent is None:
                 return self.error("Agent not found.", status=404)
-            key, tenant = await self._mcp_scope(request_session, agent, user_id)
+            key, tenant = self._mcp_scope(request_session, agent, user_id)
             descriptors = session_mcp.read_servers(request_session, key)
             configs = await self._authorized_mcp_servers(agent, descriptors, tenant, user_id) if descriptors else []
             mcp_servers_list = [{"name": cfg["name"], "connected": False} for cfg in configs]

@@ -973,6 +973,8 @@ async def test_mcp_config_filter_precedes_registration(
     """Neither standalone nor nested MCP configuration can reach registration without a grant."""
     talk, agent = _post_handler(monkeypatch, {})
     evaluator = talk.request.app["abac"].evaluator
+    evaluator.grants["agent:configure"] = {agent.name}
+    await talk._check_pbac_agent_access(agent.name, "agent:configure")
     evaluator.filter_resources = MagicMock(
         return_value=SimpleNamespace(allowed="remote" if failure == "malformed" else [])
     )
