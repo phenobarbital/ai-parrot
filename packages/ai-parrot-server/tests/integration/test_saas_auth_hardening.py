@@ -224,9 +224,13 @@ class TestStreamRoutesRejectAnonymous:
 
 class TestWsSubprotocolPreauth:
     async def test_valid_subprotocol_token_no_longer_401(
-        self, aiohttp_client, anon_app
+        self, aiohttp_client, anon_app, monkeypatch
     ):
         idp = anon_app["auth"]._idp
+        # navigator-auth rejects a token whose user it cannot load, and no such
+        # user is stored: stub the identity lookup, not the authentication.
+        get_user = AsyncMock(return_value=SimpleNamespace(user_id="tester", username="tester", groups=[]))
+        monkeypatch.setattr(idp, "get_user", get_user)
         token, _refresh, _exp, _scheme = idp.create_token(
             data={"username": "tester", "user_id": "tester"}, expiration=3600
         )
@@ -238,6 +242,7 @@ class TestWsSubprotocolPreauth:
         )
 
         assert resp.status != 401
+        get_user.assert_awaited_once_with("tester")
 
     async def test_no_credentials_still_401(self, aiohttp_client, anon_app):
         client = await aiohttp_client(anon_app)
