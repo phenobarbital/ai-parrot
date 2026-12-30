@@ -27,6 +27,9 @@ TECHNICAL_APIKEY_ROUTES: frozenset[tuple[str, str]] = frozenset()
 #: NavConfig key naming the OAuth resource identifier of this service's agent HTTP surface.
 _RESOURCE_URL_KEY = "PARROT_AUTH_RESOURCE_URL"
 
+#: NavConfig key listing the exact client ids whose resource-less device tokens the agent HTTP routes accept.
+_DEVICE_CLIENTS_KEY = "PARROT_AUTH_DEVICE_CLIENTS"
+
 #: Protected action -> (PDP resource type, scope a delegated credential needs on top of the baseline).
 _PROTECTED_ACTIONS: dict[str, tuple[ResourceType, str]] = {
     "agent:list": (ResourceType.AGENT, "read"),
@@ -201,7 +204,12 @@ async def guard_navigator_credentials(
 
 
 async def navigator_request_identity(
-    request: web.Request, *, resource: str | None, channel: str, single_tenant: str | None = None
+    request: web.Request,
+    *,
+    resource: str | None,
+    channel: str,
+    single_tenant: str | None = None,
+    device_clients: frozenset[str] = frozenset(),
 ) -> PermissionContext:
     """Require Navigator identity, resource authorization, and tenant membership.
 
@@ -214,6 +222,8 @@ async def navigator_request_identity(
         resource: The exact resource audience required for OAuth delegation.
         channel: The channel to preserve in the resulting permission context.
         single_tenant: Optional server-selected tenant for a single-tenant mount.
+        device_clients: Exact client ids, chosen by the host, whose OAuth tokens may carry the
+            resource-less ``aud="user"`` of the device flow. Empty admits none.
 
     Returns:
         A request-local permission context with session roles and token scopes.
@@ -262,7 +272,8 @@ async def navigator_request_identity(
             context_client_id = _text(_value(bearer_context, "client_id"))
             if client_id is None or not _same_identity(client_id, context_client_id):
                 raise web.HTTPUnauthorized(reason="Navigator OAuth client evidence is invalid")
-            if resource is None or not _resource_audience(claims, resource):
+            device = _value(claims, "aud") == "user" and client_id in device_clients
+            if not device and (resource is None or not _resource_audience(claims, resource)):
                 raise web.HTTPUnauthorized(reason="Navigator resource audience is invalid")
             scopes = request_token_scopes(request)
             if scopes is None:
@@ -405,7 +416,13 @@ async def _admit_protected_action(
     if action not in _PROTECTED_ACTIONS:
         raise ValueError(f"Unknown protected action: {action!r}")
     resource_type, scope = _PROTECTED_ACTIONS[action]
-    context = await navigator_request_identity(request, resource=config.get(_RESOURCE_URL_KEY) or None, channel="http")
+    listed = (config.get(_DEVICE_CLIENTS_KEY) or "").split(",")
+    context = await navigator_request_identity(
+        request,
+        resource=config.get(_RESOURCE_URL_KEY) or None,
+        channel="http",
+        device_clients=frozenset(client.strip() for client in listed if client.strip()),
+    )
     # First-party sessions carry no scopes and pass; delegated tokens need the baseline plus the action scope.
     enforce_scopes(request, *auth_conf.OAUTH_UNDECLARED_HANDLER_SCOPES, scope)
 
