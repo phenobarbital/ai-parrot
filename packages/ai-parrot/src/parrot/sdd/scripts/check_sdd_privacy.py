@@ -19,8 +19,7 @@ TERMS_FILE = Path(".parrot") / "private-terms.txt"
 TERMS_ENV = "SDD_PRIVATE_TERMS"
 
 _EMAIL_RE = re.compile(
-    r"(?<![\w.+-])([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+)@"
-    r"([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?![\w.-])"
+    r"(?<![\w.+-])([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+)@" r"([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?![\w.-])"
 )
 
 
@@ -77,7 +76,11 @@ def _is_forbidden_path(path: str) -> bool:
 
 def forbidden_paths(paths: Iterable[str]) -> list[PrivacyFinding]:
     """Check exact private names and protected path components without opening files."""
-    return [PrivacyFinding(path=path, line=0, kind="private-path", blocking=True) for path in paths if _is_forbidden_path(path)]
+    return [
+        PrivacyFinding(path=path, line=0, kind="private-path", blocking=True)
+        for path in paths
+        if _is_forbidden_path(path)
+    ]
 
 
 def _is_sdd_path(path: str) -> bool:
@@ -159,9 +162,7 @@ def scan_lines(
 def _git_bytes(worktree: Path, *arguments: str) -> bytes:
     """Run Git without exposing its stderr, paths, or arguments in an exception."""
     try:
-        completed = subprocess.run(
-            ["git", "-C", str(worktree), *arguments], capture_output=True, check=False
-        )
+        completed = subprocess.run(["git", "-C", str(worktree), *arguments], capture_output=True, check=False)
     except OSError as exc:
         raise RuntimeError("Git is unavailable") from exc
     if completed.returncode:
@@ -243,10 +244,7 @@ def _tracked_paths(worktree: Path) -> list[str]:
 
 def _with_commit(findings: Iterable[PrivacyFinding], commit: str) -> list[PrivacyFinding]:
     """Attach an originating commit while retaining only finding metadata."""
-    return [
-        PrivacyFinding(finding.path, finding.line, finding.kind, finding.blocking, commit)
-        for finding in findings
-    ]
+    return [PrivacyFinding(finding.path, finding.line, finding.kind, finding.blocking, commit) for finding in findings]
 
 
 def _report(finding: PrivacyFinding) -> None:
