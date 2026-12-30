@@ -122,6 +122,7 @@ class WorkerSample:
     # An empty mapping denotes a session with only dead panes.
     panes: Mapping[str, tuple[int, int, int, int]]
     dead_pane_ids: tuple[str, ...]
+    transcript_mtime: int | None = None  # nanoseconds
 
 
 @dataclass(frozen=True)
@@ -278,15 +279,57 @@ def _validate_row(fields: Sequence[str]) -> tuple[str, str, str, str, str, str, 
     return session_id, name, path, pane_id, dead, pid_text, activity
 
 
-def sample_workers(run: Runner, *, proc_root: Path = Path("/proc")) -> list[WorkerSample]:
+def transcript_mtime(worktree: Path, *, env: Mapping[str, str] | None = None) -> int | None:
+    """Return the newest Claude transcript mtime in nanoseconds using only file metadata.
+
+    Args:
+        worktree: Session path used to derive the Claude project directory.
+        env: Environment containing HOME. Defaults to ``os.environ``.
+
+    Returns:
+        The newest mtime, or ``None`` if there are no transcripts.
+
+    Raises:
+        OSError: A directory or transcript's metadata is unreadable.
+    """
+    values = os.environ if env is None else env
+    home = values.get("HOME")
+    if not home:
+        return None
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(worktree.resolve()))
+    pending = [Path(home) / ".claude" / "projects" / slug]
+    newest: int | None = None
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+                    elif entry.name.endswith(".jsonl"):
+                        try:
+                            info = Path(entry.path).stat()
+                        except FileNotFoundError:
+                            continue
+                        if stat.S_ISREG(info.st_mode) and (newest is None or info.st_mtime_ns > newest):
+                            newest = info.st_mtime_ns
+        except FileNotFoundError:
+            continue  # The project directory is absent, or a subdirectory disappeared.
+    return newest
+
+
+def sample_workers(
+    run: Runner, *, proc_root: Path = Path("/proc"), env: Mapping[str, str] | None = None
+) -> list[WorkerSample]:
     """Group all sdd- panes on the default server by session ID, excluding SESSION_NAME.
 
     Return [] only on a complete successful listing with no workers. Raise OSError on
-    tmux failure, timeout, malformed worker or unclassifiable row, or incomplete CPU data.
+    tmux failure, timeout, malformed worker or unclassifiable row, or incomplete CPU or transcript data.
 
     Args:
         run: Executes one argv and returns its completed process.
         proc_root: The proc filesystem root (a temporary tree in tests).
+        env: Environment used to locate Claude transcripts.
 
     Returns:
         One sample per worker session, sorted by session ID.
@@ -326,6 +369,7 @@ def sample_workers(run: Runner, *, proc_root: Path = Path("/proc")) -> list[Work
     samples: list[WorkerSample] = []
     for session_id in sorted(groups, key=lambda item: int(item[1:])):
         group = groups[session_id]
+        path = Path(group.path)
         panes: dict[str, tuple[int, int, int, int]] = {}
         for pane_id, (pid, activity) in group.panes.items():
             start = _start_ticks(proc_root, pid)
@@ -337,16 +381,19 @@ def sample_workers(run: Runner, *, proc_root: Path = Path("/proc")) -> list[Work
             WorkerSample(
                 session_id=session_id,
                 name=group.name,
-                path=Path(group.path),
+                path=path,
                 panes=panes,
                 dead_pane_ids=tuple(group.dead),
+                transcript_mtime=transcript_mtime(path, env=env),
             )
         )
     return samples
 
 
 def _stronger(first: str | None, second: str | None) -> str | None:
-    """Return the stronger of two signals: output outranks cpu, which outranks nothing."""
+    """Return the stronger signal in transcript, output, CPU order."""
+    if "transcript" in (first, second):
+        return "transcript"
     if "output" in (first, second):
         return "output"
     if "cpu" in (first, second):
@@ -362,11 +409,12 @@ def observe(
     now: float,
     elapsed: float,
 ) -> dict[str, str | None]:
-    """Fold one poll into ``last_active`` and return each worker's signal (``output``, ``cpu`` or ``None``).
+    """Fold one poll into ``last_active`` and return each worker's signal.
 
     Key both maps by session ID. Drop vanished sessions only from active tracking.
-    A new live pane or changed (PID, starttime) starts at now. For stable live panes
-    compare window activity and CPU deltas. A pane is busy when delta ticks reach
+    A new live pane, changed (PID, starttime) or changed signal source starts at now.
+    Compare transcript mtimes when both exist, or window activity when neither does.
+    Always compare CPU deltas for stable live panes. A pane is busy when delta ticks reach
     elapsed * SC_CLK_TCK * BUSY_CPU_PERCENT / 100. Read SC_CLK_TCK via os.sysconf.
     Raise OSError on clock or counter regression or nonpositive elapsed. A dead pane
     cannot signal. Keep the last non-null signal separately for status and reports.
@@ -406,16 +454,23 @@ def observe(
             continue
         prior = previous.get(sample.session_id)
         prior_panes = prior.panes if prior is not None else {}
-        restart = sample.session_id not in last_active
+        previous_mtime = prior.transcript_mtime if prior is not None else None
+        current_mtime = sample.transcript_mtime
+        had_transcript = previous_mtime is not None
+        has_transcript = current_mtime is not None
+        restart = sample.session_id not in last_active or has_transcript != had_transcript
+        use_output = not (had_transcript or has_transcript)
         signal: str | None = None
+        if had_transcript and has_transcript and current_mtime != previous_mtime:
+            signal = "transcript"
         for pane_id, (pid, start, activity, cpu) in sample.panes.items():
             before = prior_panes.get(pane_id)
             if before is None or before[0] != pid or before[1] != start:
                 restart = True
                 continue
-            if activity < before[2] or cpu < before[3]:
+            if cpu < before[3] or (use_output and activity < before[2]):
                 raise OSError(f"counter regression in pane {pane_id}")
-            if activity > before[2]:
+            if use_output and activity > before[2]:
                 pane_signal: str | None = "output"
             elif cpu - before[3] >= busy_ticks:
                 pane_signal = "cpu"
@@ -1012,10 +1067,10 @@ def _describe_workers(state: Mapping[str, object]) -> list[str]:
     return lines
 
 
-def _initial_samples(run: Runner, proc_root: Path) -> list[WorkerSample] | str:
+def _initial_samples(run: Runner, proc_root: Path, *, env: Mapping[str, str]) -> list[WorkerSample] | str:
     """Take the startup poll: the complete samples with a live worker, or why startup is refused."""
     try:
-        samples = sample_workers(run, proc_root=proc_root)
+        samples = sample_workers(run, proc_root=proc_root, env=env)
     except (OSError, UnicodeError) as exc:
         return f"incomplete worker poll: {exc}"
     if not any(sample.panes for sample in samples):
@@ -1094,7 +1149,7 @@ def _arm(
     from parrot.sdd.scripts.worker_notification import DESKTOP_KEYS
 
     directory = state_dir(values)
-    samples = _initial_samples(run, proc_root)
+    samples = _initial_samples(run, proc_root, env=values)
     if isinstance(samples, str):
         _complain(samples)
         return 2
@@ -1250,7 +1305,7 @@ def _claim(
         if not any(_owns(row, state) and row[3] == "0" and row[4] == str(own_pid) for row in rows):
             _complain("this process is not the pane of the launched watcher session")
             return None
-        samples = _initial_samples(run, proc_root)
+        samples = _initial_samples(run, proc_root, env=values)
         if isinstance(samples, str):
             _complain(samples)
             return None
@@ -1616,7 +1671,7 @@ def _watch_claimed(
         poll_started = clock()
         error = None
         try:
-            samples = sample_workers(run, proc_root=proc_root)
+            samples = sample_workers(run, proc_root=proc_root, env=env)
             now = clock()
             history.fold(samples, now=now, elapsed=now - last_poll)
         except _RUN_ERRORS as exc:
