@@ -52,6 +52,12 @@ def fake_run() -> FakeRun:
     return FakeRun()
 
 
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the supervisor's transcript lookup away from the real home directory."""
+    monkeypatch.setenv("HOME", str(tmp_path / "isolated-home"))
+
+
 @pytest.fixture
 def clock_100(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin SC_CLK_TCK to 100 so the 5 % threshold over 30 s is exactly 150 ticks."""
@@ -135,6 +141,69 @@ def test_sample_workers_keeps_only_worker_sessions(fake_run: FakeRun, tmp_path: 
     assert dead_only.panes == {}
     assert dead_only.dead_pane_ids == ("%3",)
     assert dict(other.panes) == {"%6": (300, 6000, 4000, 7)}
+
+
+def test_transcript_lookup(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve the worktree slug, scan subagents and restart on either source change."""
+    worktree = tmp_path / "work tree_v2.á"
+    worktree.mkdir()
+    session_path = tmp_path / "alias"
+    session_path.symlink_to(worktree)
+    slug = "".join(char if char.isascii() and char.isalnum() else "-" for char in str(worktree.resolve()))
+    env = {"HOME": str(tmp_path / "worker-home")}
+    project = Path(env["HOME"]) / ".claude" / "projects" / slug
+    assert supervision.transcript_mtime(session_path, env=env) is None
+    project.mkdir(parents=True)
+    assert supervision.transcript_mtime(session_path, env=env) is None
+
+    write_proc(tmp_path, 100)
+    row = pane_row("$1", "sdd-feat-a", "%1", path=str(session_path))
+    fake_run.expect(LIST_ARGV, stdout=row)
+    [without] = supervision.sample_workers(fake_run, proc_root=tmp_path, env=env)
+    assert without.transcript_mtime is None
+
+    main = project / "main.jsonl"
+    subagent = project / "session" / "subagents" / "agent.jsonl"
+    subagent.parent.mkdir(parents=True)
+    watched_files = (main, subagent, project / "unrelated.log")
+    for path, stamp in zip(watched_files, (1_000_000_001, 2_000_000_002, 3_000_000_003), strict=True):
+        path.touch()
+        supervision.os.utime(path, ns=(stamp, stamp))
+
+    fake_run.expect(LIST_ARGV, stdout=row)
+    [with_transcript] = supervision.sample_workers(fake_run, proc_root=tmp_path, env=env)
+    assert with_transcript.transcript_mtime == 2_000_000_002
+    assert supervision.transcript_mtime(session_path) is None  # The explicitly supplied HOME differs.
+
+    last_active = {"$1": 0.0}
+    for before, after, now in ((without, with_transcript, 30.0), (with_transcript, without, 60.0)):
+        assert supervision.observe(last_active, {"$1": before}, [after], now=now, elapsed=30.0) == {"$1": None}
+        assert last_active == {"$1": now}
+
+    real_stat = Path.stat
+
+    def vanished(path: Path, *, follow_symlinks: bool = True) -> supervision.os.stat_result:
+        """Simulate a transcript removed after listing and before stat."""
+        if path == subagent:
+            path.unlink()
+        return real_stat(path, follow_symlinks=follow_symlinks)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "stat", vanished)
+        assert supervision.transcript_mtime(session_path, env=env) == 1_000_000_001
+
+    def unreadable(path: Path, *, follow_symlinks: bool = True) -> supervision.os.stat_result:
+        """Simulate an inaccessible transcript independent of test-user privileges."""
+        if path == main:
+            raise PermissionError("transcript metadata is unreadable")
+        return real_stat(path, follow_symlinks=follow_symlinks)
+
+    fake_run.expect(LIST_ARGV, stdout=row)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "stat", unreadable)
+        with pytest.raises(OSError, match="transcript metadata is unreadable"):
+            supervision.sample_workers(fake_run, proc_root=tmp_path, env=env)
+    fake_run.assert_drained()
 
 
 def test_listing_forces_utf8_on_the_default_server() -> None:
@@ -346,6 +415,24 @@ def test_observe_output_signal_resets_quiet_window(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("clock_100")
+@pytest.mark.parametrize("activity", [450, 520])
+def test_redraw_does_not_reset_transcript_session(tmp_path: Path, activity: int) -> None:
+    """Ignore redraws while honoring CPU and preferring transcript progress when both occur."""
+    first = supervision.WorkerSample("$1", "sdd-a", tmp_path, {"%1": (100, 1000, 500, 0)}, (), 100)
+    redraw = supervision.WorkerSample("$1", "sdd-a", tmp_path, {"%1": (100, 1000, activity, 0)}, (), 100)
+    busy = supervision.WorkerSample("$1", "sdd-a", tmp_path, {"%1": (100, 1000, activity, 150)}, (), 100)
+    progress = supervision.WorkerSample("$1", "sdd-a", tmp_path, {"%1": (100, 1000, activity, 300)}, (), 99)
+    last_active = {"$1": 0.0}
+
+    assert supervision.observe(last_active, {"$1": first}, [redraw], now=30.0, elapsed=30.0) == {"$1": None}
+    assert supervision.all_quiet(last_active, [redraw], now=30.0, quiet_seconds=30.0)
+    assert supervision.observe(last_active, {"$1": redraw}, [busy], now=60.0, elapsed=30.0) == {"$1": "cpu"}
+    assert last_active == {"$1": 60.0}
+    assert supervision.observe(last_active, {"$1": busy}, [progress], now=90.0, elapsed=30.0) == {"$1": "transcript"}
+    assert last_active == {"$1": 90.0}
+
+
+@pytest.mark.usefixtures("clock_100")
 @pytest.mark.parametrize(("delta", "expected"), [(149, None), (150, "cpu"), (165, "cpu")])
 def test_observe_cpu_signal_resets_quiet_window(tmp_path: Path, delta: int, expected: str | None) -> None:
     """tick delta at or above 5 % of 30 s at 100 Hz (150 ticks) gives `cpu`; below gives `None`."""
@@ -397,9 +484,9 @@ def test_observe_rejects_nonpositive_elapsed(tmp_path: Path, elapsed: float) -> 
 @pytest.mark.usefixtures("clock_100")
 def test_observe_drops_vanished_and_ignores_dead_panes(tmp_path: Path) -> None:
     """Vanished sessions leave active tracking; dead-only sessions cannot signal or block."""
-    previous = {"$1": supervision.WorkerSample("$1", "sdd-a", tmp_path, {"%1": (100, 1000, 1, 0)}, ())}
+    previous = {"$1": supervision.WorkerSample("$1", "sdd-a", tmp_path, {"%1": (100, 1000, 1, 0)}, (), 100)}
     last_active = {"$1": 0.0, "$9": 0.0}
-    current = [supervision.WorkerSample("$1", "sdd-a", tmp_path, {}, ("%1",))]
+    current = [supervision.WorkerSample("$1", "sdd-a", tmp_path, {}, ("%1",), 101)]
     assert supervision.observe(last_active, previous, current, now=40.0, elapsed=40.0) == {"$1": None}
     assert last_active == {"$1": 0.0}
     assert supervision.all_quiet(last_active, current, now=40.0, quiet_seconds=30.0)
@@ -1329,7 +1416,7 @@ def run_watch(
 
 
 @pytest.mark.parametrize("phase", ["watching", "grace", "final"])
-@pytest.mark.parametrize("failure", ["workers-failed", "workers-timeout", "row", "proc", "ticks"])
+@pytest.mark.parametrize("failure", ["workers-failed", "workers-timeout", "row", "proc", "ticks", "transcript"])
 def test_incomplete_poll_inhibits_suspend(
     watch_host: Host, monkeypatch: pytest.MonkeyPatch, phase: str, failure: str
 ) -> None:
@@ -1337,6 +1424,7 @@ def test_incomplete_poll_inhibits_suspend(
     host = watch_host
     write_proc(host.proc, 100, start=5000, utime=10)
     recovery: list[float] = []
+    project = Path(host.env["HOME"]) / ".claude" / "projects" / "-repo-a"
 
     def break_poll() -> None:
         if failure == "row":
@@ -1345,6 +1433,9 @@ def test_incomplete_poll_inhibits_suspend(
             remove_proc(host.proc, 100)
         elif failure == "ticks":
             write_proc(host.proc, 100, start=5000, utime=9)
+        elif failure == "transcript":
+            project.parent.mkdir(parents=True)
+            project.touch()  # A non-directory project path is a read error, not absence.
         else:
             host.broken.add(failure)
 
@@ -1356,6 +1447,8 @@ def test_incomplete_poll_inhibits_suspend(
         assert supervision.SUSPEND_COMMAND not in host.calls
         recovery.append(host.clock.now)
         host.broken.clear()
+        if failure == "transcript":
+            project.unlink()
         host.workers = [GOOD_ROW]
         write_proc(host.proc, 100, start=5000, utime=10)
 
@@ -1420,22 +1513,35 @@ def test_watch_suspends_once_and_disarms(watch_host: Host, monkeypatch: pytest.M
     assert report.stat().st_mode & 0o777 == 0o600
 
 
-def test_watch_grace_aborts_when_worker_turns_active(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Output during grace returns to watching and resets the recorded worker's quiet time."""
+@pytest.mark.parametrize("signal", ["output", "transcript"])
+def test_watch_grace_aborts_when_worker_turns_active(
+    watch_host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], signal: str
+) -> None:
+    """Progress during grace returns to watching and resets the recorded worker's quiet time."""
     host = watch_host
+    transcript = Path(host.env["HOME"]) / ".claude" / "projects" / "-repo-a" / "main.jsonl"
+    if signal == "transcript":
+        transcript.parent.mkdir(parents=True)
+        transcript.touch()
+        supervision.os.utime(transcript, ns=(1_000_000_000, 1_000_000_000))
 
-    def output() -> None:
+    def progress() -> None:
         assert host.state()["phase"] == "grace"
-        host.workers = [pane_row("$1", "sdd-feat-a", "%1", activity="1001")]
+        if signal == "transcript":
+            supervision.os.utime(transcript, ns=(2_000_000_000, 2_000_000_000))
+        else:
+            host.workers = [pane_row("$1", "sdd-feat-a", "%1", activity="1001")]
 
     def verify() -> None:
         state = host.state()
         assert state["phase"] == "watching"
         assert state["workers"][0]["quiet_seconds"] == 0
-        assert state["workers"][0]["last_signal"] == "output"
+        assert state["workers"][0]["last_signal"] == signal
+        assert host.status() == 0
+        assert f"last signal {signal}" in capsys.readouterr().out
         assert host.cancel() == 0
 
-    host.clock.events.extend((lambda: None, output, verify))
+    host.clock.events.extend((lambda: None, progress, verify))
     assert run_watch(host, monkeypatch, grace=120) == 0
     assert supervision.SUSPEND_COMMAND not in host.calls
 
