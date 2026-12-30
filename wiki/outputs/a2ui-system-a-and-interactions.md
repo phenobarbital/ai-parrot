@@ -533,8 +533,9 @@ after navigator-svelte FEAT-1171 rendered them; the closed path is still tested 
 
 ## Section cards, head icon and note, ledger share total, split click (FEAT-1095, catalog 1.10.0)
 
-FEAT-1095 adds five independent gates in `_interactions.py`, all closed until `parrot-catalog` **1.10.0** opens them in
-one `ENABLED_FEATURES` bump and `export --write` regeneration once `navigator-svelte` renders every piece. Presentation
+FEAT-1095 adds five independent gates in `_interactions.py`. `parrot-catalog` **1.10.0** opens all five in one
+`ENABLED_FEATURES` bump and `export --write` regeneration, now that `navigator-svelte` renders every piece; the
+closed-state notes below describe a gate turned off, as the gate tests do. Presentation
 props are hand-added to the component schemas (`_head.py`, `section.py`, `datatable.py`) rather than the
 `Structured*Config` models, stripped by `offered_schema` while closed, and checked with soft findings only in
 `_conformance.py`. None of the additions accept a colour value.
