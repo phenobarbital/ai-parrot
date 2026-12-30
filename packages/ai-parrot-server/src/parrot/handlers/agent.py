@@ -1747,6 +1747,32 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     permitted.add(config.name)
         session_mcp.shadow_servers(manager, shared, set(names) - permitted)
 
+    async def _visible_tool_names(
+        self, manager: ToolManager, owner: Any, agent: AbstractBot, user_id: Optional[str]
+    ) -> list[str]:
+        """Name *manager*'s tools, leaving out session-owned MCP tools a chat turn would hide.
+
+        Args:
+            manager: The configured manager; it is not modified.
+            owner: The stored session manager that owns the clients, if any.
+            agent: The shared agent.
+            user_id: The authenticated caller.
+        """
+        if not isinstance(owner, ToolManager) or not owner.list_mcp_servers():
+            return list(manager.list_tools())
+        try:
+            scope = await get_scope_resolver(self.request.app).resolve(self.request)
+        except web.HTTPException:
+            raise
+        except Exception:  # noqa: BLE001 - an unresolved caller sees no session-owned server
+            scope = None
+        permitted = owner.clone()
+        await self._shadow_refused_session_servers(permitted, owner, agent.tool_manager, scope, user_id)
+        shown = set(permitted.list_tools())
+        # Matched by instance: a same-name descriptor connected for this request stays listed.
+        hidden = {id(owner.get_tool(name)) for name in owner.list_tools() if name not in shown}
+        return [name for name in manager.list_tools() if id(manager.get_tool(name)) not in hidden]
+
     async def _request_mcp_tools(
         self,
         stack: contextlib.AsyncExitStack,
@@ -1846,7 +1872,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     )
                 await self._restrict_configured_tools(manager)
                 if manager is not None:
-                    self._configured_tool_names = list(manager.list_tools())
+                    owner = request_session.get(manager_key) if request_session is not None else None
+                    self._configured_tool_names = await self._visible_tool_names(manager, owner, agent, user_id)
             if updates is not None:
                 # PATCH owns the commit so mixed requests cannot write before dataset authorization.
                 self._pending_mcp_changes = {k: target[k] for k in staged_keys if k in target}

@@ -355,6 +355,10 @@ class TestMCPActiveHandlerGet:
         with patch("parrot.handlers.mcp_helper._get_tool_manager", new_callable=AsyncMock) as mock_tm:
             mock_tool_manager = MagicMock()
             mock_tool_manager.list_mcp_servers.return_value = ["perplexity", "fireflies"]
+            resolved = await req.app["scope_resolver"].resolve(req)
+            config = MagicMock()
+            config._activator_tenant = resolved.tenant
+            mock_tool_manager.get_mcp_config.return_value = config
             mock_tm.return_value = mock_tool_manager
 
             response = await MCPActiveHandler.get(handler)

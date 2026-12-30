@@ -1017,3 +1017,67 @@ async def test_post_connection_error_is_not_echoed(
         await _post_server(harness, session)
     assert "failed to connect" in raised.value.text
     assert SECRET not in raised.value.text and SECRET not in caplog.text
+
+
+async def _active(harness: Harness, session: SessionData) -> list[str]:
+    """List active servers through the real GET handler."""
+    request = make_mocked_request("GET", "/chat/bot/mcp-servers/active", match_info={"agent_id": "bot"}, app=harness.app)
+    request["authenticated"] = True
+    request[SESSION_OBJECT] = session
+    response = await mcp_helper.MCPActiveHandler(request).get()
+    return json.loads(response.body)["active_servers"]
+
+
+async def test_other_tenant_is_not_listed_by_patch_or_active(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither the PATCH summary nor the active listing names another tenant's server."""
+    _http_factory(monkeypatch)
+    _external_stores(monkeypatch)
+    assert (await _post_server(harness, session)).status == 200
+    assert await _active(harness, session) == ["perplexity"]
+    harness.tenant = "other"
+    assert await _active(harness, session) == []
+    for body in ({"tools": []}, {"mcp_servers": []}):
+        patch = await harness.handler("PATCH", body, session)
+        response = await patch.patch()
+        assert response.status == 200
+        assert "mcp_perplexity_ping" not in json.loads(response.body).get("tools", [])
+    harness.clients[0].disconnect.assert_not_awaited()
+
+
+async def test_concurrent_activation_under_another_tenant_conflicts(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The activation that loses the race reports a conflict and persists nothing."""
+    _http_factory(monkeypatch)
+    stores = _external_stores(monkeypatch)
+    release, waiting = asyncio.Event(), asyncio.Event()
+
+    async def slow_vault(*args: Any) -> None:
+        if not waiting.is_set():
+            waiting.set()
+            await release.wait()
+
+    monkeypatch.setattr(mcp_helper, "store_vault_credential", slow_vault)
+    harness.tenant = "other"
+    loser = asyncio.create_task(_post_server(harness, session))
+    await waiting.wait()
+    harness.tenant = "tenant"
+    assert (await _post_server(harness, session)).status == 200
+    harness.tenant = "other"
+    release.set()
+    assert (await loser).status == 409
+    assert stores[1].await_count == 1
+
+
+async def test_vault_error_text_is_not_logged(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Vault failure logs its type only."""
+    _http_factory(monkeypatch)
+    _external_stores(monkeypatch)
+    monkeypatch.setattr(mcp_helper, "store_vault_credential", AsyncMock(side_effect=ValueError("sk-LEAKED")))
+    with pytest.raises(web.HTTPBadRequest):
+        await _post_server(harness, session)
+    assert "sk-LEAKED" not in caplog.text

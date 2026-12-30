@@ -272,10 +272,10 @@ class MCPHelperHandler(BaseView):
             try:
                 await store_vault_credential(user_id, vault_name, secret_params)
             except RuntimeError as exc:
-                logger.error("Vault unavailable for MCP activation: %s", exc)
+                logger.error("Vault unavailable for MCP activation: %s", type(exc).__name__)
                 return self.error("Encryption service unavailable.", status=500)
             except Exception as exc:
-                logger.error("Failed to store MCP secrets in Vault: %s", exc)
+                logger.error("Failed to store MCP secrets in Vault: %s", type(exc).__name__)
                 return self.error("Failed to store credentials.", status=500)
 
         # Another tenant's client is never reused: close it before activating this one.
@@ -285,7 +285,7 @@ class MCPHelperHandler(BaseView):
         # Register on the session ToolManager, bound to the activating tenant
         session_mcp.bind_activator_tenant(mcp_config, tenant)
         try:
-            tool_names: List[str] = await tool_manager.add_mcp_server(mcp_config)
+            tool_names: List[str] = await session_mcp.connect_server(tool_manager, mcp_config)
         except Exception as exc:
             # A transport error can quote credentials, including host-owned ones.
             logger.warning(
@@ -297,6 +297,14 @@ class MCPHelperHandler(BaseView):
                 f"MCP server '{req.server}' failed to connect.",
                 status=502,
             )
+
+        # A concurrent activation under another tenant may have taken the name: report it, persist nothing.
+        current = tool_manager.get_mcp_config(mcp_config.name)
+        if not tool_names and current is not None and current is not mcp_config:
+            if session_mcp.activator_tenant(current) != tenant:
+                return self.json_response(
+                    {"message": f"MCP server '{req.server}' is being activated elsewhere. Retry."}, status=409
+                )
 
         # Persist non-secret config
         persistence = MCPPersistenceService()
@@ -315,7 +323,7 @@ class MCPHelperHandler(BaseView):
             logger.warning(
                 "Failed to persist MCP config for '%s': %s",
                 req.server,
-                exc,
+                type(exc).__name__,
             )
 
         logger.info(
@@ -357,6 +365,19 @@ class MCPActiveHandler(BaseView):
         tool_manager = await _get_tool_manager(self.request, agent_id)
 
         servers = tool_manager.list_mcp_servers()
+        if servers:
+            # Only the servers the caller's current tenant activated are listed.
+            try:
+                tenant = (await get_scope_resolver(self.request.app).resolve(self.request)).tenant
+            except web.HTTPException:
+                raise
+            except Exception as exc:
+                logger.warning("Scope resolution failed for MCP listing: %s", type(exc).__name__)
+                return self.json_response({"message": "Scope resolution is unavailable."}, status=503)
+            servers = [
+                name for name in servers
+                if session_mcp.activator_tenant(tool_manager.get_mcp_config(name)) == tenant
+            ]
         return self.json_response({
             "agent_id": agent_id,
             "active_servers": servers,
