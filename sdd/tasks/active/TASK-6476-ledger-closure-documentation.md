@@ -173,7 +173,8 @@ Preserve valid frontmatter and the existing page title; follow sdd/templates/tec
 - [ ] `wiki/sdd-tooling/sdd/ledger-fix-groups.md` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 - [ ] `wiki/sdd-tooling/sdd/delegated-fix-lane.md` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
-**Added after code review:** Document `supersede` and the closeout ownership rule (ten actions, not nine).
+**Added after code review:** Document `supersede` and the closeout ownership rule (ten actions, not nine): a claimed
+issue needs a claim binding for the index `feature_id`; unbound claims, including older ones, are refused.
 
 ## Acceptance Criteria
 

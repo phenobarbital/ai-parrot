@@ -163,7 +163,8 @@ class TestClosureWorkflowContract:
 - [ ] `packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 - [ ] `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 
-**Added after code review:** The action list now includes `supersede` (ten actions).
+**Added after code review:** The action list now includes `supersede` (ten actions). Closeout refuses every claimed
+issue without a binding for the index `feature_id`, so SDD-lane claims bind as `FEAT-<NNN>`.
 
 ## Acceptance Criteria
 

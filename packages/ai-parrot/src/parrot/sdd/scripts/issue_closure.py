@@ -198,10 +198,8 @@ async def _require_claim_owner(
     try:
         binding, _ = await asyncio.to_thread(store._read_binding, store._claim_path(issue_id, revision))
     except FileNotFoundError:
-        if not actor:
-            raise ValueError("claim_owner_unverified") from None
-        return
-    # Actor names such as agent:sdd-brief are shared, so a binding for another execution wins.
+        raise ValueError("claim_owner_unverified") from None
+    # A matching actor name is not proof on its own: only the binding names the execution that claimed.
     if binding.expectation != expected or binding.execution_key != intent.feature_key:
         raise ValueError("claim_bound_elsewhere")
 

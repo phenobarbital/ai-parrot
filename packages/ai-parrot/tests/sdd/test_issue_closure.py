@@ -159,7 +159,9 @@ class _Case:
         ]
 
 
-async def _case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inline: bool = False) -> _Case:
+async def _case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inline: bool = False, bound_to: str | None = "FEAT-900"
+) -> _Case:
     """Create an isolated host, a bare remote and an explicit resolution candidate."""
     monkeypatch.delenv("PARROT_SDD_SANDBOX_BACKEND", raising=False)
     monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
@@ -218,7 +220,10 @@ async def _case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inline: bool
         index["type"] = "inline"
     name = f"sdd/state/.brief/{_INLINE[7:]}/closure.index.json" if inline else "sdd/tasks/index/test.json"
     index_path = _write(worktree, name, json.dumps(index))
-    return _Case(repo, worktree, remote, service, issue, excluded, base, head, index_path, _validation(worktree, head))
+    case = _Case(repo, worktree, remote, service, issue, excluded, base, head, index_path, _validation(worktree, head))
+    if bound_to and not inline:
+        await _bind(case, await service.issue_expectation(issue), bound_to)
+    return case
 
 
 def _fake_pr(monkeypatch: pytest.MonkeyPatch, head: str, integration: str, problem: str = "") -> None:
@@ -478,7 +483,7 @@ def _set_claim_actor(case: _Case, actor: str | None) -> None:
     case.index_path.write_text(json.dumps(index), encoding="utf-8")
 
 
-def _bind(case: _Case, expected, execution_key: str) -> None:
+async def _bind(case: _Case, expected, execution_key: str) -> None:
     """Persist one claim binding for the current claim revision."""
     binding = ClaimBinding(
         issue_id=case.issue,
@@ -492,13 +497,14 @@ def _bind(case: _Case, expected, execution_key: str) -> None:
         tmux_pane=None,
         phase="running",
     )
-    asyncio.run(case.store.bind_claim(binding, expected_binding_hash=None))
+    await case.store.bind_claim(binding, expected_binding_hash=None)
 
 
 @pytest.mark.parametrize(
     ("claim_actor", "bound_to", "reason"),
     [
         (None, None, "claim_owner_unverified"),
+        (_ACTOR, None, "claim_owner_unverified"),
         (None, "FEAT-900", None),
         (None, "FEAT-901", "claim_bound_elsewhere"),
         (_ACTOR, "FEAT-901", "claim_bound_elsewhere"),
@@ -508,11 +514,9 @@ def _bind(case: _Case, expected, execution_key: str) -> None:
 def test_closeout_takes_only_its_own_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim_actor: str | None, bound_to: str | None, reason: str | None
 ) -> None:
-    """issue:d992b81fbdd3: a claimed issue needs a matching actor or a binding for this feature."""
-    case = asyncio.run(_case(tmp_path, monkeypatch))
+    """issue:d992b81fbdd3: a claimed issue needs a binding for this feature and no conflicting actor."""
+    case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=bound_to))
     _set_claim_actor(case, claim_actor)
-    if bound_to:
-        _bind(case, asyncio.run(case.service.issue_expectation(case.issue)), bound_to)
     receipt = asyncio.run(case.prepare())
     intent, _ = asyncio.run(case.store.load(receipt.operation_id))
     if reason is None:

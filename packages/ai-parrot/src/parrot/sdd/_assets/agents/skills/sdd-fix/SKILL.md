@@ -83,7 +83,9 @@ $sdd-fix ... --inline             # build every selected group in this session (
    parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <binding.json>
    ```
    The execution key is `inline:<run_id>` for a Fast-lane group built in this session (choose the fresh UUID
-   `<run_id>` before binding), `BRIEF-<issue-short-id>` for a delegated brief, and `<ACTOR>` otherwise. If binding
+   `<run_id>` before binding) and `BRIEF-<issue-short-id>` for a delegated brief. For an SDD-lane group it is
+   `FEAT-<NNN>`: bind those claims as soon as that id is reserved (or the reused parent's `feature_id` is known),
+   not right after the claim. Closeout takes a claimed issue only from the execution its binding names. If binding
    fails, report that claim as unbound.
    **Scope is fixed at claim time**: the issues this session claimed are its whole scope. Never widen it afterwards (a group
    sibling, a QA follow-up, "fix the whole group?") — and never offer to — without first claiming each added issue with the

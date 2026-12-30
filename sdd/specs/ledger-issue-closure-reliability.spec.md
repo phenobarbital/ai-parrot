@@ -270,9 +270,9 @@ that retires a `prepared` or `pending_merge` operation that will never merge, re
 it fetches the intended base first and refuses when the head (or the PR given with `--pr`) is merged, when the base
 already holds every checked file, or when the remote cannot be read. It cannot detect a squash merge whose files
 changed again if no PR number is known. No workflow runs it automatically. A pending operation holds a claim only
-for the exact lifecycle revision in its expectations. Outside the inline lane, preparation takes a claimed issue
-only with a matching `claim_actor` or a claim binding for that revision; a binding whose `execution_key` is not the
-index `feature_id` refuses it even when the actor matches.
+for the exact lifecycle revision in its expectations. Preparation takes a claimed issue only with a claim binding
+for that revision whose `execution_key` is the index `feature_id`; a `claim_actor`, when present, must also match
+but is not proof on its own. An SDD-lane group therefore binds with its `FEAT-<NNN>` id.
 
 All actions produce one JSON report. Mutation actions accept `--dry-run`, which performs no writes, fetches,
 pins, claims, Jira updates or outbox delivery; unavailable local proof is reported, not manufactured.
