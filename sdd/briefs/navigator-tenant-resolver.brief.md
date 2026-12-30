@@ -32,7 +32,7 @@ En dev, `packages/ai-parrot-server/src/parrot/handlers/scope.py:155` solo elige 
 
 RequestScope añade automáticamente el tenant recibido a sus pertenencias en `packages/ai-parrot-server/src/parrot/handlers/scope.py:88`. Validar contra ese resultado sería circular. El issue relacionado `issue:0c17fd78ba82` documenta cómo reemplazar el tenant puede arrastrar pertenencias anteriores. Los consumidores de Studio y los permisos de lectura comparten este contrato. Conservar los resolvers que ya aporta el host y los indicadores de permisos.
 
-Base de publicación dev. Para comprobar el flujo de autorización completo, actualizar la rama con dev tras la integración de FEAT-1089 y volver a localizar las referencias. No copiar los cambios de su worktree.
+Base de publicación dev. Implementar y probar con FEAT-1089 ya integrada en esta rama local. Revalidar los cambios sobre dev antes de publicar.
 
 ## Decisions
 
@@ -47,7 +47,7 @@ Base de publicación dev. Para comprobar el flujo de autorización completo, act
 
 ## Validation commands
 
-Ejecutar tras integrar FEAT-1089, con el entorno compartido activo y los directorios src de ai-parrot-server y ai-parrot del worktree en PYTHONPATH. Guardar los registros en `artifacts/logs/`.
+Validar ahora sobre la revisión local 9b774ce9f4 de FEAT-1089, con el entorno compartido activo y los directorios src de ai-parrot-server y ai-parrot del worktree en PYTHONPATH. Guardar los registros en `artifacts/logs/`.
 
 - `pytest packages/ai-parrot-server/tests/handlers/test_navigator_tenant_resolver.py -q`
 - `pytest packages/ai-parrot-server/tests/handlers/test_request_scope.py -q`
