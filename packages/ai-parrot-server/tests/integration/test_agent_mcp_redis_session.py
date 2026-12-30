@@ -927,8 +927,10 @@ async def _post_server(harness: Harness, session: SessionData | None, user: Any 
 async def _delete_server(harness: Harness, session: SessionData | None, user: Any = None) -> web.Response:
     """Deactivate the helper through the decorated DELETE handler."""
     request = make_mocked_request(
-        "DELETE", "/chat/bot/mcp-servers/perplexity",
-        match_info={"agent_id": "bot", "server_name": "perplexity"}, app=harness.app,
+        "DELETE",
+        "/chat/bot/mcp-servers/perplexity",
+        match_info={"agent_id": "bot", "server_name": "perplexity"},
+        app=harness.app,
     )
     request["authenticated"] = True
     request[SESSION_OBJECT] = session
@@ -946,9 +948,14 @@ async def test_helper_post_delete_use_authenticated_identity(
     vault, save = _external_stores(monkeypatch)
     remove = AsyncMock(return_value=True)
     delete_vault = AsyncMock()
-    monkeypatch.setattr(mcp_helper, "MCPPersistenceService", lambda: SimpleNamespace(
-        save_user_mcp_config=save, remove_user_mcp_config=remove,
-    ))
+    monkeypatch.setattr(
+        mcp_helper,
+        "MCPPersistenceService",
+        lambda: SimpleNamespace(
+            save_user_mcp_config=save,
+            remove_user_mcp_config=remove,
+        ),
+    )
     monkeypatch.setattr(mcp_helper, "delete_vault_credential", delete_vault)
     user = SimpleNamespace(id="identity-user")
     assert (await _post_server(harness, session, user)).status == 200
@@ -971,9 +978,14 @@ async def test_helper_post_delete_without_identity_have_no_effects(
     vault, save = _external_stores(monkeypatch)
     remove = AsyncMock()
     delete_vault = AsyncMock()
-    monkeypatch.setattr(mcp_helper, "MCPPersistenceService", lambda: SimpleNamespace(
-        save_user_mcp_config=save, remove_user_mcp_config=remove,
-    ))
+    monkeypatch.setattr(
+        mcp_helper,
+        "MCPPersistenceService",
+        lambda: SimpleNamespace(
+            save_user_mcp_config=save,
+            remove_user_mcp_config=remove,
+        ),
+    )
     monkeypatch.setattr(mcp_helper, "delete_vault_credential", delete_vault)
     with pytest.raises(web.HTTPUnauthorized):
         await _post_server(harness, session, user)
