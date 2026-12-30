@@ -38,7 +38,6 @@ Two testing strategies are used, matched to what each row needs:
   ``resolve_session_tenant`` and the class-level decorators work in
   isolation — this suite proves they compose correctly end-to-end.
 """
-
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
@@ -136,7 +135,9 @@ def authenticated_app(monkeypatch):
     async def _fake_get_session(request, new=False):
         return request.app["_test_session"]
 
-    monkeypatch.setattr("navigator_auth.decorators.get_session", _fake_get_session)
+    monkeypatch.setattr(
+        "navigator_auth.decorators.get_session", _fake_get_session
+    )
 
     app = web.Application(middlewares=[_mark_authenticated])
     app["_test_session"] = _FakeSession()
@@ -202,7 +203,9 @@ class TestStreamRoutesRejectAnonymous:
             ("get", "/bots/bot-1/stream/ws"),
         ],
     )
-    async def test_stream_route_rejects_anonymous(self, aiohttp_client, anon_app, method, path):
+    async def test_stream_route_rejects_anonymous(
+        self, aiohttp_client, anon_app, method, path
+    ):
         client = await aiohttp_client(anon_app)
         resp = await client.request(method, path, json={"prompt": "hi"})
         assert resp.status in (401, 403), f"{method.upper()} {path} -> {resp.status}"
@@ -248,7 +251,9 @@ class TestWsSubprotocolPreauth:
 
         assert resp.status == 401
 
-    async def test_other_routes_unaffected_by_subprotocol_header(self, aiohttp_client, anon_app):
+    async def test_other_routes_unaffected_by_subprotocol_header(
+        self, aiohttp_client, anon_app
+    ):
         client = await aiohttp_client(anon_app)
 
         resp = await client.post(
@@ -290,7 +295,9 @@ class TestBodyTenantIgnored:
         assert resp.status == 200
         authenticated_app["bot_manager"].list_crews.assert_called_with(tenant="acme")
 
-    async def test_conflicting_declared_tenant_rejected(self, aiohttp_client, authenticated_app):
+    async def test_conflicting_declared_tenant_rejected(
+        self, aiohttp_client, authenticated_app
+    ):
         _set_session(authenticated_app, {"tenant_id": "acme"})
         client = await aiohttp_client(authenticated_app)
 
@@ -307,7 +314,9 @@ class TestBodyTenantIgnored:
 class TestNoGlobalDefaultInSaasMode:
     """flag true + session without tenant -> 403, never "global"."""
 
-    async def test_unresolvable_tenant_403_in_saas_mode(self, aiohttp_client, authenticated_app, monkeypatch):
+    async def test_unresolvable_tenant_403_in_saas_mode(
+        self, aiohttp_client, authenticated_app, monkeypatch
+    ):
         monkeypatch.setattr(conf, "PARROT_SAAS_MODE", True)
         _set_session(authenticated_app, {})  # no tenant_id, no programs
         client = await aiohttp_client(authenticated_app)
@@ -344,9 +353,13 @@ class TestV1BearerSchemeRejects:
         register_openai_compat_routes(app.router)
         return app
 
-    async def test_chat_completions_without_bearer_401(self, aiohttp_client, openai_compat_app):
+    async def test_chat_completions_without_bearer_401(
+        self, aiohttp_client, openai_compat_app
+    ):
         client = await aiohttp_client(openai_compat_app)
-        resp = await client.post("/v1/chat/completions/some-session", json={"messages": []})
+        resp = await client.post(
+            "/v1/chat/completions/some-session", json={"messages": []}
+        )
         assert resp.status == 401
 
     async def test_models_without_bearer_401(self, aiohttp_client, openai_compat_app):
@@ -396,7 +409,9 @@ class TestWsUserGated:
 
 
 class TestCrewPutTenantIsolation:
-    async def test_declared_tenant_mismatch_rejected(self, aiohttp_client, authenticated_app):
+    async def test_declared_tenant_mismatch_rejected(
+        self, aiohttp_client, authenticated_app
+    ):
         _set_session(authenticated_app, {"tenant_id": "acme"})
         client = await aiohttp_client(authenticated_app)
 
@@ -407,7 +422,9 @@ class TestCrewPutTenantIsolation:
 
         assert resp.status == 400
 
-    async def test_creates_under_session_tenant_when_body_omits_tenant(self, aiohttp_client, authenticated_app):
+    async def test_creates_under_session_tenant_when_body_omits_tenant(
+        self, aiohttp_client, authenticated_app
+    ):
         _set_session(authenticated_app, {"tenant_id": "acme"})
         authenticated_app["bot_manager"].add_crew = AsyncMock()
         client = await aiohttp_client(authenticated_app)
@@ -421,12 +438,16 @@ class TestCrewPutTenantIsolation:
         persisted_def = call_args.args[2]
         assert persisted_def.tenant == "acme"
 
-    async def test_creates_under_session_tenant_when_body_tenant_matches(self, aiohttp_client, authenticated_app):
+    async def test_creates_under_session_tenant_when_body_tenant_matches(
+        self, aiohttp_client, authenticated_app
+    ):
         _set_session(authenticated_app, {"tenant_id": "acme"})
         authenticated_app["bot_manager"].add_crew = AsyncMock()
         client = await aiohttp_client(authenticated_app)
 
-        resp = await client.put("/api/v1/crew", json={"name": "my-crew", "agents": [], "tenant": "acme"})
+        resp = await client.put(
+            "/api/v1/crew", json={"name": "my-crew", "agents": [], "tenant": "acme"}
+        )
 
         assert resp.status == 201
         body = await resp.json()
@@ -460,7 +481,9 @@ def authenticated_execution_app(monkeypatch):
     async def _fake_get_session(request, new=False):
         return request.app["_test_session"]
 
-    monkeypatch.setattr("navigator_auth.decorators.get_session", _fake_get_session)
+    monkeypatch.setattr(
+        "navigator_auth.decorators.get_session", _fake_get_session
+    )
 
     app = web.Application(middlewares=[_mark_authenticated])
     app["_test_session"] = _FakeSession()
@@ -479,7 +502,9 @@ def _plant_job(app: web.Application, *, job_id: str, tenant: str, status=None):
 
     from parrot.handlers.crew.models import JobStatus
 
-    job = app["_job_manager"].create_job(job_id=job_id, obj_id="some-crew", query="hi", execution_mode="sequential")
+    job = app["_job_manager"].create_job(
+        job_id=job_id, obj_id="some-crew", query="hi", execution_mode="sequential"
+    )
     job.metadata["tenant"] = tenant
     job.status = status or JobStatus.COMPLETED
     if job.status == JobStatus.COMPLETED:
@@ -502,7 +527,9 @@ class TestExecutionHandlerTenantIsolation:
         yield jm
         CrewExecutionHandler._active_crews.clear()
 
-    async def test_get_detail_cross_tenant_hidden(self, aiohttp_client, authenticated_execution_app):
+    async def test_get_detail_cross_tenant_hidden(
+        self, aiohttp_client, authenticated_execution_app
+    ):
         job = _plant_job(authenticated_execution_app, job_id="job-1", tenant="acme")
         _set_session(authenticated_execution_app, {"tenant_id": "beta"})
         client = await aiohttp_client(authenticated_execution_app)
@@ -511,7 +538,9 @@ class TestExecutionHandlerTenantIsolation:
 
         assert resp.status == 404
 
-    async def test_get_detail_same_tenant_allowed(self, aiohttp_client, authenticated_execution_app):
+    async def test_get_detail_same_tenant_allowed(
+        self, aiohttp_client, authenticated_execution_app
+    ):
         job = _plant_job(authenticated_execution_app, job_id="job-2", tenant="acme")
         _set_session(authenticated_execution_app, {"tenant_id": "acme"})
         client = await aiohttp_client(authenticated_execution_app)
@@ -520,7 +549,9 @@ class TestExecutionHandlerTenantIsolation:
 
         assert resp.status == 200
 
-    async def test_active_jobs_list_excludes_other_tenants(self, aiohttp_client, authenticated_execution_app):
+    async def test_active_jobs_list_excludes_other_tenants(
+        self, aiohttp_client, authenticated_execution_app
+    ):
         from parrot.handlers.crew.models import JobStatus
 
         _plant_job(
@@ -546,7 +577,9 @@ class TestExecutionHandlerTenantIsolation:
         assert "job-mine" in job_ids
         assert "job-not-mine" not in job_ids
 
-    async def test_patch_cross_tenant_hidden(self, aiohttp_client, authenticated_execution_app):
+    async def test_patch_cross_tenant_hidden(
+        self, aiohttp_client, authenticated_execution_app
+    ):
         job = _plant_job(authenticated_execution_app, job_id="job-3", tenant="acme")
         _set_session(authenticated_execution_app, {"tenant_id": "beta"})
         client = await aiohttp_client(authenticated_execution_app)
@@ -555,7 +588,9 @@ class TestExecutionHandlerTenantIsolation:
 
         assert resp.status == 404
 
-    async def test_patch_same_tenant_allowed(self, aiohttp_client, authenticated_execution_app):
+    async def test_patch_same_tenant_allowed(
+        self, aiohttp_client, authenticated_execution_app
+    ):
         job = _plant_job(authenticated_execution_app, job_id="job-4", tenant="acme")
         _set_session(authenticated_execution_app, {"tenant_id": "acme"})
         client = await aiohttp_client(authenticated_execution_app)
@@ -564,7 +599,9 @@ class TestExecutionHandlerTenantIsolation:
 
         assert resp.status == 200
 
-    async def test_put_interact_cross_tenant_hidden(self, aiohttp_client, authenticated_execution_app):
+    async def test_put_interact_cross_tenant_hidden(
+        self, aiohttp_client, authenticated_execution_app
+    ):
         job = _plant_job(authenticated_execution_app, job_id="job-5", tenant="acme")
         _set_session(authenticated_execution_app, {"tenant_id": "beta"})
         client = await aiohttp_client(authenticated_execution_app)
