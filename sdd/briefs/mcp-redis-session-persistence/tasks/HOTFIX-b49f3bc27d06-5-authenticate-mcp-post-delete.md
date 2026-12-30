@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: HOTFIX-b49f3bc27d06-4
@@ -73,9 +73,9 @@ Ningún código asigna `_session` a estas vistas. `BaseView.session` sin el deco
 
 ## Acceptance Criteria
 
-- [ ] POST y DELETE funcionan para un usuario autenticado sin asignar atributos de la vista a mano.
-- [ ] El id usado en Vault y persistencia es el de `resolve_user_id`, también cuando difiere del `user_id` de la sesión.
-- [ ] Sin usuario resoluble, POST y DELETE responden 401 sin Vault, sin persistencia y sin tocar clientes.
+- [x] POST y DELETE funcionan para un usuario autenticado sin asignar atributos de la vista a mano.
+- [x] El id usado en Vault y persistencia es el de `resolve_user_id`, también cuando difiere del `user_id` de la sesión.
+- [x] Sin usuario resoluble, POST y DELETE responden 401 sin Vault, sin persistencia y sin tocar clientes.
 - [ ] Pasan los comandos indicados.
 
 ## Validation Commands
@@ -94,4 +94,10 @@ Implementar en el sub-worktree asignado. Verificar rutas y firmas antes de edita
 
 ## Completion Note
 
-(pendiente)
+Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 223 s · Tokens: n/a. Entrega integrada en `5b083d4fa3`; corrección de revisión en `5419112316`.
+
+La corrección de revisión queda fuera del alcance original: al desaparecer el 401, POST permitía a un usuario sin tenant ejecutar comandos en el servidor mediante parámetros no declarados (`command`, `args`). Ahora POST solo acepta los parámetros declarados en el catálogo. El revisor lo comprobó de nuevo.
+
+Validación merge sobre `5419112316`: `failed` con 26 fallos, todos presentes en la ejecución anterior de la tarea 4 (los ficheros sin cambios ya en verde se omitieron). El criterio 4 queda sin marcar por ellos.
+
+Límites conocidos: POST sin filtro PBAC (`issue:1812e7081f0b`), SSRF en destinos declarados (`issue:c18f1cca282f`), DELETE con nombre distinto del slug (`issue:2260e96b14e7`), secretos websocket en claro y restauración sin filtro de parámetros (`issue:18e38d6d4e9b`), tenant en preferencias (`issue:fcdf25acdf61`), sesiones Redis (`issue:13bbb4f4df38`).
