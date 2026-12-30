@@ -21,6 +21,8 @@ M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5
 - En _handle_hitl_resume resuelve de nuevo usuario, tenant y agente antes de entrar al procesamiento interno. Verifica coincidencia con el turno esperado y aplica el mismo protected_dispatch usado en el turno normal.
 - Una interacción autorizada se reanuda una sola vez. Un cambio de identidad o revocación no consume la interacción ni ejecuta herramientas.
 
+El responsable autorizó el 2026-12-30 conservar el tenant de origen en la suspensión y rechazar la reanudación si falta o difiere, incluido el acceso al catálogo de la pausa.
+
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
 ## Files to Create / Modify
@@ -28,6 +30,12 @@ M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | Reautorizar AgentTalk._handle_hitl_resume |
+| `packages/ai-parrot-server/src/parrot/human/suspended_store.py` | MODIFY | Conservar y validar el tenant junto a la identidad del turno |
+| `packages/ai-parrot-server/tests/test_suspended_store.py` | MODIFY | Verificar la serialización y el rechazo de pausas antiguas |
+| `packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py` | MODIFY | Probar la reanudación con tenant verificado |
+| `packages/ai-parrot-server/tests/test_hitl_web_suspend_resume.py` | MODIFY | Comprobar el tenant al suspender y reanudar |
+| `packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py` | MODIFY | Aislar catálogos de pausas de otro tenant |
+| `packages/ai-parrot/tests/human/test_hitl_audit_ingress.py` | MODIFY | Conservar la identidad autenticada y la correlación de auditoría |
 
 ## Codebase Contract (Anti-Hallucination)
 

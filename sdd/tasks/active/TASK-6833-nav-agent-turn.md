@@ -21,6 +21,8 @@ M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5
 - En _post_with_agent descarta tenant y permission_context del cliente, conserva el contexto autorizado de servidor y falla si se pierde. Envuelve el ciclo completo del turno en protected_dispatch con callback ligado a tool:execute y al nombre efectivo.
 - Sin permiso no se inicia herramienta, conexión ni escritura de historial. La cancelación libera el enlace y no altera el turno siguiente.
 
+El responsable aprobó la opción B el 2026-12-30. Tras una denegación durante el turno tampoco se guarda el historial parcial, se publica el turno ni se registra la respuesta como completada.
+
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
 ## Files to Create / Modify
@@ -28,6 +30,10 @@ M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | Aislar la autorización del turno en AgentTalk._post_with_agent |
+| `packages/ai-parrot/src/parrot/tools/manager.py` | MODIFY | Compartir la denegación entre despachos y tareas del turno protegido |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY | Omitir historial, instantáneas y publicación tras una denegación |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | Omitir la respuesta completada en la memoria del agente |
+| `packages/ai-parrot/tests/unit/bots/test_turn_publish_after_save.py` | MODIFY | Comprobar respuestas parciales, cancelación, concurrencia y publicación |
 
 ## Codebase Contract (Anti-Hallucination)
 
