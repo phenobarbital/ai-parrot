@@ -136,8 +136,8 @@ schedule_daily_report.__doc__ = """Mark a method for daily report scheduling.
 Timing is read from ``{AGENT_ID}_DAILY_REPORT`` env var at registration time.
 Format: ``HH:MM`` (24-hour, UTC). Defaults to ``08:00``.
 
-The env var key is built from the bot's ``chatbot_id`` (or ``agent_id``, or ``name``)
-at the time ``register_bot_schedules()`` is called — NOT at decoration time.
+The env var key is built from the bot's ``chatbot_id`` when one was supplied (else from
+``agent_id``, or ``name``) at the time ``register_bot_schedules()`` is called — NOT at decoration time.
 
 Usage:
     @schedule_daily_report
@@ -156,8 +156,8 @@ Timing is read from ``{AGENT_ID}_WEEKLY_REPORT`` env var at registration time.
 Format: ``DDD HH:MM`` (e.g. ``MON 09:00``, 24-hour, UTC).
 Defaults to ``MON 09:00``.
 
-The env var key is built from the bot's ``chatbot_id`` (or ``agent_id``, or ``name``)
-at the time ``register_bot_schedules()`` is called — NOT at decoration time.
+The env var key is built from the bot's ``chatbot_id`` when one was supplied (else from
+``agent_id``, or ``name``) at the time ``register_bot_schedules()`` is called — NOT at decoration time.
 
 Usage:
     @schedule_weekly_report
@@ -434,8 +434,10 @@ class AgentSchedulerManager(SchedulerManager):
             if config is None:
                 continue
             if hasattr(method, "_schedule_report_type"):
-                agent_id = (
-                    getattr(bot, "chatbot_id", None)
+                # An auto-generated chatbot_id is random per process, so it can never name a variable.
+                explicit = getattr(bot, "_chatbot_id_explicit", True)
+                agent_id = str(
+                    (getattr(bot, "chatbot_id", None) if explicit else None)
                     or getattr(bot, "agent_id", None)
                     or getattr(bot, "name", "unknown")
                 )
