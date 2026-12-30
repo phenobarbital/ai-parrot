@@ -872,10 +872,10 @@ def test_audit_offers_no_release_when_an_operation_is_unreadable(
     [before] = asyncio.run(audit_claims(repo_root=case.repo))
     assert before.release_eligible
 
-    async def broken(self: ClosureStore) -> list[str]:
+    async def broken(self: ClosureStore) -> closure_store.ClosureScan:
         raise ValueError("malformed closure operation")
 
-    monkeypatch.setattr(ClosureStore, "pending", broken)
+    monkeypatch.setattr(ClosureStore, "scan", broken)
     audits = asyncio.run(audit_claims(repo_root=case.repo))
     assert [row.issue_id for row in audits] == [case.issue]
     assert not audits[0].release_eligible
@@ -922,10 +922,10 @@ def test_cli_audit_is_not_complete_when_an_operation_is_unreadable(
     argv = ["--action", "audit-claims", "--root", str(case.repo)]
     assert close_resolved_issues.main(argv) == 0
 
-    async def broken(self: ClosureStore) -> list[str]:
+    async def broken(self: ClosureStore) -> closure_store.ClosureScan:
         raise ValueError("malformed closure operation")
 
-    monkeypatch.setattr(ClosureStore, "pending", broken)
+    monkeypatch.setattr(ClosureStore, "scan", broken)
     capsys.readouterr()
     assert close_resolved_issues.main(argv) == 4
     out = capsys.readouterr().out
