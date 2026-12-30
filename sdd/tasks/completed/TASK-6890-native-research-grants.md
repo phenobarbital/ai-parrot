@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6888, TASK-6889
@@ -185,4 +185,14 @@ Redirect each component to a sibling, an external path and a dangling target. Ch
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6890
+- Feature: private-sdd-research
+- Implementation SHA: 31943520d00031cbcaa12339e9b507fbb9a1ad90
+- Closed at (UTC): 2026-12-30T10:22:27+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 232s · Tokens: n/a |

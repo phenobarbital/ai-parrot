@@ -101,7 +101,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -116,8 +116,9 @@
       "parallelism_notes": "TASK-6888 defines research_dirs and adds the worktree test cases. TASK-6889 adds the protected_argv bind asserted by both test suites.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6890-native-research-grants.md"
+      "completed_at": "2026-12-30T10:22:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6890-native-research-grants.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6891",
