@@ -226,6 +226,14 @@ Also extend `test_report_failure_prevents_suspend` to check exit 1 and zero disp
 3. Apply the blueprint, resolve every marked decision and run the checks above. Stage only declared changes.
 4. Commit the implementation. Use `parrot sdd task finalize` with the implementation HEAD and actual completion evidence for closeout.
 
+## Pending Host Verification
+
+Code merged and merge-tier green (150 passed); attempt `8567eefd0c38491ebabef9442c31ead9` (codex gpt-6.2-sol).
+Open: blueprint step 5 (host dry run, AC24), then step 6 (set `_HOST_SUSPEND_ENABLED = True`).
+Do not close this task before the dry run evidence is recorded here.
+The watcher imports the main checkout unless the tmux server has `PYTHONPATH=<worktree>/packages/ai-parrot/src`.
+Related ledger issues: issue:48331d46c0c9 (major), issue:b93f0985a823 (minor).
+
 ## Completion Note
 
 Reserved for the SDD finalizer.
