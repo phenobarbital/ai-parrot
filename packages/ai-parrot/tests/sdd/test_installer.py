@@ -815,10 +815,15 @@ def test_gitignore_block_ignores_runtime_and_credential_files(empty_repo: Path, 
         "sdd/state/.intake/x.json",
         "sdd/state/.design_research/x.md",
         "sdd/state/.contributions/x.json",
+        "sdd/state/FEAT-0/source.md",
+        "sdd/state/e2e/run-0/latest.json",
+        ".parrot/research/FEAT-0/notes.md",
+        ".parrot/private-terms.txt",
+        "artifacts/private/run-0/dump.txt",
     ],
 )
 def test_gitignore_block_ignores_sdd_staging(empty_repo: Path, rel: str) -> None:
-    """The managed block ignores every SDD staging dir."""
+    """The managed block ignores SDD state, research, the terms file and private scratch."""
     install_sdd_integration(empty_repo, hosts=("codex",))
     target = empty_repo / rel
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -836,6 +841,11 @@ def test_gitignore_block_ignores_sdd_staging(empty_repo: Path, rel: str) -> None
         "plugins/tools/__init__.py",
         ".claude/settings.json",
         "artifacts/logs/FEAT-1-evidence.md",
+        "artifacts/private-notes/summary.md",
+        "artifacts/private.md",
+        "docs/artifacts/private/example.md",
+        "sdd/state/jira-auto/spec/x.json",
+        "sdd/state/jira-auto-deferred/FEAT-0.json",
         "docs/outputs/example.md",
     ],
 )
@@ -843,6 +853,17 @@ def test_gitignore_block_keeps_project_files_tracked(empty_repo: Path, rel: str)
     """Templates, configuration and the user's own agents/plugins stay versioned."""
     install_sdd_integration(empty_repo)
     assert not _ignored(empty_repo, rel)
+
+
+def test_reinstall_keeps_the_managed_block_and_creates_no_private_file(empty_repo: Path) -> None:
+    """Installing twice leaves .gitignore unchanged and never creates the terms file or scratch directory."""
+    install_sdd_integration(empty_repo)
+    first = (empty_repo / ".gitignore").read_text()
+    install_sdd_integration(empty_repo)
+    assert (empty_repo / ".gitignore").read_text() == first
+    assert first.count(GITIGNORE_BEGIN) == 1
+    assert not (empty_repo / ".parrot" / "private-terms.txt").exists()
+    assert not (empty_repo / "artifacts" / "private").exists()
 
 
 def test_gitignore_is_created_when_missing(empty_repo: Path) -> None:
