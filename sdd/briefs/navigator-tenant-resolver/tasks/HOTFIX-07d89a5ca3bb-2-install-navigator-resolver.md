@@ -122,3 +122,5 @@ Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-
 ## Host verification pending
 
 test_navigator_auth_1.py::test_no_own_route_enables_key_or_entra_transports :: command=pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py -q :: prerequisite=readable source tree (sandbox placeholder files under parrot/flows/dev_loop raise PermissionError). A git grep of tracked sources found none of the markers.
+
+Host verification (reported by the user, 2026-12-30): test_navigator_auth_1.py 14 passed; the pending check is cleared. test_saas_auth_hardening.py: 75 passed, 1 failed (TestWsSubprotocolPreauth::test_valid_subprotocol_token_no_longer_401), cause not yet confirmed.
