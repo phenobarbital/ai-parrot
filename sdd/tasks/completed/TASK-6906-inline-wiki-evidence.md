@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6905
@@ -348,4 +348,14 @@ Inspect every listed page for unresolved dependencies and verify bundle navigati
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6906
+- Feature: private-sdd-research
+- Implementation SHA: 6b0ce0e7d2290f2ed0e482ba0ec8bbc8d62fbb8b
+- Closed at (UTC): 2026-12-30T03:14:34+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 434s · Tokens: n/a |
