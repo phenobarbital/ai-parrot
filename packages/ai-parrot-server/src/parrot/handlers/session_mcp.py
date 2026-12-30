@@ -8,14 +8,22 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
+import logging
+import re
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
+from urllib.parse import urlparse
 
 from aiohttp import web
 from navigator_session.conf import SESSION_STORAGE
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, field_validator
 
 from parrot.mcp.integration import MCPServerConfig, MCPToolProxy
+from parrot.mcp.registry import MCPServerRegistry
+from parrot.mcp.transports.websocket import PUBLIC_ONLY_ATTR
+from parrot.tools.egress import resolve_check
 from parrot.tools.manager import ToolManager
 from parrot.tools.spec import agent_tooling_ref
 from parrot.tools.tooling_policy import (
@@ -170,6 +178,130 @@ def resolve_preference(config: MCPServerConfig, app: Any, tenant: str | None, us
     except TenantToolingRefused:
         return None
     return config
+
+
+async def filter_mcp_servers(
+    request: web.Request,
+    configs: list,
+    *,
+    admit: Callable[..., Awaitable[Any]],
+    build_context: Callable[[], Awaitable[Any]],
+    resource_type: Any,
+    logger: logging.Logger,
+) -> list:
+    """Return only the MCP server configs the current request may connect to.
+
+    Must run before any connection: a config that is not explicitly allowed,
+    including one without a usable name, is never returned.
+
+    Args:
+        request: The authenticated request; its application holds the PDP.
+        configs: MCP server configs (mappings or objects with ``name``).
+        admit: Request admission check (``filter_protected_resources``).
+        build_context: Builds the PDP evaluation context of the request.
+        resource_type: PDP resource type of MCP servers.
+        logger: Logger of the caller.
+
+    Returns:
+        The explicitly allowed configs.
+
+    Raises:
+        web.HTTPUnauthorized: Navigator identity evidence is invalid.
+        web.HTTPForbidden: Membership or delegated scope is insufficient.
+        web.HTTPServiceUnavailable: The decision could not be evaluated.
+    """
+    if not configs:
+        return configs
+
+    # Admission only (identity, scopes, PDP); MCP servers are their own resource type.
+    await admit(request, action="tool:execute", resource_names=())
+    try:
+        named = []
+        for cfg in configs:
+            name = cfg.get("name") if isinstance(cfg, dict) else getattr(cfg, "name", None)
+            if isinstance(name, str) and name not in ("", "*"):
+                named.append((name, cfg))
+        if not named:
+            return []
+        eval_ctx = await build_context()
+        if eval_ctx is None:
+            raise RuntimeError("Evaluation context is missing")
+        evaluator = request.app["abac"].evaluator
+        filtered = evaluator.filter_resources(eval_ctx, resource_type, [name for name, _ in named], "tool:execute")
+        allowed = filtered.allowed
+        if not isinstance(allowed, (list, tuple, set, frozenset)) or not all(isinstance(name, str) for name in allowed):
+            raise TypeError("Malformed PDP filter result")
+    except Exception as exc:  # noqa: BLE001 - never connect to an unfiltered server
+        logger.error("PBAC MCP server filtering failed (fail-closed): %s", type(exc).__name__)
+        raise web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable") from exc
+
+    permitted = [cfg for name, cfg in named if name in allowed]
+    if len(permitted) != len(configs):
+        logger.info("PBAC filtered %d MCP servers for user", len(configs) - len(permitted))
+    return permitted
+
+
+_ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]+")
+_HOST_NAME = re.compile(r"[A-Za-z0-9.-]+")
+_WEBSOCKET_SCHEMES = frozenset({"ws", "wss", "http", "https"})
+
+
+def valid_account_id(slug: str, params: dict[str, Any]) -> bool:
+    """Whether a NetSuite account ID is safe inside a host name. Other servers have none to check.
+
+    Must run before the factory, which builds URLs from it and registers them.
+    """
+    if slug != "netsuite":
+        return True
+    return _ACCOUNT_ID.fullmatch(str(params.get("account_id", ""))) is not None
+
+
+def _quic_url(host: Any) -> str | None:
+    """Express a QUIC host as a URL, or ``None`` when it is neither a plain name nor an IP literal."""
+    if not isinstance(host, str) or "%" in host:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return f"https://{host}" if _HOST_NAME.fullmatch(host) else None
+    return f"https://[{host}]" if ip.version == 6 else f"https://{host}"
+
+
+async def admit_destination(slug: str, params: dict[str, Any], config: MCPServerConfig) -> bool:
+    """Refuse a user-chosen destination that is not public, and bind an admitted websocket to public addresses.
+
+    Operator-registered configurations must not be passed here. The QUIC and Chrome checks resolve the
+    name once; only the websocket transport also guards redirects and the addresses it connects to.
+
+    Args:
+        slug: Registry slug of the server.
+        params: Factory parameters.
+        config: The factory's result, built from those parameters.
+
+    Returns:
+        ``False`` when the destination is internal, malformed or cannot be resolved.
+    """
+    try:
+        if slug == "websocket":
+            url = config.url
+            if not isinstance(url, str) or urlparse(url).scheme not in _WEBSOCKET_SCHEMES:
+                return False
+            await resolve_check(url)
+            setattr(config, PUBLIC_ONLY_ATTR, True)
+        elif slug == "quic":
+            url = _quic_url(getattr(config.quic_config, "host", None))
+            if url is None:
+                return False
+            await resolve_check(url)
+        elif slug == "chrome-devtools":
+            catalog = MCPServerRegistry().get_server(slug).params
+            default = next(param.default for param in catalog if param.name == "browser_url")
+            url = params.get("browser_url", default)
+            if url != default:
+                await resolve_check(url)
+    except (OSError, ValueError):  # EgressBlocked is an OSError
+        return False
+    return True
 
 
 _ACTIVATOR_TENANT = "_activator_tenant"

@@ -12,6 +12,10 @@ from parrot.mcp.config import MCPServerConfig
 from parrot.mcp.transports.base import RemoteMCPServerBase
 from parrot.mcp.oauth_server import OAuthRoutesMixin
 from parrot.mcp.client import MCPClientConfig, MCPConnectionError
+from parrot.tools.egress import guarded_session
+
+#: Set on a client config whose destination a user chose: connect to public addresses only.
+PUBLIC_ONLY_ATTR = "_public_only_destination"
 
 
 @dataclass
@@ -315,7 +319,8 @@ class WebSocketMCPSession:
 
         try:
             # Create aiohttp session
-            self._session = ClientSession()
+            public_only = getattr(self.config, PUBLIC_ONLY_ATTR, False)
+            self._session = guarded_session() if public_only else ClientSession()
 
             # Build WebSocket URL
             url = self.config.url
