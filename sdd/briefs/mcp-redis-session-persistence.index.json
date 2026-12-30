@@ -1,0 +1,56 @@
+{
+  "feature": "mcp-redis-session-persistence",
+  "feature_id": "BRIEF-b49f3bc27d06",
+  "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-30",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [
+    "issue:b49f3bc27d06"
+  ],
+  "claim_actor": "agent:sdd-brief",
+  "tasks": [
+    {
+      "id": "HOTFIX-b49f3bc27d06-1",
+      "slug": "persist-session-descriptors",
+      "title": "Guardar descriptores MCP seguros con el alcance de la sesi\u00f3n Navigator",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "La integraci\u00f3n utiliza el contrato y las pruebas de la primera tarea.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-1-persist-session-descriptors.md"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-2",
+      "slug": "restore-session-tools",
+      "title": "Restaurar las herramientas en una sesi\u00f3n fr\u00eda y cerrar los clientes por petici\u00f3n",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "La integraci\u00f3n utiliza el contrato y las pruebas de la primera tarea.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-2-restore-session-tools.md"
+    }
+  ]
+}

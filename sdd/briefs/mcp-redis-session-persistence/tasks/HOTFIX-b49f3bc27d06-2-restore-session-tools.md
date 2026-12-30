@@ -1,0 +1,128 @@
+# HOTFIX-b49f3bc27d06-2: Restaurar las herramientas en una sesión fría y cerrar los clientes por petición
+
+**Feature**: BRIEF-b49f3bc27d06
+**Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
+**Status**: pending
+**Priority**: high
+**Estimated effort**: L
+**Depends-on**: HOTFIX-b49f3bc27d06-1
+**Assigned-to**: unassigned
+
+## Context
+
+En FEAT-1089 (f8a0908fbd), `packages/ai-parrot-server/src/parrot/handlers/agent.py:998` guarda un ToolManager en la sesión. En la instalación inspeccionada, navigator_session/data.py:184 reserva los objetos no serializables para memoria y navigator_session/storages/redis.py:301 escribe solo session_data(). En la línea 2735 del handler la recuperación en frío hidrata toolkits OAuth, sin reconstruir los servidores de PATCH. En ambas ramas, `packages/ai-parrot-server/src/parrot/handlers/user_objects.py:315` guarda también un diccionario cuando se usa tool_config. Ese camino necesita restauración y filtrado de datos sensibles.
+
+## Scope
+
+Restaurar las herramientas en una sesión fría y cerrar los clientes por petición. Mantener los límites del brief y dejar fuera la autenticación MCP autónoma y cualquier cambio en el otro seguimiento de FEAT-1089.
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | Integrar PATCH, POST y listado con la política y el ciclo de vida de la petición. |
+| `packages/ai-parrot-server/src/parrot/handlers/user_objects.py` | MODIFY | Evitar persistencia duplicada de credenciales y conexiones de tool_config. |
+| `packages/ai-parrot-server/src/parrot/handlers/session_mcp.py` | MODIFY | Integrar almacenamiento y ciclo de vida de los descriptores. |
+| `packages/ai-parrot-server/tests/integration/test_agent_mcp_redis_session.py` | CREATE | PATCH y POST con sesiones diferentes reconstruidas desde Redis. |
+
+## Codebase Contract (Anti-Hallucination)
+
+### Verified Imports
+
+```python
+from parrot.tools.spec import agent_tooling_ref
+from parrot.tools.manager import ToolManager
+```
+
+### Existing Signatures to Use
+
+Referencias verificadas en dev (9a59494a18), salvo las indicadas en FEAT-1089 (f8a0908fbd). Comprobar las firmas tras integrar la rama de origen.
+
+- `AgentTalk.patch` en `packages/ai-parrot-server/src/parrot/handlers/agent.py:3258`.
+- `AgentTalk._setup_agent_tools` en `packages/ai-parrot-server/src/parrot/handlers/agent.py:1757`.
+- `AgentTalk._add_session_mcp_servers` en `packages/ai-parrot-server/src/parrot/handlers/agent.py:970` (FEAT-1089).
+- `AgentTalk._add_mcp_servers_to_tool_manager` en `packages/ai-parrot-server/src/parrot/handlers/agent.py:1063`.
+- `AgentTalk._hydrate_cold_session` en `packages/ai-parrot-server/src/parrot/handlers/agent.py:1112`.
+- `AgentTalk._post_with_agent` en `packages/ai-parrot-server/src/parrot/handlers/agent.py:2692`.
+- `AgentTalk.get` en `packages/ai-parrot-server/src/parrot/handlers/agent.py:3474`.
+- `AgentTalk._filter_mcp_servers_for_user` en `packages/ai-parrot-server/src/parrot/handlers/agent.py:685`.
+- `UserObjectsHandler.configure_tool_manager` en `packages/ai-parrot-server/src/parrot/handlers/user_objects.py:236`.
+- `MCPToolManagerMixin.remove_mcp_server` en `packages/ai-parrot/src/parrot/tools/mcp_mixin.py:363`.
+- `agent_tooling_ref` en `packages/ai-parrot/src/parrot/tools/spec.py:74`.
+
+### Does NOT Exist
+
+El dev de referencia todavía carece de AgentTalk._add_session_mcp_servers. SessionData no serializa gestores vivos.
+
+## Complexity Contract
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/user_objects.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/session_mcp.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/integration/test_agent_mcp_redis_session.py",
+      "action": "CREATE"
+    }
+  ],
+  "contract_symbols": [
+    "sym:packages/ai-parrot-server/src/parrot/handlers/agent.py#AgentTalk.patch",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/agent.py#AgentTalk._setup_agent_tools",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/agent.py#AgentTalk._add_session_mcp_servers",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/agent.py#AgentTalk._add_mcp_servers_to_tool_manager",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/agent.py#AgentTalk._hydrate_cold_session",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/agent.py#AgentTalk._post_with_agent",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/agent.py#AgentTalk.get",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/agent.py#AgentTalk._filter_mcp_servers_for_user",
+    "sym:packages/ai-parrot-server/src/parrot/handlers/user_objects.py#UserObjectsHandler.configure_tool_manager",
+    "sym:packages/ai-parrot/src/parrot/tools/mcp_mixin.py#MCPToolManagerMixin.remove_mcp_server",
+    "sym:packages/ai-parrot/src/parrot/tools/spec.py#agent_tooling_ref"
+  ]
+}
+```
+
+## Implementation Blueprint
+
+1. Confirmar la presencia del aislamiento de FEAT-1089. Aplicar las comprobaciones de identidad y PBAC antes de procesar mcp_servers y tool_config.mcp_servers. Evitar dobles conexiones y la copia de parámetros sensibles a la clave heredada de tool_config. Conservar las herramientas ajenas a MCP.
+2. Preparar el cambio en un gestor exclusivo del llamante, propagar fallos de conexión y confirmar la escritura con la API de sesión instalada. Tratar un rechazo explícito del backend como error. Evitar doble guardado por el middleware. No confirmar una actualización fallida ni perder la configuración previa.
+3. En POST, tras recuperar los toolkits OAuth, leer la configuración del ámbito actual aunque haya un gestor parcial. Revalidar permisos antes de cada reconexión y filtrar herramientas antes de ejecutar. Hacer coherente el listado GET sin exponer parámetros. Respetar la restauración de preferencias persistentes y no duplicar servidores.
+4. Cerrar solo clientes creados por la petición al concluir su uso, también en error, cancelación, cambio de configuración y fin de streaming. No cerrar clientes heredados del agente ni dejar referencias compartidas. Verificar los puntos de salida de PATCH y POST.
+
+## Acceptance Criteria
+
+- [ ] Ejecutar PATCH, guardar en un Redis de prueba aislado y recargar una nueva sesión para POST en un handler distinto. Invocar la herramienta con un transporte simulado. Verificar uso real de Redis y documentar cualquier prueba omitida.
+- [ ] Probar el mismo flujo con tool_config, gestores calientes, revocación de política entre peticiones, dos sesiones concurrentes y cambio de tenant. El gestor compartido y las herramientas OAuth permanecen intactos.
+- [ ] Simular rechazo al guardar, fallo parcial de conexión y cancelación de streaming. Comprobar respuestas de error, ausencia de éxito ficticio y cierre exactamente una vez por cliente propio. El listado y los logs no contienen secretos.
+- [ ] Pasan los comandos indicados y la revisión de lint de los archivos afectados.
+
+## Validation Commands
+
+- `pytest packages/ai-parrot-server/tests/integration/test_agent_mcp_redis_session.py -q`
+- `pytest packages/ai-parrot-server/tests/integration/test_navigator_auth_1_session_mcp.py -q`
+- `pytest packages/ai-parrot-server/tests/unit/test_session_mcp_descriptors.py -q`
+- `pytest packages/ai-parrot-server/tests/unit/test_mcp_persistence_redis.py -q`
+- `pytest packages/ai-parrot/tests/unit/test_mcp_restore_hook.py -q`
+
+## Test Specification
+
+Probar a través de los handlers reales. Sustituir solo las dependencias externas necesarias. Verificar los resultados observables y el estado después de cada petición.
+
+## Agent Instructions
+
+Trabajar en la rama del brief tras integrar FEAT-1089 en dev y actualizar la base del worktree. Revisar dependencias en `sdd/briefs/mcp-redis-session-persistence.index.json`. Verificar rutas y firmas antes de implementar. Usar el entorno compartido con PYTHONPATH del worktree, registrar resultados en `artifacts/logs/` y cerrar con el flujo SDD del repositorio.
+
+## Completion Note
+
+Pendiente de implementación y verificación.
