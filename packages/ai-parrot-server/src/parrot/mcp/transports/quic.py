@@ -538,6 +538,7 @@ class QuicMCPServer(RemoteMCPServerBase):
     
     async def start(self) -> None:
         """Start the QUIC MCP server."""
+        self._require_no_authentication("QUIC")
         self.logger.info(
             f"Starting QUIC MCP server on {self.config.host}:{self.config.port}"
         )

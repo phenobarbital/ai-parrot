@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6843
@@ -151,4 +151,14 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6844
+- Feature: navigator-auth-1
+- Implementation SHA: f1bb29889938eba00db98e7b8332f34a8c221b74
+- Closed at (UTC): 2026-12-29T20:26:29+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 173s · Tokens: 122566 total. An idle revoked socket still receives broadcasts until its next protected message; live IdP WebSocket run not done |

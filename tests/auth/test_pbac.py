@@ -726,12 +726,12 @@ class TestMCPFilteringIntegration:
     """Source-code verification of MCP filtering integration."""
 
     def test_mcp_filter_called_before_add_mcp_servers(self):
-        """Verify _filter_mcp_servers_for_user is called before _add_mcp_servers."""
+        """Verify _filter_mcp_servers_for_user is called before _add_session_mcp_servers."""
         path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
         source = path.read_text()
         filter_idx = source.index("await self._filter_mcp_servers_for_user(")
-        add_idx = source.index("await self._add_mcp_servers(agent, mcp_servers)")
-        assert filter_idx < add_idx, "_filter_mcp_servers_for_user should be called before _add_mcp_servers"
+        add_idx = source.index("await self._add_session_mcp_servers(")
+        assert filter_idx < add_idx, "_filter_mcp_servers_for_user should be called before _add_session_mcp_servers"
 
     def test_mcp_filter_returns_all_when_no_pbac(self):
         """Verify _filter_mcp_servers_for_user returns all configs when no PBAC."""

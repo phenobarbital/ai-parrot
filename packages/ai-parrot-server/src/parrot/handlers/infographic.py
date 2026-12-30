@@ -76,6 +76,11 @@ _GENERATE_RESERVED_KEYS = frozenset(
 )
 
 
+#: PDP resource name of the operations that act on no agent (bot-less render, template and theme
+#: registration). The PBAC helper refuses "*"; an ``agent:*`` policy still matches this name.
+_SERVICE_RESOURCE = "infographic_service"
+
+
 @is_authenticated()
 @user_session()
 class InfographicTalk(AgentTalk):
@@ -366,12 +371,11 @@ class InfographicTalk(AgentTalk):
         """
         # PBAC gate BEFORE decoding — same existing action/decorator the LLM
         # generation path already uses (spec's resolution: "no NEW auth
-        # scheme" — this reuses "agent:chat", scoped "*" since there is no
+        # scheme" — this reuses "agent:chat" on _SERVICE_RESOURCE since there is no
         # per-agent id here, matching the templates/themes register pattern
-        # at _handle_templates_register/_handle_themes_register). Fails
-        # open (returns None) when PBAC isn't configured, same as every
-        # other action on this handler.
-        pbac_denied = await self._check_pbac_agent_access(agent_id="*", action="agent:chat")
+        # at _handle_templates_register/_handle_themes_register). A
+        # missing or failing PDP denies, same as every other action here.
+        pbac_denied = await self._check_pbac_agent_access(agent_id=_SERVICE_RESOURCE, action="agent:chat")
         if pbac_denied is not None:
             return pbac_denied
 
@@ -733,7 +737,7 @@ class InfographicTalk(AgentTalk):
             201 JSON response on success, 400 on validation error,
             403 on session scope or PBAC denial.
         """
-        pbac_denied = await self._check_pbac_agent_access(agent_id="*", action="agent:configure")
+        pbac_denied = await self._check_pbac_agent_access(agent_id=_SERVICE_RESOURCE, action="agent:configure")
         if pbac_denied is not None:
             return pbac_denied
 
@@ -779,7 +783,7 @@ class InfographicTalk(AgentTalk):
             201 JSON response on success, 400 on validation error,
             403 on session scope or PBAC denial.
         """
-        pbac_denied = await self._check_pbac_agent_access(agent_id="*", action="agent:configure")
+        pbac_denied = await self._check_pbac_agent_access(agent_id=_SERVICE_RESOURCE, action="agent:configure")
         if pbac_denied is not None:
             return pbac_denied
 

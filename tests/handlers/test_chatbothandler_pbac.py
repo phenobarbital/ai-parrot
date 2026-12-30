@@ -1,14 +1,49 @@
-"""Unit tests for ChatbotHandler PBAC filtering (TASK-712).
+"""Unit tests for ChatbotHandler PBAC filtering (TASK-712, FEAT-1089).
 
-Tests cover:
-- _get_one() returns 403 when PBAC denies agent:list
-- _get_one() returns agent when PBAC allows
-- _get_one() returns agent when PDP absent (fail-open)
-- _get_all() filters denied agents
-- _get_all() returns all when PDP absent (fail-open)
+Listing and reading agents requires an explicit ``agent:list`` grant. Missing
+identity, scope, PDP or a malformed decision never falls back to allowing.
 """
-import pytest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_auth.conf import AUTH_BEARER_CONTEXT_KEY
+from navigator_session.conf import SESSION_OBJECT
+
+from parrot.auth.permission import PermissionContext, UserSession
+
+def _identity_patches(context_user: str = "testuser"):
+    """Validated identity and a usable evaluation context; the PDP itself is the handler's double."""
+    context = PermissionContext(session=UserSession(user_id=context_user, tenant_id="acme", roles=frozenset()))
+    return (
+        patch("parrot.handlers.navigator_access.navigator_request_identity", AsyncMock(return_value=context)),
+        patch(
+            "parrot.handlers.navigator_access.build_eval_context",
+            AsyncMock(return_value=SimpleNamespace(userinfo={"username": context_user}, user=None)),
+        ),
+    )
+
+
+@pytest.fixture
+def validated_identity():
+    """Apply the identity doubles for one test."""
+    identity, evaluation = _identity_patches()
+    with identity, evaluation:
+        yield
+
+
+def _request(evaluator, *, scopes: list[str] | None = None, has_pdp: bool = True):
+    """A real aiohttp request carrying the PDP, and delegated scopes when given."""
+    app = web.Application()
+    if has_pdp:
+        app["abac"] = SimpleNamespace(evaluator=evaluator)
+    request = make_mocked_request("GET", "/api/v1/catalog", app=app)
+    request[SESSION_OBJECT] = {"session": {}}  # read by the ``user_session`` view decorator
+    if scopes is not None:
+        request[AUTH_BEARER_CONTEXT_KEY] = {"scopes": scopes}
+    return request
 
 
 class TestChatbotHandlerPBAC:
@@ -21,155 +56,170 @@ class TestChatbotHandlerPBAC:
         handler = MagicMock(spec=ChatbotHandler)
         handler.logger = MagicMock()
 
-        # Mock session
-        session = MagicMock()
-        session.get = MagicMock(return_value={
-            "username": "testuser",
-            "groups": ["engineering"],
-            "roles": [],
-            "programs": [],
-        })
-        handler.request = MagicMock()
-        handler.request.session = session
-
-        # Mock PDP/evaluator
-        if has_pdp:
-            mock_result = MagicMock()
-            mock_result.allowed = evaluator_allows
-            mock_evaluator = MagicMock()
-            mock_evaluator.check_access = MagicMock(return_value=mock_result)
-            mock_evaluator.filter_resources = MagicMock(return_value=MagicMock(
-                allowed=["bot_a"] if evaluator_allows else []
-            ))
-            mock_pdp = MagicMock()
-            mock_pdp._evaluator = mock_evaluator
-            handler.request.app.get = MagicMock(return_value=mock_pdp)
-        else:
-            handler.request.app.get = MagicMock(return_value=None)
+        evaluator = MagicMock()
+        evaluator.check_access = MagicMock(return_value=SimpleNamespace(allowed=evaluator_allows))
+        evaluator.filter_resources = MagicMock(
+            return_value=SimpleNamespace(allowed=["bot_a"] if evaluator_allows else [])
+        )
+        handler.request = _request(evaluator, has_pdp=has_pdp)
+        handler.evaluator = evaluator
 
         # Bind real methods
-        handler._get_pbac_evaluator = ChatbotHandler._get_pbac_evaluator.__get__(
-            handler, ChatbotHandler
-        )
-        handler._build_eval_context = ChatbotHandler._build_eval_context.__get__(
-            handler, ChatbotHandler
-        )
         handler._get_one = ChatbotHandler._get_one.__get__(handler, ChatbotHandler)
         handler._get_all = ChatbotHandler._get_all.__get__(handler, ChatbotHandler)
 
         return handler
 
-    @pytest.mark.asyncio
-    async def test_get_one_allowed(self):
-        """_get_one returns agent when evaluator allows."""
-        handler = self._make_handler(has_pdp=True, evaluator_allows=True)
-
-        mock_agent = MagicMock()
-        mock_agent.name = "test_bot"
-        handler._get_db_agent = AsyncMock(return_value=mock_agent)
-        handler._bot_model_to_dict = MagicMock(return_value={"name": "test_bot"})
+    @staticmethod
+    def _with_agents(handler, *names: str) -> None:
+        """Stub the database, registry and response layers with ``names``."""
+        agents = [SimpleNamespace(name=name) for name in names]
+        handler._get_db_agents = AsyncMock(return_value=agents)
+        handler._get_db_agent = AsyncMock(return_value=agents[0] if agents else None)
+        handler._bot_model_to_dict = MagicMock(side_effect=lambda agent: {"name": agent.name})
+        handler._registry = None
+        handler.query_parameters = MagicMock(return_value={})
         handler.json_response = MagicMock(return_value={"status": 200})
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
-             patch('parrot.handlers.bots._ResourceType', MagicMock(AGENT='AGENT')):
-            result = await handler._get_one("test_bot")
+    @pytest.mark.asyncio
+    async def test_get_one_allowed(self, validated_identity):
+        """_get_one returns the agent on an explicit grant for that name."""
+        handler = self._make_handler()
+        self._with_agents(handler, "test_bot")
+
+        with patch("parrot.handlers.bots.llm_override_allowed", AsyncMock(return_value=False)):
+            await handler._get_one("test_bot")
 
         handler.json_response.assert_called_once()
+        assert handler.evaluator.check_access.call_args[0][2:] == ("test_bot", "agent:list")
 
     @pytest.mark.asyncio
-    async def test_get_one_denied(self):
-        """_get_one returns 403 when evaluator denies."""
-        handler = self._make_handler(has_pdp=True, evaluator_allows=False)
+    async def test_get_one_denied(self, validated_identity):
+        """_get_one raises 403 before any lookup when the PDP denies."""
+        handler = self._make_handler(evaluator_allows=False)
+        self._with_agents(handler, "restricted_bot")
 
-        handler.error = MagicMock(return_value={"status": 403})
+        with pytest.raises(web.HTTPForbidden):
+            await handler._get_one("restricted_bot")
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
-             patch('parrot.handlers.bots._ResourceType', MagicMock(AGENT='AGENT')):
-            result = await handler._get_one("restricted_bot")
-
-        handler.error.assert_called_once()
-        call_kwargs = handler.error.call_args
-        assert call_kwargs[1].get('status') == 403 or call_kwargs[0][1] == 403
+        handler._get_db_agent.assert_not_awaited()
+        handler.json_response.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_get_one_no_pbac(self):
-        """_get_one returns agent when PDP absent (fail-open)."""
+    async def test_get_one_no_pbac(self, validated_identity):
+        """Without a PDP the agent is not returned."""
         handler = self._make_handler(has_pdp=False)
+        self._with_agents(handler, "public_bot")
 
-        mock_agent = MagicMock()
-        mock_agent.name = "public_bot"
-        handler._get_db_agent = AsyncMock(return_value=mock_agent)
-        handler._bot_model_to_dict = MagicMock(return_value={"name": "public_bot"})
-        handler.json_response = MagicMock(return_value={"status": 200})
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await handler._get_one("public_bot")
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', False):
-            result = await handler._get_one("public_bot")
-
-        handler.json_response.assert_called_once()
+        handler.json_response.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_get_all_no_pbac_returns_all(self):
-        """_get_all returns all agents when PDP absent (fail-open)."""
+    async def test_catalog_rejects_missing_pdp(self, validated_identity) -> None:
+        """Sin PDP no se devuelve el listado de agentes."""
         handler = self._make_handler(has_pdp=False)
+        self._with_agents(handler, "bot_a")
 
-        handler._get_db_agents = AsyncMock(return_value=[])
-        handler._registry = None
-        handler.json_response = MagicMock(return_value={"status": 200})
-
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', False):
-            result = await handler._get_all()
-
-        handler.json_response.assert_called_once()
-        called_data = handler.json_response.call_args[0][0]
-        assert "agents" in called_data
-
-    @pytest.mark.asyncio
-    async def test_get_all_filters_denied(self):
-        """_get_all excludes denied agents from listing."""
-        handler = self._make_handler(has_pdp=True, evaluator_allows=True)
-
-        # Mock 2 agents in DB
-        agent_a = MagicMock()
-        agent_a.name = "bot_a"
-        handler._get_db_agents = AsyncMock(return_value=[agent_a])
-        handler._bot_model_to_dict = MagicMock(return_value={"name": "bot_a"})
-        handler._registry = None
-        handler.json_response = MagicMock(return_value={"status": 200})
-
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
-             patch('parrot.handlers.bots._ResourceType', MagicMock(AGENT='AGENT')):
-            result = await handler._get_all()
-
-        handler.json_response.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_get_all_deny_all_returns_empty(self):
-        """_get_all returns empty list when evaluator returns allowed=[] (deny all).
-
-        Regression test for the `or agent_names` bug: empty allowed list must mean
-        deny-all, not fall back to allow-all.
-        """
-        handler = self._make_handler(has_pdp=True, evaluator_allows=False)
-
-        agent_a = MagicMock()
-        agent_a.name = "bot_a"
-        agent_b = MagicMock()
-        agent_b.name = "bot_b"
-        handler._get_db_agents = AsyncMock(return_value=[agent_a, agent_b])
-        handler._bot_model_to_dict = MagicMock(side_effect=lambda a: {"name": a.name})
-        handler._registry = None
-        handler.json_response = MagicMock(return_value={"status": 200})
-        handler.error = MagicMock(return_value={"status": 400})
-
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
-             patch('parrot.handlers.bots._ResourceType', MagicMock(AGENT='AGENT')):
+        with pytest.raises(web.HTTPServiceUnavailable):
             await handler._get_all()
 
-        handler.json_response.assert_called_once()
+        handler.json_response.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "decision",
+        [None, SimpleNamespace(), SimpleNamespace(allowed=None), SimpleNamespace(allowed="bot_a")],
+    )
+    async def test_catalog_rejects_malformed_decision(self, validated_identity, decision) -> None:
+        """A result without a proper allowed collection is an infrastructure error."""
+        handler = self._make_handler()
+        handler.evaluator.filter_resources.return_value = decision
+        self._with_agents(handler, "bot_a")
+
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await handler._get_all()
+
+        handler.json_response.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_get_one_rejects_truthy_non_boolean(self, validated_identity) -> None:
+        """A truthy but non-boolean decision never grants."""
+        handler = self._make_handler()
+        handler.evaluator.check_access.return_value = SimpleNamespace(allowed="yes")
+        self._with_agents(handler, "bot_a")
+
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await handler._get_one("bot_a")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("context", [None, SimpleNamespace(userinfo={}, user=None)])
+    async def test_catalog_rejects_unusable_context(self, context) -> None:
+        """A missing or subject-less evaluation context is a 503."""
+        handler = self._make_handler()
+        self._with_agents(handler, "bot_a")
+        identity, _ = _identity_patches()
+
+        with identity, patch("parrot.handlers.navigator_access.build_eval_context", AsyncMock(return_value=context)):
+            with pytest.raises(web.HTTPServiceUnavailable):
+                await handler._get_all()
+
+        handler.evaluator.filter_resources.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_catalog_rejects_anonymous(self) -> None:
+        """A request without Navigator evidence is 401."""
+        handler = self._make_handler()
+        self._with_agents(handler, "bot_a")
+
+        with pytest.raises(web.HTTPUnauthorized):
+            await handler._get_all()
+        with pytest.raises(web.HTTPUnauthorized):
+            await handler._get_one("bot_a")
+
+        handler.json_response.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scopes", [["default"], ["read"]])
+    async def test_delegated_listing_needs_baseline_and_read(self, validated_identity, scopes) -> None:
+        """A delegated token without both scopes is 403."""
+        handler = self._make_handler()
+        handler.request = _request(handler.evaluator, scopes=scopes)
+        self._with_agents(handler, "bot_a")
+
+        with pytest.raises(web.HTTPForbidden):
+            await handler._get_all()
+
+    @pytest.mark.asyncio
+    async def test_delegated_listing_with_read(self, validated_identity) -> None:
+        """The baseline plus read is enough to list."""
+        handler = self._make_handler()
+        handler.request = _request(handler.evaluator, scopes=["default", "read"])
+        self._with_agents(handler, "bot_a")
+
+        await handler._get_all()
+
+        assert handler.json_response.call_args[0][0]["total"] == 1
+
+    @pytest.mark.asyncio
+    async def test_get_all_filters_denied(self, validated_identity):
+        """_get_all keeps only the explicitly allowed agents."""
+        handler = self._make_handler()
+        self._with_agents(handler, "bot_a", "bot_b")
+
+        await handler._get_all()
+
+        assert handler.json_response.call_args[0][0]["agents"] == [{"name": "bot_a"}]
+
+    @pytest.mark.asyncio
+    async def test_get_all_deny_all_returns_empty(self, validated_identity):
+        """allowed=[] means deny all, never "return everything"."""
+        handler = self._make_handler(evaluator_allows=False)
+        self._with_agents(handler, "bot_a", "bot_b")
+
+        await handler._get_all()
+
         result = handler.json_response.call_args[0][0]
         assert result["agents"] == [], "deny-all must return empty list, not all agents"
         assert result["total"] == 0

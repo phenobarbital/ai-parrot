@@ -186,7 +186,7 @@ class TestRenderRoute:
         denial = web.json_response({"error": "denied"}, status=403)
 
         async def _deny(agent_id, action):
-            assert agent_id == "*"
+            assert agent_id == "infographic_service"
             assert action == "agent:chat"
             return denial
 

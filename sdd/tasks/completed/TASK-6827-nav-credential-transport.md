@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6826
@@ -130,7 +130,7 @@ auth.setup(self.app)
 ### `packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py` (MODIFY)
 
 ```python
-# AFTER — `async def test_request_identity_requires_membership() -> None:` en packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py (alta de TASK-6826)
+# AFTER — `async def test_request_identity_requires_membership(` (firma multilínea con fixtures) en packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py (alta de TASK-6826)
 # occurrences: 1 prevista al integrar la dependencia. Verificar con grep -Fxc antes de editar.
 # El archivo no existe en la base. Si cambia la firma, reconciliar con la tarea creadora.
 @pytest.mark.asyncio
@@ -169,4 +169,14 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6827
+- Feature: navigator-auth-1
+- Implementation SHA: 52c76abcbe63fe7adac839609d59aa019b215907
+- Closed at (UTC): 2026-12-29T18:28:47+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 (plus one empty codex delivery on a stale anchor) · Duration: 171s · Tokens: 147598 total |

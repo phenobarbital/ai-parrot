@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -224,4 +224,13 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+**Completed by**: Claude (sesión host, /sdd-start TASK-6824)
+**Date**: 2026-12-29
+**Implementation SHA**: 6cc54b039e
+
+- **Lock**: `navigator-auth` 0.29.8 → 1.1.1 y `navigator-session` 1.1.1 → 1.2.1, regenerado en copia desechable. `navigator-api` sigue en 4.0.1. Sin otras versiones cambiadas. `navigator-auth` añade las dependencias `aiosmtplib` y `navigator-eventbus`, ya presentes en el lock.
+- **Manifiestos**: límites de M1 en los cuatro. Se retiraron los comentarios sobre versiones que el nuevo piso excluye.
+- **Validación**: 15 pruebas PBAC y `test_navigator_auth_lock` aprobadas. Esta última falla con el lock anterior. `uv lock --check`, ruff, black y `parrot sdd lint` sin hallazgos.
+- **Instalación limpia (AC 1)**: PASS con Python 3.13.14. 239 distribuciones sin discrepancias con el lock y los cinco imports de §4 desde el entorno aislado. sha256 de uv.lock `8ed734636711d81db19fdce5a5521989d21ed87c176f97e219d033de0510bb47`. Informe en `artifacts/logs/FEAT-1089/clean-install.log` del worktree (ruta ignorada por git).
+
+**Deviations from spec**: cierre con `close_task.sh` en lugar de `parrot sdd task finalize`, que exige referencias de validación del motor de coders, inexistentes en una sesión host.

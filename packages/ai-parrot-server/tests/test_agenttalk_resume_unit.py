@@ -8,9 +8,17 @@ from __future__ import annotations
 import pytest
 import pytest_asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_auth.conf import AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
+from navigator_session.conf import SESSION_OBJECT
+
 from parrot.handlers.agent import AgentTalk, PausedEnvelope
+from parrot.handlers.navigator_access import authorize_protected_action
 from parrot.human.suspended_store import SuspendedExecution
 
 
@@ -122,14 +130,55 @@ def fake_request_session():
     return {"user_id": "user-1"}
 
 
+class _Grants:
+    """PDP double: allows only the named resources, per action."""
+
+    def __init__(self, grants: dict[str, set[str]]) -> None:
+        self.grants = grants
+
+    def check_access(self, ctx: Any, resource_type: Any, resource_name: str, action: str) -> SimpleNamespace:
+        """Decide one resource; anything not granted is denied."""
+        return SimpleNamespace(allowed=resource_name in self.grants.get(action, set()))
+
+
+def _authorized_request(agent_name: str, tools: tuple[str, ...] = (), **kwargs: Any) -> Any:
+    """A server request with a validated cookie session, tenant membership and per-resource grants."""
+    app = web.Application()
+    app["abac"] = SimpleNamespace(evaluator=_Grants({"agent:chat": {agent_name}, "tool:execute": set(tools)}))
+    request = make_mocked_request(kwargs.pop("method", "POST"), "/api/v1/agents/chat", app=app, **kwargs)
+    request["authenticated"] = True
+    request[AUTH_MECHANISM_KEY] = "cookie"
+    request[SESSION_OBJECT] = {
+        "user_id": "user-1",
+        AUTH_SESSION_OBJECT: {"user_id": "user-1", "username": "user-1", "programs": ["acme"]},
+    }
+    return request
+
+
 @pytest.fixture
-def view():
-    return _FakeAgentTalk()
+def view() -> _FakeAgentTalk:
+    """A view whose server request is authorized for the interaction's user, tenant and agent."""
+    talk = _FakeAgentTalk()
+    talk.request = _authorized_request("test-agent")
+    return talk
 
 
 # ---------------------------------------------------------------------------
 # 3-state check tests
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_view_request_is_authorized_for_its_agent_only(view) -> None:
+    """The view grants the suspended agent to user-1 and denies others or a missing context."""
+    context = await authorize_protected_action(view.request, action="agent:chat", resource_name="test-agent")
+    assert (context.user_id, context.tenant_id) == (_make_suspended().user_id, "acme")
+    with pytest.raises(web.HTTPForbidden):
+        await authorize_protected_action(view.request, action="agent:chat", resource_name="other-agent")
+
+    view.request["authenticated"] = False
+    with pytest.raises(web.HTTPUnauthorized):
+        await authorize_protected_action(view.request, action="agent:chat", resource_name="test-agent")
 
 
 @pytest.mark.asyncio

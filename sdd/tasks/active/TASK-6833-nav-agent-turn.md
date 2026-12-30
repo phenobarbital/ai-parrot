@@ -14,7 +14,7 @@ El turno del agente puede perder el contexto de permisos durante la preparación
 
 ## Scope
 
-**Ladder**: R7 · reuses `ToolManager` — verified: `packages/ai-parrot/src/parrot/tools/manager.py:2042`. Does NOT Exist `protected_dispatch` (query: `rg 'def protected_dispatch' packages`) · est. 110 LOC
+**Ladder**: R7 · reuses `ToolManager` — verified: `packages/ai-parrot/src/parrot/tools/manager.py:2042`. Does NOT Exist `protected_dispatch` (query: `rg 'def protected_dispatch' packages`) · est. 110 LOC **Estado actual de la rama** (sustituye las afirmaciones Does NOT Exist de esta línea): `protected_dispatch` ya existe en `packages/ai-parrot/src/parrot/tools/manager.py` (TASK-6828) y `guard_navigator_credentials` / `navigator_request_identity` en `handlers/navigator_access.py` (TASK-6826/6827). Reutilizarlos, no recrearlos; no es un conflicto de alcance.
 
 M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5. La estimación corresponde al módulo completo.
 
@@ -123,3 +123,14 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 ## Completion Note
 
 Pendiente de implementación y evidencia de validación.
+
+
+### Orchestrator note (2026-12-29): BLOCKED, needs a spec owner decision
+
+The coder (gpt-6.2-sol) stopped before editing. AC 5 requires no history write on denial. Denial at turn
+admission can be met in agent.py. Denial of a tool mid-turn cannot: `AbstractBot.ask_stream`
+(packages/ai-parrot/src/parrot/bots/base.py, around line 3127) saves partial output itself, and at least one
+client collects dispatch exceptions and continues the tool loop (ai-parrot-client-google client.py, around
+line 5446, per the coder; not re-verified). Decide: (a) AC 5 covers admission only, or (b) authorize a shared
+denial check before persistence, which extends this task beyond agent.py. TASK-6834, 6837, 6842 and 6849
+depend on this task.
