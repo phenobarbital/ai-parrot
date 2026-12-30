@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,28 @@ def test_research_state_is_ignored(rel: str) -> None:
 def test_contracts_are_tracked(rel: str) -> None:
     """Jira intents and E2E plans are read back from git, so a plain ``git add`` must accept them."""
     assert not _ignored(rel)
+
+
+def test_spike_requires_explicit_cases(tmp_path: Path) -> None:
+    """Missing input is a usage error and synthetic data needs no backend."""
+    argv = [sys.executable, str(ROOT / "scripts/spikes/tool_call_delegate_spike.py")]
+    missing = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, check=False, timeout=15)
+    assert missing.returncode == 2, missing.stderr
+    assert "--cases" in missing.stderr
+    assert "Traceback" not in missing.stderr
+
+    cases_path = tmp_path / "cases.jsonl"
+    cases_path.write_text(
+        '{"id":"one","instruction":"Echo hi","tools":[{"name":"echo","parameters":{"type":"object",'
+        '"properties":{"text":{"type":"string"}}}}],"expected":{"name":"echo","arguments":{"text":"hi"}}}\n'
+        '{"id":"two","instruction":"What time is it?","tools":[],"expected":null}\n',
+        encoding="utf-8",
+    )
+    supplied = subprocess.run(
+        [*argv, "--cases", cases_path.name], cwd=tmp_path, capture_output=True, text=True, check=False, timeout=15
+    )
+    assert supplied.returncode == 0, supplied.stderr
+    assert "loaded 2 cases" in supplied.stderr
 
 
 @pytest.mark.parametrize("spec", ["sdd/specs/my-feature.spec.md", Path("/repo/sdd/specs/my-feature.spec.md")])
