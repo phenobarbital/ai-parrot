@@ -109,7 +109,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -119,13 +119,14 @@
       "parallelism_notes": "Consumes ClosureIntent/ClosureReceipt/ClaimBinding from TASK-6467 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); independent of planner and live ledger changes.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:10:43+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6469-ledger-closure-storage.md",
+      "completed_at": "2026-12-30T01:11:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6469-ledger-closure-storage.md",
       "acceptance_criteria": [
         "AC5",
         "AC6",
         "AC7"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6470",
