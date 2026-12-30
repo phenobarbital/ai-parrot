@@ -242,12 +242,15 @@ class MyAgent(BasicAgent):
 ### End-to-End Example and Host Proof
 
 The committed [two-session example](../../examples/memory/agent_memory_e2e.py) closes one agent, creates a fresh
-agent/session, and logs the delivered profile and earlier interaction. The host-only
-[live proof](../../packages/ai-parrot/tests/e2e/test_agent_memory_live.py) and its
-[optional plan](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/sdd/state/FEAT-904/e2e-plan.md) require the named node to pass setup, call, and teardown. An
-optional plan controls whether the proof is invoked; it does not make a skipped or failing required node successful.
-The proof checks durable retrieval after extraction, but does not claim that an LLM will deterministically extract any
-particular user statement.
+agent/session, and logs the delivered profile and earlier interaction. The host-only live proof uses
+`PARROT_TEST_E2E=1`, `PARROT_TEST_REAL_LLM=1`, a configured `GOOGLE_API_KEY`, Redis database 15 with a unique run
+prefix, and a temporary SQLite file. Both sessions and all extraction clients share one generation budget.
+
+The tracked plan at `sdd/tasks/e2e/user-memory-recall-e2e.md` is optional to invoke. Once invoked,
+`test_agent_memory_cross_session_live` must pass setup, call, and teardown. It checks that session A's history and
+durable records survive cleanup, that a fresh agent and session recall the profile and earlier interaction, and that
+the answer reflects the short-response preference. Extraction of a particular user statement can vary across runs.
+See the [live proof](../../packages/ai-parrot/tests/e2e/test_agent_memory_live.py).
 
 ## Gotchas
 

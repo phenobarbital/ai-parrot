@@ -68,6 +68,67 @@ def test_e2e_plan_path_keeps_dots_in_the_slug() -> None:
     assert e2e_plan_path(Path("/wt"), "sdd/specs/catalog-1.10.spec.md").name == "catalog-1.10.md"
 
 
+def _has_unpublished_state_reference(text: str) -> bool:
+    """Detect old research paths while allowing E2E output and Jira intents."""
+    state_root = "sdd/" + "state"
+    allowed_state_paths = ("/e2e/", "/jira-auto/", "/jira-auto-deferred/")
+    for reference in text.split(state_root)[1:]:
+        feature, _, subpath = reference.removeprefix("/").partition("/")
+        if reference.startswith(allowed_state_paths) or (
+            reference.startswith("/FEAT-") and feature[5:].isdigit() and subpath.startswith("e2e/")
+        ):
+            continue
+        return True
+    return False
+
+
+def test_wiki_references_are_self_contained() -> None:
+    """Check the affected wiki paths without reading ignored files."""
+    research_root = ".parrot/" + "research"
+    scratch_root = "artifacts/" + "private"
+    # These code spans document storage locations for the reader's own runs.
+    wiki_paths = {
+        "wiki/bots/testing/agentic-e2e.md": (),
+        "wiki/knowledge/graphindex/core-seams.md": (),
+        "wiki/memory/agent-memory.md": (),
+        "wiki/migration/feat-201-ai-parrot-embeddings.md": (),
+        "wiki/outputs/a2ui-system-a-and-interactions.md": (),
+        "wiki/sdd-tooling/dev_loop/antigravity-coder-seats.md": (
+            f"{scratch_root}/<run-id>/",
+            f"{research_root}/FEAT-966/",
+        ),
+        "wiki/sdd-tooling/dev_loop/claude-native-sandbox.md": (),
+        "wiki/sdd-tooling/sdd/PLATFORM.md": (
+            f"{research_root}/<FEAT-ID>/state.json",
+            f"{research_root}/FEAT-071/",
+        ),
+        "wiki/sdd-tooling/sdd/expert-consult.md": (f"{research_root}/",),
+        "wiki/stores/lancedb-offline-profile.md": (),
+        "wiki/stores/lancedb-vector-store.md": (),
+        "wiki/wiki/cheatsheet.md": (),
+        "wiki/wiki/sqlite-ledger-concurrency.md": (),
+    }
+    offenders = []
+    for relative_path, output_locations in wiki_paths.items():
+        path = ROOT / relative_path
+        try:
+            if path.resolve() != path:
+                offenders.append(relative_path)
+                continue
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            offenders.append(relative_path)
+            continue
+
+        for location in output_locations:
+            text = text.replace(f"`{location}`", "")
+        if _has_unpublished_state_reference(text) or research_root in text or scratch_root in text:
+            offenders.append(relative_path)
+
+    if offenders:
+        pytest.fail("\n".join(offenders), pytrace=False)
+
+
 def test_source_references_are_self_contained() -> None:
     """Check the affected source paths without reading ignored files."""
     source_paths = (
@@ -96,7 +157,6 @@ def test_source_references_are_self_contained() -> None:
     )
     state_root = "sdd/" + "state"
     private_roots = (".parrot/" + "research/", "artifacts/" + "private/")
-    allowed_state_paths = ("/e2e/", "/jira-auto/", "/jira-auto-deferred/")
     offenders = []
     for relative_path in source_paths:
         path = ROOT / relative_path
@@ -113,18 +173,8 @@ def test_source_references_are_self_contained() -> None:
             for fixture in ("FEAT-1/source.md", ".intake/x/intake.json"):
                 source = source.replace(f'"{state_root}/{fixture}"', "")
 
-        if any(root in source for root in private_roots):
+        if any(root in source for root in private_roots) or _has_unpublished_state_reference(source):
             offenders.append(relative_path)
-            continue
-
-        for reference in source.split(state_root)[1:]:
-            feature, _, subpath = reference.removeprefix("/").partition("/")
-            if reference.startswith(allowed_state_paths) or (
-                reference.startswith("/FEAT-") and feature[5:].isdigit() and subpath.startswith("e2e/")
-            ):
-                continue
-            offenders.append(relative_path)
-            break
 
     if offenders:
         pytest.fail("\n".join(offenders), pytrace=False)
