@@ -105,8 +105,15 @@ class UserObjectsHandler:
         # Catalog synchronization changes fingerprints, hidden entries and retry queues
         # together. Keep the indexes consistent without copying user frames or live sources.
         indexes = {
-            "_datasets", "_inherited_names", "_catalog_applied", "_policy_hidden", "_pending_descriptors",
-            "_snapshot_seeds", "_file_entries", "_filter_defs", "df_guide",
+            "_datasets",
+            "_inherited_names",
+            "_catalog_applied",
+            "_policy_hidden",
+            "_pending_descriptors",
+            "_snapshot_seeds",
+            "_file_entries",
+            "_filter_defs",
+            "df_guide",
         }
         catalogs = []
         semantic_slots = []

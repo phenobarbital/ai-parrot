@@ -551,9 +551,7 @@ async def test_preference_without_descriptor_obeys_current_policy(
     assert not harness.clients
 
 
-def _alias_preferences(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch, name: str, url: str
-) -> None:
+def _alias_preferences(harness: Harness, monkeypatch: pytest.MonkeyPatch, name: str, url: str) -> None:
     """Install two saved factory names resolving to the same actual server."""
     harness.bot.enable_mcp_restore = True
     saved = [UserMCPServerConfig(user_id="user", agent_id="bot", server_name=slug) for slug in ("first", "second")]
@@ -568,12 +566,21 @@ def _alias_preferences(
 
 @pytest.mark.parametrize(
     ("tenant", "name", "denied", "allowed"),
-    [(None, "alias", True, False), (None, "host", False, False),
-     (None, "alias", False, True), ("tenant", "alias", False, True)],
+    [
+        (None, "alias", True, False),
+        (None, "host", False, False),
+        (None, "alias", False, True),
+        ("tenant", "alias", False, True),
+    ],
 )
 async def test_factory_alias_policy_and_deduplication(
-    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch,
-    tenant: str | None, name: str, denied: bool, allowed: bool,
+    harness: Harness,
+    session: SessionData,
+    monkeypatch: pytest.MonkeyPatch,
+    tenant: str | None,
+    name: str,
+    denied: bool,
+    allowed: bool,
 ) -> None:
     """Check PBAC and host policy against the factory result, then connect a granted alias once."""
     harness.tenant = tenant
