@@ -162,3 +162,84 @@ async def test_get_serializes_stored_records(backend: str) -> None:
         assert response.body["schedule"]["job"]["id"] is None
     finally:
         await manager.stop_headless(wait=False)
+
+
+def _tenant_handler(manager, payload: dict, *, tenant: str | None = "acme", match_info: dict | None = None):
+    """Build a jobs handler whose session belongs to ``tenant``."""
+    handler = _handler(SchedulerJobsHandler, _app(manager), match_info)
+    handler.request.session = {"session": {"tenant_id": tenant} if tenant else {}}
+    handler.request.json = AsyncMock(return_value=payload)
+    return handler
+
+
+def _tenant_manager(stored_tenant: str | None = None) -> MagicMock:
+    """Manager double whose stored schedule belongs to ``stored_tenant``."""
+    manager = MagicMock()
+    manager.add_schedule = AsyncMock()
+    manager.update_schedule = AsyncMock()
+    manager.get_schedule = AsyncMock(return_value=SimpleNamespace(tenant=stored_tenant))
+    manager._serialize_job = MagicMock(return_value={})
+    return manager
+
+
+_CREW_PAYLOAD = {
+    "target_kind": "crew",
+    "target_name": "sales",
+    "schedule_type": "daily",
+    "schedule_config": {},
+}
+
+
+@pytest.fixture(autouse=True)
+def _session_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the session key and the non-SaaS default the tenant helper reads."""
+    import navigator_auth.conf
+    import parrot.conf
+
+    monkeypatch.setattr(navigator_auth.conf, "AUTH_SESSION_OBJECT", "session")
+    monkeypatch.setattr(parrot.conf, "PARROT_SAAS_MODE", False)
+
+
+@pytest.mark.parametrize("session_tenant", ["acme", None])
+async def test_post_foreign_tenant_rejected(session_tenant: str | None) -> None:
+    """A declared tenant that is not the caller's is a 400 before the manager is reached."""
+    manager = _tenant_manager()
+    handler = _tenant_handler(manager, {**_CREW_PAYLOAD, "tenant": "globex"}, tenant=session_tenant)
+    with pytest.raises(web.HTTPBadRequest):
+        await handler.post()
+    manager.add_schedule.assert_not_called()
+
+
+@pytest.mark.parametrize("extra", [{"tenant": "acme"}, {}])
+async def test_post_own_or_no_tenant_accepted(extra: dict) -> None:
+    """The caller's own tenant, or none, is passed through unchanged."""
+    manager = _tenant_manager()
+    response = await _tenant_handler(manager, {**_CREW_PAYLOAD, **extra}).post()
+    assert response.status == 201
+    assert manager.add_schedule.await_args.kwargs == extra
+
+
+@pytest.mark.parametrize(
+    ("stored_tenant", "payload"),
+    [
+        (None, {"tenant": "globex"}),
+        ("globex", {"target_name": "other"}),
+        ("globex", {"tenant": None}),
+        ("globex", {"tenant": "acme"}),
+    ],
+)
+async def test_patch_foreign_tenant_rejected(stored_tenant: str | None, payload: dict) -> None:
+    """Neither a foreign declared tenant nor another tenant's schedule can be retargeted."""
+    manager = _tenant_manager(stored_tenant)
+    handler = _tenant_handler(manager, payload, match_info={"schedule_id": "s1"})
+    with pytest.raises(web.HTTPBadRequest):
+        await handler.patch()
+    manager.update_schedule.assert_not_called()
+
+
+async def test_patch_own_schedule_accepted() -> None:
+    """The owner can retarget its schedule."""
+    manager = _tenant_manager("acme")
+    handler = _tenant_handler(manager, {"target_name": "other"}, match_info={"schedule_id": "s1"})
+    assert (await handler.patch()).status == 200
+    manager.update_schedule.assert_awaited_once_with("s1", {"target_name": "other"})

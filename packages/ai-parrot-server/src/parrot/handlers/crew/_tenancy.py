@@ -5,8 +5,9 @@ tenant identity for the crew handlers (`handler.py`, `execution_handler.py`,
 `execution_history_handler.py`) must come from the authenticated session,
 never from request body or query string (spec Goals G2/G3). S1
 (FEAT-442 program, resolved question U1) will supersede this helper with
-the core `TenantContext` + a per-route decorator; nothing outside
-``handlers/crew/`` should import from this module.
+the core `TenantContext` + a per-route decorator; outside
+``handlers/crew/`` only ``handlers/scheduler.py`` may import from this module
+(a schedule names the tenant whose crew it runs).
 
 Public API:
     - ``resolve_session_tenant``: Resolve the caller's tenant from their
