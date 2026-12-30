@@ -1,4 +1,5 @@
 """Arm, inspect and cancel the supervisor that suspends the host once every sdd-worker is quiet."""
+
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import os
@@ -6,20 +7,31 @@ from pathlib import Path
 import subprocess
 
 SESSION_NAME = "parrot-supervision"  # never "sdd-…": live_worker_sessions counts those as workers
-                                     # verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:854
+# verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:854
 WORKER_PREFIX = "sdd-"
-WORKER_MARKERS = ("PARROT_SDD_SANDBOX_MODE", "PARROT_SDD_SANDBOX_BACKEND",
-                  "PARROT_SDD_SANDBOX_ROOTS", "PARROT_SDD_AGY_UNATTENDED")  # verified in §6
+WORKER_MARKERS = (
+    "PARROT_SDD_SANDBOX_MODE",
+    "PARROT_SDD_SANDBOX_BACKEND",
+    "PARROT_SDD_SANDBOX_ROOTS",
+    "PARROT_SDD_AGY_UNATTENDED",
+)  # verified in §6
 POLL_SECONDS = 30.0
-BUSY_CPU_PERCENT = 5.0          # of one core, averaged between two polls
+BUSY_CPU_PERCENT = 5.0  # of one core, averaged between two polls
 SUSPEND_COMMAND = ("systemctl", "suspend")
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 _PANE_FIELDS = 7
-_PANE_FORMAT = "\t".join((
-    "#{session_id}", "#{session_name}", "#{session_path}", "#{pane_id}",
-    "#{pane_dead}", "#{pane_pid}", "#{window_activity}",
-))
+_PANE_FORMAT = "\t".join(
+    (
+        "#{session_id}",
+        "#{session_name}",
+        "#{session_path}",
+        "#{pane_id}",
+        "#{pane_dead}",
+        "#{pane_pid}",
+        "#{window_activity}",
+    )
+)
 _LIST_PANES = ("tmux", "-L", "default", "list-panes", "-a", "-F", _PANE_FORMAT)
 _TREE_ATTEMPTS = 2
 
@@ -31,7 +43,7 @@ class _Group:
     name: str
     path: str
     panes: dict[str, tuple[int, int]]  # live pane ID -> (PID, window activity)
-    dead: list[str]                     # dead pane IDs in listing order
+    dead: list[str]  # dead pane IDs in listing order
 
 
 @dataclass(frozen=True)
@@ -51,12 +63,12 @@ class WorkerSample:
 class _Proc:
     """Fields of one ``/proc/<pid>/stat`` record used for tree accounting (proc(5) numbering)."""
 
-    ppid: int      # field 4
-    start: int     # field 22, identifies a process together with its PID
-    utime: int     # field 14
-    stime: int     # field 15
-    cutime: int    # field 16, CPU of waited children
-    cstime: int    # field 17, CPU of waited children
+    ppid: int  # field 4
+    start: int  # field 22, identifies a process together with its PID
+    utime: int  # field 14
+    stime: int  # field 15
+    cutime: int  # field 16, CPU of waited children
+    cstime: int  # field 17, CPU of waited children
 
 
 def _is_decimal(text: str) -> bool:
@@ -73,7 +85,7 @@ def _parse_stat(text: str) -> _Proc:
     close = text.rfind(")")
     if close < 0:
         raise OSError("unparseable proc stat record: no command name")
-    fields = text[close + 1:].split()
+    fields = text[close + 1 :].split()
     if len(fields) < 20:  # field 3 is fields[0]; field 22 is fields[19]
         raise OSError("truncated proc stat record")
     try:
@@ -256,13 +268,15 @@ def sample_workers(run: Runner, *, proc_root: Path = Path("/proc")) -> list[Work
             if _start_ticks(proc_root, pid) != start:
                 raise OSError(f"pane {pane_id} process {pid} was replaced during sampling")
             panes[pane_id] = (pid, start, activity, cpu)
-        samples.append(WorkerSample(
-            session_id=session_id,
-            name=group.name,
-            path=Path(group.path),
-            panes=panes,
-            dead_pane_ids=tuple(group.dead),
-        ))
+        samples.append(
+            WorkerSample(
+                session_id=session_id,
+                name=group.name,
+                path=Path(group.path),
+                panes=panes,
+                dead_pane_ids=tuple(group.dead),
+            )
+        )
     return samples
 
 
@@ -275,8 +289,14 @@ def _stronger(first: str | None, second: str | None) -> str | None:
     return None
 
 
-def observe(last_active: dict[str, float], previous: Mapping[str, WorkerSample],
-            samples: Sequence[WorkerSample], *, now: float, elapsed: float) -> dict[str, str | None]:
+def observe(
+    last_active: dict[str, float],
+    previous: Mapping[str, WorkerSample],
+    samples: Sequence[WorkerSample],
+    *,
+    now: float,
+    elapsed: float,
+) -> dict[str, str | None]:
     """Fold one poll into ``last_active`` and return each worker's signal (``output``, ``cpu`` or ``None``).
 
     Key both maps by session ID. Drop vanished sessions only from active tracking.
@@ -349,8 +369,9 @@ def observe(last_active: dict[str, float], previous: Mapping[str, WorkerSample],
     return signals
 
 
-def all_quiet(last_active: Mapping[str, float], samples: Sequence[WorkerSample], *, now: float,
-              quiet_seconds: float) -> bool:
+def all_quiet(
+    last_active: Mapping[str, float], samples: Sequence[WorkerSample], *, now: float, quiet_seconds: float
+) -> bool:
     """Require a known full window for every live session in a complete poll.
 
     Only a successfully observed absence of live workers qualifies immediately.

@@ -16,8 +16,9 @@ class FakeRun:
         self.calls: list[tuple[str, ...]] = []
         self._script: list[tuple[tuple[str, ...], subprocess.CompletedProcess[str] | BaseException]] = []
 
-    def expect(self, argv: Sequence[str], *, stdout: str = "", returncode: int = 0,
-               error: BaseException | None = None) -> None:
+    def expect(
+        self, argv: Sequence[str], *, stdout: str = "", returncode: int = 0, error: BaseException | None = None
+    ) -> None:
         """Queue one permitted invocation and its completed result or error."""
         outcome: subprocess.CompletedProcess[str] | BaseException
         if error is not None:
@@ -62,8 +63,18 @@ def clock_100(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(supervision.os, "sysconf", sysconf)
 
 
-def write_proc(root: Path, pid: int, *, ppid: int = 1, start: int = 1000, utime: int = 0, stime: int = 0,
-               cutime: int = 0, cstime: int = 0, comm: str = "bash") -> None:
+def write_proc(
+    root: Path,
+    pid: int,
+    *,
+    ppid: int = 1,
+    start: int = 1000,
+    utime: int = 0,
+    stime: int = 0,
+    cutime: int = 0,
+    cstime: int = 0,
+    comm: str = "bash",
+) -> None:
     """Write one fake ``/proc/<pid>/stat`` record with the named fields and zeros elsewhere."""
     values = {3: "S", 4: ppid, 14: utime, 15: stime, 16: cutime, 17: cstime, 22: start}
     fields = [str(values.get(number, 0)) for number in range(3, 53)]
@@ -77,8 +88,16 @@ def remove_proc(root: Path, pid: int) -> None:
     shutil.rmtree(root / str(pid))
 
 
-def pane_row(session_id: str, name: str, pane_id: str, *, dead: str = "0", pid: str = "100",
-             activity: str = "1000", path: str = "/repo/a") -> str:
+def pane_row(
+    session_id: str,
+    name: str,
+    pane_id: str,
+    *,
+    dead: str = "0",
+    pid: str = "100",
+    activity: str = "1000",
+    path: str = "/repo/a",
+) -> str:
     """Build one tmux listing row in the column order the supervisor requests."""
     return "\t".join((session_id, name, path, pane_id, dead, pid, activity))
 
@@ -128,10 +147,13 @@ def test_sample_workers_ignores_only_non_worker_rows(fake_run: FakeRun, tmp_path
     assert supervision.sample_workers(fake_run, proc_root=tmp_path) == []
 
 
-@pytest.mark.parametrize("error", [
-    pytest.param(subprocess.TimeoutExpired(LIST_ARGV, 5), id="timeout"),
-    pytest.param(OSError("tmux vanished"), id="os-error"),
-])
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(subprocess.TimeoutExpired(LIST_ARGV, 5), id="timeout"),
+        pytest.param(OSError("tmux vanished"), id="os-error"),
+    ],
+)
 def test_sample_workers_raises_on_runner_failure(fake_run: FakeRun, tmp_path: Path, error: BaseException) -> None:
     """Timeouts and runner errors become OSError, never an empty result."""
     fake_run.expect(LIST_ARGV, error=error)
@@ -273,15 +295,16 @@ def test_process_replacement_resets_window(tmp_path: Path) -> None:
 
     # Session name reused under a new session ID: starts a full window now, and the vanished $1 is dropped.
     reused_name = [supervision.WorkerSample("$7", "sdd-a", tmp_path, {"%1": (100, 1000, 500, 0)}, ())]
-    assert supervision.observe(last_active, {s.session_id: s for s in replaced}, reused_name,
-                               now=40.0, elapsed=10.0) == {"$7": None}
+    assert supervision.observe(
+        last_active, {s.session_id: s for s in replaced}, reused_name, now=40.0, elapsed=10.0
+    ) == {"$7": None}
     assert last_active == {"$7": 40.0}
 
     # A new pane in an existing session restarts that session's window.
-    grown = [supervision.WorkerSample("$7", "sdd-a", tmp_path,
-                                      {"%1": (100, 1000, 500, 0), "%9": (200, 50, 500, 0)}, ())]
-    assert supervision.observe(last_active, {"$7": reused_name[0]}, grown,
-                               now=50.0, elapsed=10.0) == {"$7": None}
+    grown = [
+        supervision.WorkerSample("$7", "sdd-a", tmp_path, {"%1": (100, 1000, 500, 0), "%9": (200, 50, 500, 0)}, ())
+    ]
+    assert supervision.observe(last_active, {"$7": reused_name[0]}, grown, now=50.0, elapsed=10.0) == {"$7": None}
     assert last_active == {"$7": 50.0}
 
 
