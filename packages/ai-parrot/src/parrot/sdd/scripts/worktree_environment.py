@@ -557,6 +557,8 @@ def protected_argv(cwd: Path, argv: Sequence[str], *, derive_pythonpath: bool = 
         command.extend(["--bind", str(evidence_dir), str(evidence_dir)])
     for experience_dir in experience_dirs(root, git_dir):
         command.extend(["--bind", str(experience_dir), str(experience_dir)])
+    for directory in research_dirs(root, git_dir):
+        command.extend(["--bind", str(directory), str(directory)])
     for environment in shared_environments(cwd):
         command.extend(["--ro-bind", str(environment), str(environment)])
     # Caches are disposable and must not write into the shared host cache.
