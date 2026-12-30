@@ -220,7 +220,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -230,15 +230,16 @@
       "parallelism_notes": "Consumes completed closure dispatch from TASK-6472 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and serializes that writer; transitively consumes ClosureStore, guarded LedgerService and pending-closure classification.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:10:43+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6473-ledger-claim-recovery.md",
+      "completed_at": "2026-12-30T02:00:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6473-ledger-claim-recovery.md",
       "acceptance_criteria": [
         "AC17",
         "AC18",
         "AC19",
         "AC20",
         "AC21"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6474",
