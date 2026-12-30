@@ -1,0 +1,424 @@
+"""AgentTalk MCP lifecycle through PATCH, GET and POST with a local transport double."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_session import SessionData
+from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESSION_STORAGE
+from navigator_session.storages.redis import RedisStorage
+
+from parrot.handlers import agent as handlers
+from parrot.handlers.agent import AgentTalk
+from parrot.handlers.scope import RequestScope
+from parrot.mcp import integration
+from parrot.mcp.registry import UserMCPServerConfig
+from parrot.models.responses import AIMessage
+from parrot.tools.context_bound import ContextBoundAttribute
+from parrot.tools.manager import ToolManager
+from parrot.tools.toolkit import AbstractToolkit
+from parrot.tools.tooling_policy import HostMCPServer, TenantToolingPolicy, set_tenant_tooling_policy
+from parrot.userstore.settings import get_user_store_redis
+from parrot.userstore.testing import redis_test_settings
+
+pytestmark = pytest.mark.asyncio
+WEATHER = {"name": "weather", "url": "https://example.org/mcp"}
+DIRECT = {"mcp_servers": [WEATHER]}
+QUERY = {"query": "check", "session_id": "untrusted-chat-id"}
+
+
+class Bot:
+    """Replace only the LLM turn. Execute authorized MCP proxies on the bound manager."""
+
+    name = "bot"
+    _tooling_ref = "stable"
+    tool_manager = ContextBoundAttribute("_manager")
+    enable_tools = ContextBoundAttribute("_enable")
+
+    def __init__(self) -> None:
+        self.tool_manager = ToolManager(include_search_tool=False)
+        self.enable_tools = False
+        self.streaming = asyncio.Event()
+
+    @asynccontextmanager
+    async def session(self, **kwargs: Any) -> AsyncIterator[Bot]:
+        """Run in the existing HTTP tool scope."""
+        yield self
+
+    async def ask(self, **kwargs: Any) -> AIMessage:
+        """Exercise the real proxy and return its observable result."""
+        names = self.tool_manager.list_tools()
+        for name in names:
+            if name.startswith("mcp_"):
+                tool = self.tool_manager.get_tool(name)
+                result = await tool.execute()
+                assert result.status == "success"
+        return AIMessage(input="check", output=names, response="ok", model="test", provider="test", usage={})
+
+    async def ask_stream(self, **kwargs: Any) -> AsyncIterator[str]:
+        """Hold an active stream after executing a tool until cancellation."""
+        await self.ask()
+        self.streaming.set()
+        await asyncio.Event().wait()
+        yield "complete"
+
+
+class Harness:
+    """One shared bot and app, but a fresh request and AgentTalk per operation."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.app = web.Application()
+        self.bot = Bot()
+        self.storage = SimpleNamespace(save_session=AsyncMock(return_value=None))
+        self.clients: list[SimpleNamespace] = []
+        self.denied: set[str] = set()
+        self.tenant = "tenant"
+        self.app["bot_manager"] = SimpleNamespace(
+            get_bot=AsyncMock(return_value=self.bot),
+            get_user_bot=AsyncMock(return_value=None),
+            lease_scoped_bot=AsyncMock(return_value=None),
+        )
+        self.app["scope_resolver"] = SimpleNamespace(resolve=AsyncMock(side_effect=self.scope))
+        self.app["abac"] = SimpleNamespace(evaluator=self)
+        set_tenant_tooling_policy(
+            self.app,
+            TenantToolingPolicy(
+                mcp_endpoints=("https://example.org/",),
+                mcp_servers={
+                    "host": HostMCPServer(
+                        name="host", config={"url": "https://example.org/mcp", "headers": {"X-Key": "PRIVATE"}}
+                    )
+                },
+            ),
+        )
+        monkeypatch.setattr(handlers, "authorize_protected_action", self.authorize)
+        monkeypatch.setattr(handlers, "filter_protected_resources", AsyncMock())
+        monkeypatch.setattr(handlers, "_core_build_eval_context", AsyncMock(return_value=object()))
+        monkeypatch.setattr(handlers.ToolkitConfigService, "load", AsyncMock(return_value=[]))
+        monkeypatch.setattr("parrot.handlers.user_objects.list_users_integrations", AsyncMock(return_value=[]))
+        monkeypatch.setattr(integration, "_transport_session_cls", lambda transport: self.transport)
+
+    async def scope(self, request: web.Request) -> RequestScope:
+        """Return server-side scope, independent of JSON."""
+        return RequestScope(user_id="user", tenant=self.tenant, groups=frozenset())
+
+    async def authorize(self, request: web.Request, *, action: str, resource_name: str) -> None:
+        """Model per-tool denials independently of MCP policy."""
+        if resource_name in self.denied:
+            raise web.HTTPForbidden()
+
+    def filter_resources(self, context: Any, resource_type: Any, names: list[str], action: str) -> SimpleNamespace:
+        """Model policy revocation by server name."""
+        return SimpleNamespace(allowed=[name for name in names if name not in self.denied])
+
+    def transport(self, config: integration.MCPServerConfig, logger: Any) -> SimpleNamespace:
+        """Replace only the external transport, retaining MCP client, registry, and proxies."""
+        tool = SimpleNamespace(name="ping", description="Ping", inputSchema={"type": "object", "properties": {}})
+        client = SimpleNamespace(
+            config=config,
+            connect=AsyncMock(),
+            list_tools=AsyncMock(return_value=[tool]),
+            call_tool=AsyncMock(return_value="pong"),
+            disconnect=AsyncMock(),
+        )
+        self.clients.append(client)
+        return client
+
+    async def handler(
+        self, method: str, body: dict[str, Any], session: SessionData | str
+    ) -> AgentTalk:
+        """Resolve a saved Navigator session from Redis or supply an already loaded one."""
+        route = {"agent_id": "bot"}
+        if method == "GET":
+            route["method_name"] = "mcp_servers"
+        request = make_mocked_request(
+            method, "/chat/bot", headers={"Content-Type": "application/json"}, match_info=route, app=self.app
+        )
+        request._read_bytes = json.dumps(body).encode()
+        request["authenticated"] = True
+        request[SESSION_STORAGE] = self.storage
+        if isinstance(session, str):
+            request[SESSION_ID] = session
+            assert await self.storage.load_session(request) is not None
+        else:
+            request[SESSION_OBJECT] = session
+        return AgentTalk(request)
+
+
+@pytest.fixture
+def harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
+    """Construct independent requests and policy state for each test."""
+    return Harness(monkeypatch)
+
+
+@pytest.fixture
+def session() -> SessionData:
+    """Represent a validated Navigator login."""
+    return SessionData(data={SESSION_ID: uuid4().hex, SESSION_KEY: uuid4().hex, "user_id": "user"})
+
+
+@pytest.mark.parametrize("nested", [False, True])
+async def test_real_redis_round_trip(
+    harness: Harness, session: SessionData, nested: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Save via Navigator's watched Redis write and reload in two separate handlers."""
+    async with redis_test_settings(monkeypatch):
+        redis = get_user_store_redis()
+        storage = RedisStorage(max_age=300)
+        storage._redis = redis.connection_pool
+        harness.storage = storage
+        login = session.session_id
+        key = f"session:{login}"
+        row = {**session.session_data(), "created": session.created}
+        assert await redis.set(key, storage._encoder(row), ex=300, nx=True)
+        try:
+            body = {"tool_config": DIRECT} if nested else DIRECT
+            patch = await harness.handler("PATCH", {**body, "session_id": "client-id"}, login)
+            stale = await harness.handler("PATCH", {"mcp_servers": []}, login)
+            assert (await patch.patch()).status == 200
+            assert not patch.request[SESSION_OBJECT].is_changed
+            persisted = await redis.get(key)
+            with pytest.raises(web.HTTPServiceUnavailable):
+                await stale.patch()
+            assert not stale.request[SESSION_OBJECT].is_changed
+            assert await redis.get(key) == persisted
+            assert '"weather"' in persisted and "tool_manager" not in persisted and "client-id" not in persisted
+            listing = await harness.handler("GET", {}, login)
+            assert json.loads((await listing.get()).body)["mcp_servers"] == [{"name": "weather", "connected": False}]
+            post = await harness.handler("POST", QUERY, login)
+            assert post.request[SESSION_OBJECT] is not patch.request[SESSION_OBJECT]
+            response = await post.post()
+            assert response.status == 200 and "mcp_weather_ping" in json.loads(response.body)["output"]
+            assert len(harness.clients) == 2
+            harness.clients[1].call_tool.assert_awaited_once_with("ping", {})
+            for client in harness.clients:
+                client.disconnect.assert_awaited_once()
+            assert not harness.bot.tool_manager.list_mcp_servers()
+            assert not harness.bot.tool_manager.list_tools()
+        finally:
+            await redis.delete(key)
+
+
+async def test_session_policy_and_warm_manager(harness: Harness, session: SessionData) -> None:
+    """Only current grants are effective, even when a partial manager was cached."""
+    patch = await harness.handler("PATCH", DIRECT, session)
+    assert (await patch.patch()).status == 200
+    warm = ToolManager()
+    session["stable_tool_manager"] = warm
+    names = warm.list_tools()
+    for denied, tenant in [({"weather"}, "tenant"), (set(), "other"), ({"mcp_weather_ping"}, "tenant")]:
+        harness.denied = denied
+        harness.tenant = tenant
+        post = await harness.handler("POST", QUERY, session)
+        assert "mcp_weather_ping" not in json.loads((await post.post()).body)["output"]
+    assert len(harness.clients) == 2
+    harness.clients[-1].call_tool.assert_not_awaited()
+    harness.clients[-1].disconnect.assert_awaited_once()
+    harness.denied.clear()
+    post = await harness.handler("POST", QUERY, session)
+    assert "mcp_weather_ping" in json.loads((await post.post()).body)["output"]
+    assert warm.list_tools() == names and not warm.list_mcp_servers()
+    assert session["stable_tool_manager"] is warm
+
+
+async def test_named_host_nested_and_clear(
+    harness: Harness, session: SessionData, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Resolve credentials only from the host and never include them in the session or GET."""
+    body = {**DIRECT, "tool_config": {"tools": [], "mcp_servers": [{"name": "host"}]}}
+    patch = await harness.handler("PATCH", body, session)
+    assert (await patch.patch()).status == 200
+    assert len(harness.clients) == 1
+    assert harness.clients[0].config.headers == {"X-Key": "PRIVATE"}
+    harness.clients[0].disconnect.assert_awaited_once()
+    assert "mcp_servers" not in session["stable_tool_config"]
+    listing = await harness.handler("GET", {}, session)
+    result = await listing.get()
+    assert json.loads(result.body)["mcp_servers"] == [{"name": "host", "connected": False}]
+    unsafe = {"tool_config": {"mcp_servers": [{**WEATHER, "headers": {"X-Key": "PRIVATE"}}]}}
+    rejected = await harness.handler("PATCH", unsafe, session)
+    with pytest.raises(web.HTTPBadRequest) as caught:
+        await rejected.patch()
+    assert "PRIVATE" not in json.dumps(session.session_data()) + caught.value.text + caplog.text
+    harness.storage.save_session.assert_awaited_once()
+    clear = await harness.handler("PATCH", {"mcp_servers": []}, session)
+    assert (await clear.patch()).status == 200
+    post = await harness.handler("POST", QUERY, session)
+    assert (await post.post()).status == 200
+    assert len(harness.clients) == 1
+
+
+async def test_rejected_save_rolls_back(harness: Harness, session: SessionData) -> None:
+    """An explicit backend refusal must retain the previous configuration without retry."""
+    patch = await harness.handler("PATCH", DIRECT, session)
+    assert (await patch.patch()).status == 200
+    before = dict(session.session_data())
+    harness.storage.save_session.return_value = False
+    update = {"tool_config": {"tools": [], "mcp_servers": [{**WEATHER, "url": "https://example.org/sse"}]}}
+    patch = await harness.handler("PATCH", update, session)
+    with pytest.raises(web.HTTPServiceUnavailable):
+        await patch.patch()
+    assert session.session_data() == before and not session.is_changed
+    assert "stable_tool_manager" not in session
+    assert harness.storage.save_session.await_count == 2
+    for client in harness.clients:
+        client.disconnect.assert_awaited_once()
+
+
+async def test_failed_registration_cleans_batch(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure while discovering the second server releases both clients and commits nothing."""
+    original = integration.MCPClient.get_available_tools
+
+    async def fail_second(client: integration.MCPClient) -> list[dict[str, Any]]:
+        if client.config.name == "second":
+            raise RuntimeError("Discovery failed")
+        return await original(client)
+
+    monkeypatch.setattr(integration.MCPClient, "get_available_tools", fail_second)
+    patch = await harness.handler("PATCH", {"mcp_servers": [WEATHER, {**WEATHER, "name": "second"}]}, session)
+    with pytest.raises(web.HTTPBadGateway):
+        await patch.patch()
+    harness.storage.save_session.assert_not_awaited()
+    assert not any(key.startswith("parrot:mcp:") for key in session)
+    assert len(harness.clients) == 2
+    for client in harness.clients:
+        client.disconnect.assert_awaited_once()
+
+
+async def test_concurrent_sessions_and_shared_client(harness: Harness, session: SessionData) -> None:
+    """Same user, same agent and chat ID, separate logins. The inherited connection remains owned by the bot."""
+    shared = harness.bot.tool_manager
+    await shared.add_mcp_server(integration.MCPServerConfig(name="base", url=WEATHER["url"]))
+    other = SessionData(data={**session.session_data(), SESSION_ID: uuid4().hex})
+
+    async def run(login: SessionData, name: str) -> set[str]:
+        patch = await harness.handler("PATCH", {"mcp_servers": [{**WEATHER, "name": name}]}, login)
+        assert (await patch.patch()).status == 200
+        post = await harness.handler("POST", QUERY, login)
+        return set(json.loads((await post.post()).body)["output"])
+
+    try:
+        left, right = await asyncio.gather(run(session, "left"), run(other, "right"))
+        assert left == {"mcp_left_ping", "mcp_base_ping"}
+        assert right == {"mcp_right_ping", "mcp_base_ping"}
+        assert shared is harness.bot.tool_manager
+        assert shared.list_tools() == ["mcp_base_ping"]
+        harness.clients[0].disconnect.assert_not_awaited()
+        for client in harness.clients[1:]:
+            client.disconnect.assert_awaited_once()
+    finally:
+        await shared.disconnect_all_mcp()
+
+
+async def test_cancel_stream(harness: Harness, session: SessionData) -> None:
+    """Cancellation during streaming closes the request and restores the original manager."""
+    patch = await harness.handler("PATCH", DIRECT, session)
+    assert (await patch.patch()).status == 200
+    original = harness.bot.tool_manager
+    post = await harness.handler("POST", {**QUERY, "stream": True}, session)
+    task = asyncio.create_task(post.post())
+    try:
+        await asyncio.wait_for(harness.bot.streaming.wait(), timeout=5)
+        harness.clients[-1].call_tool.assert_awaited_once()
+        harness.clients[-1].disconnect.assert_not_awaited()
+    finally:
+        # The HTTP streaming handler consumes cancellation after closing the response.
+        task.cancel()
+        await task
+    assert harness.bot.tool_manager is original
+    harness.clients[-1].disconnect.assert_awaited_once()
+
+
+async def test_denied_patch_and_revoked_get(harness: Harness, session: SessionData) -> None:
+    """Denied updates must never clear prior permissions or open denied connections."""
+    patch = await harness.handler("PATCH", DIRECT, session)
+    assert (await patch.patch()).status == 200
+    harness.denied.add("weather")
+    forbidden = await harness.handler("PATCH", {"tool_config": DIRECT}, session)
+    with pytest.raises(web.HTTPForbidden):
+        await forbidden.patch()
+    listing = await harness.handler("GET", {}, session)
+    assert not json.loads((await listing.get()).body)["mcp_servers"]
+    assert len(harness.clients) == 1
+    harness.storage.save_session.assert_awaited_once()
+
+
+async def test_preferences_and_oauth_survive(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hydrated OAuth tools coexist with saved preferences and duplicate names are only connected once."""
+
+    class Calendar(AbstractToolkit):
+        """Stand-in for the OAuth provider's live toolkit."""
+
+        async def calendar_ping(self) -> str:
+            """Check a calendar connection."""
+            return "ok"
+
+    row = SimpleNamespace(provider="calendar", status="active")
+    provider = SimpleNamespace(manager=object(), toolkit_factory=lambda resolver: Calendar())
+    monkeypatch.setattr("parrot.handlers.user_objects.list_users_integrations", AsyncMock(return_value=[row]))
+    monkeypatch.setattr(
+        "parrot.handlers.user_objects.OAuth2ProviderRegistry", lambda: SimpleNamespace(get=lambda name: provider)
+    )
+    harness.bot.enable_mcp_restore = True
+    saved = [UserMCPServerConfig(user_id="user", agent_id="bot", server_name=name) for name in ("weather", "saved")]
+    monkeypatch.setattr(handlers._MCPPersistenceService, "load_user_mcp_configs", AsyncMock(return_value=saved))
+    monkeypatch.setattr("parrot.security.vault_utils.get_vault_keyring", lambda: object())
+    factories = {
+        "saved": lambda: integration.MCPServerConfig(name="saved", url=WEATHER["url"]),
+        "weather": lambda: pytest.fail("A descriptor must take precedence over a saved preference"),
+    }
+    monkeypatch.setattr(handlers, "_get_factory_map", lambda: factories)
+    patch = await harness.handler("PATCH", DIRECT, session)
+    assert (await patch.patch()).status == 200
+    cold = SessionData(data=json.loads(json.dumps(session.session_data())))
+    post = await harness.handler("POST", QUERY, cold)
+    output = json.loads((await post.post()).body)["output"]
+    assert {"calendar_ping", "mcp_weather_ping", "mcp_saved_ping"} <= set(output)
+    assert cold["stable_tool_manager"].get_tool("calendar_ping") is not None
+    assert not cold["stable_tool_manager"].list_mcp_servers()
+    assert [client.config.name for client in harness.clients] == ["weather", "saved"] * 2
+    for client in harness.clients:
+        client.disconnect.assert_awaited_once()
+
+
+async def test_cancel_during_connect(harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancellation before ToolManager registers the client cannot orphan its transport."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original = harness.transport
+
+    async def connect() -> None:
+        started.set()
+        await release.wait()
+
+    def delayed(config: integration.MCPServerConfig, logger: Any) -> SimpleNamespace:
+        transport = original(config, logger)
+        transport.connect = connect
+        return transport
+
+    monkeypatch.setattr(harness, "transport", delayed)
+    patch = await harness.handler("PATCH", DIRECT, session)
+    task = asyncio.create_task(patch.patch())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    harness.clients[0].disconnect.assert_awaited_once()
+    harness.storage.save_session.assert_not_awaited()

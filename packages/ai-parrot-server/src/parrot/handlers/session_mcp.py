@@ -6,13 +6,19 @@ authorization, never copying the resolved credentials into the session.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from typing import Annotated, Any, Literal
 
+from aiohttp import web
+from navigator_session.conf import SESSION_STORAGE
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, field_validator
 
+from parrot.mcp.integration import MCPServerConfig, MCPToolProxy
+from parrot.tools.manager import ToolManager
 from parrot.tools.spec import agent_tooling_ref
+from parrot.tools.tooling_policy import TenantToolingRefused, ToolingSubject, get_tenant_tooling_policy
 
 Identifier = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$")]
 
@@ -107,3 +113,79 @@ def write_servers(session: Any, key: str, updates: list[SessionServer] | None) -
     merged.update({server.name: server for server in updates})
     document = _Document(version="v1", scope=key, servers=list(merged.values()))
     session[key] = document.model_dump(mode="json", exclude_none=True)
+
+
+def resolve_servers(
+    servers: list[SessionServer],
+    app: Any,
+    tenant: str | None,
+    user_id: str,
+    *,
+    writing: bool = False,
+) -> list[dict[str, Any]]:
+    """Resolve named hosts at use time and drop endpoints no longer permitted by the host."""
+    policy = get_tenant_tooling_policy(app)
+    subject = ToolingSubject(tenant=tenant, agent_id=None, actor=user_id, phase="write" if writing else "execute")
+    result = []
+    for server in servers:
+        config = server.model_dump(exclude_none=True)
+        if tenant is not None or policy.apply_to_global or server.name in policy.mcp_servers or server.url is None:
+            try:
+                config = policy.resolve_mcp(config, subject=subject)
+            except TenantToolingRefused:
+                continue
+        if config["name"] == server.name:
+            result.append(config)
+    return result
+
+
+async def connect_server(manager: ToolManager, config: MCPServerConfig) -> list[str]:
+    """Let registration settle before cancellation unwinds the owning request's cleanup stack.
+
+    ToolManager registers its client only after connect() and handles ordinary exceptions
+    itself. Cancelling it during that first await would leave an untracked client.
+    """
+    pending = asyncio.create_task(manager.add_mcp_server(config))
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        await asyncio.gather(pending, return_exceptions=True)
+        raise
+
+
+async def save_changes(request: Any, session: Any, changes: dict[str, Any]) -> None:
+    """Commit a PATCH once. Navigator returns None on success and False on a stale or rejected write."""
+    storage = request.get(SESSION_STORAGE)
+    if storage is None:
+        raise web.HTTPServiceUnavailable(reason="Session storage is unavailable")
+    previous = {key: session[key] for key in changes if key in session}
+    committed = False
+    try:
+        session.update(changes)
+        committed = await storage.save_session(request, None, session) is not False
+    except Exception:
+        committed = False
+    finally:
+        if not committed:
+            for key in changes:
+                if key in previous:
+                    session[key] = previous[key]
+                else:
+                    session.pop(key, None)
+        # Never let middleware replay a rejected write or repeat an acknowledged one.
+        session.is_changed = False
+    if not committed:
+        raise web.HTTPServiceUnavailable(reason="MCP session update was not saved")
+
+
+def session_manager(base: ToolManager, shared: ToolManager | None, *, clone: bool = False) -> ToolManager:
+    """Drop stale caller proxies copied by ToolManager.clone without closing inherited clients."""
+    stale = [
+        name for name in base.list_tools()
+        if isinstance(tool := base.get_tool(name), MCPToolProxy) and (shared is None or tool is not shared.get_tool(name))
+    ]
+    if clone or stale or base is shared or base.list_mcp_servers():
+        base = base.clone()
+        for name in stale:
+            base.unregister_tool(name)
+    return base

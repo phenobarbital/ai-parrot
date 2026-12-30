@@ -247,7 +247,7 @@ class UserObjectsHandler:
         This method handles:
         1. Extracting tool configuration from request data
         2. Creating or retrieving existing ToolManager from session
-        3. Registering tools and MCP servers
+        3. Registering ordinary tools and returning MCP configs for caller-owned authorization
         4. Persisting the ToolManager back to session
         5. Cold-session hydration from DocumentDB when user_id and agent_id
            are provided and no ToolManager exists in the session.
@@ -285,8 +285,8 @@ class UserObjectsHandler:
                 config_payload.update(tool_config_payload)
             if tools_payload is not None:
                 config_payload["tools"] = tools_payload
-            if mcp_servers:
-                config_payload.setdefault("mcp_servers", mcp_servers)
+            # AgentTalk owns authorization, secret validation and the client lifetime.
+            mcp_servers = config_payload.pop("mcp_servers", mcp_servers)
 
             try:
                 tool_config = ToolConfig(**config_payload)
@@ -307,14 +307,12 @@ class UserObjectsHandler:
 
             if tool_config.tools:
                 tool_manager.register_tools(tool_config.tools)
-            if tool_config.mcp_servers:
-                await self._add_mcp_servers_to_tool_manager(tool_manager, tool_config.mcp_servers)
 
             if request_session is not None:
                 request_session[session_key] = tool_manager
-                request_session[config_key] = tool_config.dict()
+                request_session[config_key] = tool_config.model_dump(exclude={"mcp_servers"})
 
-            return tool_manager, []
+            return tool_manager, mcp_servers
 
         if request_session:
             tool_manager = request_session.get(session_key)
