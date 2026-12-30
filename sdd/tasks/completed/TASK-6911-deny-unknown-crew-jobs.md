@@ -129,7 +129,7 @@ Covers: AC1, AC2, AC3, AC4
 
 ## Validation Commands
 
-- `pytest packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py -q`
+- `pytest packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py::TestExecutionHandlerTenantIsolation -q`
 - `pytest packages/ai-parrot-server/tests/handlers/test_crew_storage_errors.py -q`
 
 ---
@@ -157,4 +157,6 @@ unknown-job test cases failed before the change and pass after it. Results on th
 `TestWsSubprotocolPreauth::test_valid_subprotocol_token_no_longer_401`, is pre-existing: it fails the same way on
 a clean `origin/dev` baseline (0e733c5275) and is addressed by brief `07d89a5ca3bb`.
 
-**Deviations from spec**: none
+**Deviations from spec**: the first Validation Command was narrowed after implementation from the whole
+`test_saas_auth_hardening.py` file to `TestExecutionHandlerTenantIsolation`, the class that covers AC1-AC3, because of
+the pre-existing failure above. The spec's Validation Contract still runs the whole file at the feature tier.
