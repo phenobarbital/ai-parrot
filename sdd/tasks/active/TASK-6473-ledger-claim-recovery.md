@@ -14,7 +14,7 @@ Implement the bounded deliverable for spec §2–§4, modules M5. The incident i
 
 ## Scope
 
-**Ladder**: R7 · reuses Session naming at `packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:662`; no tri-state ownership audit (N5) · serves G4–G5, AC18–AC21 · est. 160 LOC for M5 (shared across its subtasks).
+**Ladder**: R7 · reuses Session naming at `packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:765`; no tri-state ownership audit (Does NOT Exist N5, query: `rg -g '*.py' -e ClaimBinding -e audit_claims -e release_claim packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) · serves G4–G5, AC18–AC21 · est. 160 LOC for M5 (shared across its subtasks).
 
 - Implement bind_claim, audit_claims and release_claim with the exact spec signatures; add their three CLI actions.
 - Use host/boot/PID/start token and optional tmux session/pane identity; treat inaccessible/foreign/legacy ownership as unknown.
@@ -34,7 +34,7 @@ Implement the bounded deliverable for spec §2–§4, modules M5. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `adab4527eb746ffc4eca9d1e5302fbd7941a8245`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -53,13 +53,13 @@ Imports from modules this task creates are test imports and become available dur
 ### Existing Signatures to Use
 
 ```python
-# verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:662
+# verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:765
 def tmux_session_name(feature_id: str, slug: str) -> str:
 
-# verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:725
+# verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:828
 def live_worker_sessions(primary: Path) -> list[str]:
 
-# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:165
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:195
 class LedgerService:
 
 # verified: packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349
@@ -102,6 +102,16 @@ def main(argv: list[str] | None = None) -> int:
 
 ## Implementation Notes
 
+**Voluntary withdrawal (§2).** Add `--owner-binding FILE` to release-claim only. Reject combination
+with `--reviewed-orphan`. Parse the supplied file as a bounded, strict `ClaimBinding`. Require the
+original running binding under lock and the exact actor, execution key, issue and revision. Verify
+host, boot, PID and start token independently against the caller or a bounded walk of its ancestors.
+Refuse on unknown identity, another active owner, replaced binding, pending launch, handoff or pending
+closure. Disallow rebinding a running owner to obtain release authority. Never derive voluntary mode from
+a positive probe, audit, timeout or actor name. Record the withdrawal reason with the guarded unclaim.
+An invocation from another session holding a copy of the same file must fail. Default and reviewed-orphan
+recovery keep their existing activity checks. On dry-run perform no binding or ledger mutation.
+
 Consumes completed closure dispatch from TASK-6472 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and serializes that writer; transitively consumes ClosureStore, guarded LedgerService and pending-closure classification.
 
 
@@ -138,8 +148,10 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
 
 async def release_claim(
     *, repo_root: Path, issue_id: str, expected_revision: str, reason: str, reviewed_orphan: bool = False,
+    owner_binding: ClaimBinding | None = None,
 ) -> GuardedMutationResult:
     """Re-probe under the binding lock, prefer closure recovery and release only the exact eligible claim."""
+    # FILL IN: distinguish verified voluntary withdrawal from both recovery modes.
     # FILL IN: binding-then-ledger lock order, hash recheck, explicit reviewed override; AC20–AC21.
     raise NotImplementedError
 ```
@@ -153,7 +165,7 @@ async def release_claim(
 # MODIFY at `def collect_links(worktree: Path, index: dict) -> dict[str, set[str]]:` (verified: packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:131)
 # Within main, extend only the existing action parser/dispatch.
 # FILL IN: bind-claim --root --binding-file, audit-claims --root, release-claim --root
-#          --issue --expected-revision --reason [--reviewed-orphan].
+#          --issue --expected-revision --reason [--reviewed-orphan | --owner-binding FILE].
 # Lazy import bind_claim/audit_claims/release_claim; preserve action report and exit rules; AC17–AC21.
 # Dry-run never writes a binding, releases a claim or retries a closure.
 ```
@@ -174,6 +186,12 @@ class TestClaimRecovery:
     async def test_activity_identity(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """PID reuse, reboot, foreign hosts, missing binding and denied tmux never produce false inactive ownership"""
         # FILL IN: construct controlled inputs and assert PID reuse, reboot, foreign hosts, missing binding and denied tmux never produce false inactive ownership
+        raise NotImplementedError
+
+    @pytest.mark.asyncio
+    async def test_voluntary_withdrawal(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Only a verified running owner can withdraw before delegation."""
+        # FILL IN: same supervisor, copied file, unknown PID, changed revision, pending closure and dry-run.
         raise NotImplementedError
 
     @pytest.mark.asyncio
@@ -199,11 +217,14 @@ class TestClaimRecovery:
 
 ## Acceptance Criteria
 
+Covers: AC17, AC18, AC19, AC20, AC21
+
 - [ ] AC18–AC19: claim bindings match effective revisions; unknown and handoff-pending remain visible and unreleased.
 - [ ] AC20: default release requires positively inactive identity plus exact revision; reviewed-orphan requires an explicit reason and no active observation.
 - [ ] AC21: pending closure takes precedence; recovery never rewrites ownership expectations or kills a process.
 - [ ] All process/tmux probes are bounded (tmux five seconds); read-only audit creates no files and exposes no full command lines.
 - [ ] Claim action JSON, validation and dry-run obey AC17 alongside existing closure actions.
+- [ ] Only the original, verified running supervisor may withdraw voluntarily. Forged, stale, unknown and conflicting requests append nothing.
 - [ ] Targeted validation passes; modified Python meets black/ruff project gates and no out-of-scope change remains.
 
 ## Validation Commands

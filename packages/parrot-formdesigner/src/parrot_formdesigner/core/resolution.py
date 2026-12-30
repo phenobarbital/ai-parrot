@@ -18,7 +18,9 @@ from __future__ import annotations
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from .repeat import DEFAULT_MAX_ENTRIES
 from .schema import walk_fields
+from .types import FieldType
 
 if TYPE_CHECKING:
     from .constraints import FieldCondition, DependencyRule
@@ -119,6 +121,9 @@ def resolve_rule_references(form: FormSchema) -> FormSchema:
                     _uid_for(o, f.field_id, "post operation operand") for o in post.operation.operands
                 ]
                 post.operation.target = _uid_for(post.operation.target, f.field_id, "post operation target")
+        if f.repeat is not None and f.repeat.mode == "number":
+            reference = str(f.repeat.count_field_uid) if f.repeat.count_field_uid else (f.repeat.count_field_id or "")
+            f.repeat.count_field_uid = uuid.UUID(_uid_for(reference, f.field_id, "repeat count field"))
 
     # Section rules need resolving too. They were skipped here for as long as
     # nothing evaluated them; now that RuleEvaluator gates a section's fields
@@ -206,3 +211,54 @@ def resolve_answer(form: FormSchema, field_uid: uuid.UUID, answers: dict[str, An
     """
     found = find_field_by_uid(form, field_uid)
     return answers.get(found[0].field_id) if found else None
+
+
+def find_count_field(form: FormSchema, loop: FormField) -> FormField | None:
+    """Return the question that drives ``loop``, or ``None`` (FEAT-1083).
+
+    ``count_field_uid`` wins. ``count_field_id`` is the fallback for a form that was stored without
+    resolving its references.
+
+    Args:
+        form: The form that holds the Loop.
+        loop: The field carrying the ``repeat`` block.
+
+    Returns:
+        The driving question; ``None`` for a field without a driver and for an unknown reference.
+    """
+    repeat = loop.repeat
+    if repeat is None or repeat.mode != "number":
+        return None
+    if repeat.count_field_uid is not None:
+        found = find_field_by_uid(form, repeat.count_field_uid)
+        return found[0] if found else None
+    return next((f for f in form.iter_fields_recursive() if f.field_id == repeat.count_field_id), None)
+
+
+def max_entries(field: FormField) -> int | None:
+    """Return the most entries ``field`` accepts, or ``None`` for no limit (FEAT-1083).
+
+    ``constraints.max_items`` always wins. Without it, ``DEFAULT_MAX_ENTRIES`` applies to a Loop and to any
+    ``ARRAY`` whose rows hold a REMOTE_RESPONSE question, because each row makes one outbound call.
+
+    Args:
+        field: Any field.
+
+    Returns:
+        The limit; never below ``constraints.min_items``.
+    """
+    own = field.constraints
+    if own is not None and own.max_items is not None:
+        return own.max_items
+    if field.field_type != FieldType.ARRAY or field.item_template is None:
+        return None
+    if field.relation is not None and field.relation.mode == "embed":
+        return None
+    if field.repeat is None and not _calls_out(field.item_template):
+        return None
+    return max(DEFAULT_MAX_ENTRIES, (own.min_items if own is not None else None) or 0)
+
+
+def _calls_out(field: FormField) -> bool:
+    """Whether validating ``field`` or a question of its nested groups makes an outbound call."""
+    return field.field_type == FieldType.REMOTE_RESPONSE or any(_calls_out(child) for child in field.children or [])

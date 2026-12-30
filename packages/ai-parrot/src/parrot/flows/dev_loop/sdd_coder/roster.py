@@ -8,11 +8,13 @@ import shutil
 import time
 import uuid
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from itertools import chain
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Mapping, Optional, Set, Tuple
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
+from parrot.flows.dev_loop.sdd_coder.codex_catalog import load_codex_catalog
 from parrot.flows.dev_loop.task_scheduler import TaskRef, is_exclusive_batch, partition_wave
 from parrot.flows.dev_loop.sdd_coder.models import PlanChunk, PlannedTask, RosterConfig, RosterSeat, SeatProbeResult
 from parrot.flows.dev_loop.sdd_coder.complexity_models import CheapModelIdentity, ComplexityAssessment, ComplexityPolicy
@@ -39,18 +41,41 @@ _UNKNOWN_MODEL_MARKERS: tuple[str, ...] = (
 )
 
 
-async def default_smoke(seat: RosterSeat, model: str) -> bool:
-    """Engine default ``SmokeFn`` (FEAT-1050 M8): does the seat's endpoint serve *model*?
+class _CodexCatalog:
+    """Lazy snapshot shared by all Codex candidates in one sequential roster probe."""
+
+    def __init__(self) -> None:
+        self._models: dict[str, str] | None = None
+        self._error = ""
+
+    async def contains(self, model: str) -> bool:
+        """Check the exact CLI slug, remembering lookup failures for this probe only."""
+        if self._models is None and not self._error:
+            try:
+                self._models = await load_codex_catalog()
+            except RuntimeError as exc:
+                self._error = str(exc)
+        if self._models is None:
+            raise RuntimeError(f"{self._error}, cannot verify {model!r}")
+        return model in self._models
+
+
+async def default_smoke(seat: RosterSeat, model: str, *, codex_catalog: _CodexCatalog | None = None) -> bool:
+    """Check Codex catalog membership or Nova endpoint support for the candidate model.
 
     Args:
         seat: The roster seat to smoke-check.
         model: The model ID to verify.
+        codex_catalog: Optional snapshot shared across this probe's primary and fallback checks.
 
     Returns:
-        True when the endpoint is reachable and serves the model (2xx, transient errors).
-        False when the model is unknown/unsupported (404, 401, 403, 400 with model name in body).
-        False when the API key or base URL cannot be resolved.
+        False for absent Codex IDs and definitive Nova failures. Other backends pass through.
+
+    Raises:
+        RuntimeError: The CLI failed to provide a usable Codex catalog.
     """
+    if seat.backend == "codex":
+        return await (codex_catalog or _CodexCatalog()).contains(model)
     if (seat.backend or "") != "nova":
         return True
     import aiohttp  # noqa: PLC0415 — lazy, like the dev_loop HTTP nodes
@@ -108,10 +133,11 @@ class RosterProbe:
             excluded: Set of ModelKey (backend, model) to skip for probing.
         """
         excluded = excluded or set()
+        smoke = partial(default_smoke, codex_catalog=_CodexCatalog()) if self._smoke is default_smoke else self._smoke
         results: List[SeatProbeResult] = []
         for seat in roster.seats:
             try:
-                results.append(await self._probe_one(seat, excluded))
+                results.append(await self._probe_one(seat, excluded, smoke))
             except Exception as exc:  # noqa: BLE001 — probe must never raise
                 results.append(
                     SeatProbeResult(
@@ -134,7 +160,7 @@ class RosterProbe:
         key = ModelKey(backend=effective_backend, model=effective_model)
         return key in excluded
 
-    async def _probe_one(self, seat: RosterSeat, excluded: Set[ModelKey]) -> SeatProbeResult:
+    async def _probe_one(self, seat: RosterSeat, excluded: Set[ModelKey], smoke: SmokeFn | None) -> SeatProbeResult:
         if seat.kind == "native":
             # Normalize native default identity
             model = seat.model if seat.model else "haiku"
@@ -181,7 +207,7 @@ class RosterProbe:
         if not static_available:
             return SeatProbeResult(label=seat.label, kind=seat.kind, backend=backend, available=False, reason=reason)
 
-        if self._smoke is None:
+        if smoke is None:
             # No smoke check; still verify model is not excluded
             if self._is_excluded(backend, seat.model, excluded):
                 return SeatProbeResult(
@@ -222,7 +248,7 @@ class RosterProbe:
             primary_reason = ""
             primary_exception_class = ""
             try:
-                ok = await asyncio.wait_for(self._smoke(seat, seat.model), timeout=self._smoke_timeout_s)
+                ok = await asyncio.wait_for(smoke(seat, seat.model), timeout=self._smoke_timeout_s)
             except Exception as exc:  # noqa: BLE001 — smoke failures are reported, not raised
                 ok = False
                 primary_exception_class = type(exc).__name__
@@ -281,7 +307,7 @@ class RosterProbe:
 
         # Probe the fallback
         try:
-            fallback_ok = await asyncio.wait_for(self._smoke(seat, seat.fallback_model), timeout=self._smoke_timeout_s)
+            fallback_ok = await asyncio.wait_for(smoke(seat, seat.fallback_model), timeout=self._smoke_timeout_s)
         except Exception:  # noqa: BLE001 — smoke failures are reported, not raised
             fallback_ok = False
 

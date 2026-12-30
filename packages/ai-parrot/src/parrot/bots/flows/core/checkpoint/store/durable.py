@@ -47,6 +47,7 @@ from parrot.bots.flows.core.checkpoint.model import FlowCheckpoint
 from parrot.bots.flows.core.checkpoint.serializer import FlowStateSerializer
 from parrot.conf import FLOW_CHECKPOINT_DURABLE_STORE
 
+from parrot.interfaces.database import postgres_ddl, postgres_execute
 from .base import CheckpointStore
 
 _TABLE = "flow_checkpoints"
@@ -57,6 +58,12 @@ _ASYNCDB_DRIVER = {
     "postgres": "pg",
     "mongodb": "mongo",
 }
+
+
+def _raise_on_error(outcome: Any) -> None:
+    """Raise when a write reports an error in its ``[result, error]`` pair."""
+    if isinstance(outcome, (list, tuple)) and len(outcome) == 2 and outcome[1]:
+        raise RuntimeError(f"Checkpoint write failed: {outcome[1]}")
 
 
 class DurableCheckpointStore(CheckpointStore):
@@ -134,7 +141,8 @@ class DurableCheckpointStore(CheckpointStore):
                 ")"
             )
         elif self._driver == "postgres":
-            await conn.execute(
+            await postgres_ddl(
+                conn,
                 f"CREATE TABLE IF NOT EXISTS {_TABLE} ("
                 "  flow_id TEXT NOT NULL,"
                 "  checkpoint_id BIGINT NOT NULL,"
@@ -190,7 +198,8 @@ class DurableCheckpointStore(CheckpointStore):
                 payload=payload,
             )
         elif self._driver == "postgres":
-            await conn.execute(
+            outcome = await postgres_execute(
+                conn,
                 f"INSERT INTO {_TABLE} "
                 "(flow_id, checkpoint_id, parent_checkpoint_id, status, "
                 " flow_name, created_at, lossy, payload) "
@@ -209,6 +218,7 @@ class DurableCheckpointStore(CheckpointStore):
                 checkpoint.lossy,
                 payload,
             )
+            _raise_on_error(outcome)
         else:  # mongodb
             doc = {
                 "flow_id": checkpoint.flow_id,
@@ -397,7 +407,7 @@ class DurableCheckpointStore(CheckpointStore):
                 f"DELETE FROM {_TABLE} WHERE flow_id = :flow_id", flow_id=flow_id
             )
         elif self._driver == "postgres":
-            await conn.execute(f"DELETE FROM {_TABLE} WHERE flow_id = $1", flow_id)
+            _raise_on_error(await postgres_execute(conn, f"DELETE FROM {_TABLE} WHERE flow_id = $1", flow_id))
         else:  # mongodb
             await conn.execute(_TABLE, "delete_many", {"flow_id": flow_id})
 

@@ -1,7 +1,7 @@
 # TASK-6145: KPI and Chart notation — `notation`, `signDisplay`, Chart `valueFormat` (M3)
 
-**Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
-**Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
+**Feature**: FEAT-977 — A2UI catalog — the legacy-report author fidelity round 3 (catalog vocabulary)
+**Spec**: `sdd/specs/a2ui-catalog-report-fidelity.spec.md`
 **Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
@@ -15,7 +15,7 @@ Paths: `CAT` = `packages/ai-parrot/src/parrot/outputs/a2ui/catalog`, `T` = `pack
 
 ## Context
 
-Spec D4 and M3. Carlos writes KPIs and chart labels compactly (`$5.46M`, `($193.9K)`, `+$110.6K`) and ledger cells in
+Spec D4 and M3. the legacy-report author writes KPIs and chart labels compactly (`$5.46M`, `($193.9K)`, `+$110.6K`) and ledger cells in
 full. Ungated: an old renderer ignores the props and prints full notation, which is correct, just longer.
 
 **Compact rule (fixed, documented, not configurable)**: |v| ≥ 1,000,000 → 2 decimals + `M`; |v| ≥ 1,000 → 1 decimal +
@@ -40,7 +40,7 @@ Accounting parentheses are the System A look's business (navigator-svelte FEAT-1
   with `INVALID_PROP_VALUE` (the generic enum check at `CAT/_conformance.py` `_check_props` already does this — assert
   it, do not re-implement it); StructuredChartConfig accepts the aliases and defaults to `None`.
 
-**NOT in scope**: the renderer formatting itself; DataTable notation; a threshold prop (Juan: no threshold).
+**NOT in scope**: the renderer formatting itself; DataTable notation; a threshold prop (the maintainers: no threshold).
 
 ## Files to Create / Modify
 
@@ -78,7 +78,7 @@ from pydantic import BaseModel, Field                             # verified: MO
 
 ### Does NOT Exist
 - ~~`notation`/`signDisplay` on KPICard or Chart~~, ~~Chart `valueFormat`~~ — created here.
-- ~~`compactThreshold`~~, ~~`format: "compact"`~~ — rejected by Juan (no threshold) and spec D4 (no new format values).
+- ~~`compactThreshold`~~, ~~`format: "compact"`~~ — rejected by the maintainers (no threshold) and spec D4 (no new format values).
 - ~~`accounting`~~ prop — accounting parentheses are a renderer look decision (FEAT-1082).
 
 ## Complexity Contract
@@ -171,7 +171,7 @@ from pydantic import BaseModel, Field                             # verified: MO
 - `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py -q`
 
 ## Agent Instructions
-Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6145 a2ui-catalog-carlos-fidelity verified`.
+Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6145 a2ui-catalog-report-fidelity verified`.
 
 ## Completion Note
 

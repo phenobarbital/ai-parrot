@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 from importlib.resources import files
+from unittest.mock import AsyncMock
 
 import aiohttp
 import yaml
@@ -491,13 +492,84 @@ async def test_default_smoke_transport_error_keeps_seat(monkeypatch, nova_conf, 
     assert len(posts) == 1
 
 
-async def test_default_smoke_non_nova_backend_makes_no_request(monkeypatch):
-    """A codex seat returns True and records no POST."""
+async def test_codex_catalog_per_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use one catalog for all primary and fallback IDs, then refresh on the next probe."""
     posts = _stub_http(monkeypatch, status=200, body="{}")
-    seat = RosterSeat(label="c", backend="codex", model="claude-3-5-sonnet")
-    result = await default_smoke(seat, "claude-3-5-sonnet")
-    assert result is True
-    assert len(posts) == 0
+    run = AsyncMock(
+        side_effect=[
+            (0, '{"models":[{"slug":"gpt-6.1-terra"},{"slug":"gpt-5.6-luna"}]}', "warning"),
+            (0, '{"models":[{"slug":"gpt-5.6-luna"}]}', ""),
+        ]
+    )
+    monkeypatch.setattr("parrot.flows.dev_loop.sdd_coder.codex_catalog.run_bounded", run)
+    probe = RosterProbe(which=lambda _: "/bin/codex", smoke=default_smoke)
+    roster = RosterConfig(
+        seats=[
+            RosterSeat(label="terra", backend="codex", model="gpt-5.6-terra", fallback_model="gpt-6.1-terra"),
+            RosterSeat(label="sol", backend="codex", model="gpt-5.6-sol"),
+            RosterSeat(label="luna", backend="codex", model="gpt-5.6-luna"),
+        ]
+    )
+
+    results = await probe.probe(roster)
+    run.assert_awaited_once_with(["codex", "debug", "models"], cwd=None, timeout_s=4.0)
+    assert results[0].fallback_used
+    assert not results[1].available and "gpt-5.6-sol" in results[1].reason
+    assert [seat.model for seat in available_seats(roster, results)] == ["gpt-6.1-terra", "gpt-5.6-luna"]
+    refreshed = await probe.probe(roster)
+    assert run.await_count == 2
+    assert [seat.model for seat in available_seats(roster, refreshed)] == ["gpt-5.6-luna"]
+    assert not posts
+
+
+@pytest.mark.parametrize(
+    ("rc", "stdout", "reason"),
+    [
+        (124, "", "timed out"),
+        (1, '{"models":[{"slug":"a"}]}', "status 1"),
+        (0, "broken", "invalid JSON"),
+        (0, '{"models":[]}', "no model slugs"),
+        (0, '{"models":[{"id":"a"},null]}', "no model slugs"),
+        (0, "[]", "no model slugs"),
+    ],
+)
+async def test_codex_catalog_failure_isolated(
+    monkeypatch: pytest.MonkeyPatch, rc: int, stdout: str, reason: str
+) -> None:
+    """An unreadable catalog disables only Codex candidates and never exposes stderr."""
+    run = AsyncMock(return_value=(rc, stdout, "private diagnostics"))
+    monkeypatch.setattr("parrot.flows.dev_loop.sdd_coder.codex_catalog.run_bounded", run)
+    probe = RosterProbe(which=lambda _: "/bin/codex", smoke=default_smoke)
+    roster = RosterConfig(
+        seats=[
+            RosterSeat(label="a", backend="codex", model="a", fallback_model="b"),
+            RosterSeat(label="c", backend="codex", model="c"),
+            RosterSeat(label="h", kind="native", model="haiku"),
+        ]
+    )
+
+    results = await probe.probe(roster)
+    run.assert_awaited_once()
+    for result in results[:2]:
+        assert not result.available
+        assert "codex debug models" in result.reason and reason in result.reason
+        assert "private diagnostics" not in result.reason
+    assert results[2].available
+
+
+async def test_codex_catalog_skips_static_and_ineligible_seats(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Installer, missing CLI and excluded models never start a catalog process."""
+    run = AsyncMock()
+    monkeypatch.setattr("parrot.flows.dev_loop.sdd_coder.codex_catalog.run_bounded", run)
+    roster = RosterConfig(seats=[RosterSeat(label="c", backend="codex", model="m")])
+    static = RosterProbe(which=lambda _: "/bin/codex", smoke=None)
+    assert (await static.probe(roster))[0].available
+    missing = RosterProbe(which=lambda _: None, smoke=default_smoke)
+    assert not (await missing.probe(roster))[0].available
+    probe = RosterProbe(which=lambda _: "/bin/codex", smoke=default_smoke)
+    excluded = {ModelKey(backend="codex", model="m")}
+    assert not (await probe.probe(roster, excluded=excluded))[0].available
+    run.assert_not_awaited()
 
 
 async def test_default_smoke_missing_key_is_unavailable(monkeypatch, nova_conf):
@@ -807,8 +879,8 @@ def test_shipped_template_strong_plain_split():
     strong = {seat.label for seat in eligible_seats(_assessment("complex"), seats, policy)}
     plain = {seat.label for seat in eligible_seats(_assessment("standard"), seats, policy)}
 
-    assert strong == {"gpt-5.6-sol", "opus", "kimi-k3"}
-    assert plain == {"qwen", "ergo", "minimax", "gemini", "gpt-5.6-terra", "haiku", "sonnet"}
+    assert strong == {"gpt-6.2-sol", "opus", "kimi-k3"}
+    assert plain == {"qwen", "ergo", "minimax", "gemini", "gpt-6.1-terra", "haiku", "sonnet"}
     assert next(seat.model for seat in seats if seat.label == "qwen") == "qwen.qwen3-coder-next"
 
 

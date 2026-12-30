@@ -18,6 +18,7 @@ from parrot.flows.dev_loop.native_artifacts import (
     load_manifest,
     main_checkout_root,
     missing_artifacts,
+    overlay_native_artifacts,
     sync_native_artifacts,
 )
 
@@ -407,3 +408,33 @@ def test_matches_skips_symlinks_and_outside_files(tmp_path):
     (root / "real.so").write_bytes(b"y")
     (root / "link.so").symlink_to(outside)
     assert [p.name for p in _matches(root, ["*.so"])] == ["real.so"]
+
+
+def test_overlay_replaces_stale_copy_and_keeps_the_rest(
+    fake_main_root: Path, stub_manifest: NativeManifest, tmp_path: Path
+) -> None:
+    """The overlay source wins for what it has; what it lacks is left as synced from main."""
+    target = tmp_path / "sub"
+    sync_native_artifacts(main_root=fake_main_root, target=target, manifest=stub_manifest)
+    feature = tmp_path / "feature" / "packages" / "demo" / "src" / "demo"
+    feature.mkdir(parents=True)
+    (feature / f"other{EXT}").write_bytes(b"rebuilt")
+    relative = f"packages/demo/src/demo/other{EXT}"
+    (target / relative).write_bytes(b"stale")
+
+    copied = overlay_native_artifacts(source_root=tmp_path / "feature", target=target, manifest=stub_manifest)
+
+    assert copied == [relative]
+    assert (target / relative).read_bytes() == b"rebuilt"
+    assert (target / f"packages/demo/src/demo/fast{EXT}").read_bytes() == b"\x7fELF-not-really"
+    assert overlay_native_artifacts(source_root=tmp_path / "feature", target=target, manifest=stub_manifest) == []
+
+
+def test_overlay_disabled_by_env(
+    fake_main_root: Path, stub_manifest: NativeManifest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``PARROT_WORKTREE_SYNC_NATIVE=0`` turns the overlay off too."""
+    monkeypatch.setenv(SYNC_ENV_VAR, "0")
+
+    assert overlay_native_artifacts(source_root=fake_main_root, target=tmp_path / "sub", manifest=stub_manifest) == []
+    assert not (tmp_path / "sub").exists()

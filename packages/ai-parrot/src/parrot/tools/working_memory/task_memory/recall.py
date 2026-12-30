@@ -44,7 +44,7 @@ import re
 from enum import Enum
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
 
-import orjson
+import meteorjson as orjson
 from pydantic import BaseModel, ConfigDict, Field
 
 from .models import (

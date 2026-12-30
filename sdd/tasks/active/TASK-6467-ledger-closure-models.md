@@ -14,7 +14,7 @@ Implement the bounded deliverable for spec §2–§4, modules M1. The incident i
 
 ## Scope
 
-**Ladder**: R7 · reuses `collect_links`, close planner; verified: `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:131`; no complete collector/assertion schema exists (N1) · serves G1–G2, AC1–AC4 · est. 250 LOC for M1 (shared across its subtasks).
+**Ladder**: R7 · reuses `collect_links`, close planner; verified: `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:131`; no complete collector/assertion schema exists (Does NOT Exist N1, query: `rg -g '*.py' -e ResolutionPlan -e IssueResolution -e issue_resolutions packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) · serves G1–G2, AC1–AC4 · est. 250 LOC for M1 (shared across its subtasks).
 
 - Create exactly the ten Pydantic v2 models from spec §2, including forward references and extra='forbid'.
 - Validate IDs, Git SHAs, relative paths, enums and UTC timestamps; use private validators rather than a new public framework.
@@ -31,7 +31,7 @@ Implement the bounded deliverable for spec §2–§4, modules M1. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `adab4527eb746ffc4eca9d1e5302fbd7941a8245`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -84,6 +84,12 @@ class EvidenceRef(OptimizationModel):
 ```
 
 ## Implementation Notes
+
+Use the existing models for all three lanes. Accept `inline:<UUID>` as an execution and feature key.
+An empty `IssueResolution.task_ids` is representable for inline work. Eligibility belongs to the planner
+and coordinator, never the model alone. The optional CLI owner file uses the same strict `ClaimBinding`
+as storage. A voluntary withdrawal needs a claimed expectation, actor and full local supervisor identity.
+Legacy or incomplete bindings must remain representable for audit.
 
 No dependencies: creates the common models and their schema tests; no shared external state.
 
@@ -277,9 +283,12 @@ class TestResolutionModels:
 
 ## Acceptance Criteria
 
+Covers: AC6
+
 - [ ] AC1–AC11, AC18: the exact ten model names and fields match spec §2.
 - [ ] Unknown fields, invalid IDs/paths/SHAs and inconsistent status/claimant inputs are rejected.
 - [ ] Round-trips preserve nested evidence refs, excluded candidates, file modes, deletion markers and optional identities.
+- [ ] The binding schema supports voluntary owner verification and incomplete legacy observations without granting eligibility.
 - [ ] Targeted validation passes; modified Python meets black/ruff project gates and no out-of-scope change remains.
 
 ## Validation Commands

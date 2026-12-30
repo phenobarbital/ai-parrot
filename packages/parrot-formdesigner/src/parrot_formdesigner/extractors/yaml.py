@@ -23,6 +23,7 @@ from ..core.constraints import (
 )
 from ..core.options import FieldOption
 from ..core.relations import EntityRef, RelationSpec
+from ..core.repeat import RepeatConfig
 from ..core.resolution import resolve_rule_references
 from ..core.schema import FormField, FormSchema, FormSection, SubmitAction
 from ..core.types import FieldType, LocalizedString
@@ -363,6 +364,10 @@ class YamlExtractor:
             )
             llm_validation = None
 
+        # A malformed block raises, as `relation` does: a Loop must not degrade to a plain list in silence.
+        raw_repeat = field_config.get("repeat")
+        repeat = RepeatConfig.model_validate(raw_repeat) if raw_repeat is not None else None
+
         return FormField(
             field_id=field_id,
             field_type=field_type,
@@ -381,6 +386,7 @@ class YamlExtractor:
             post_depends=post_depends,
             children=children or None,
             item_template=item_template,
+            repeat=repeat,
             meta=meta,
         )
 

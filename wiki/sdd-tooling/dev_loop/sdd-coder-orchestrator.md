@@ -353,8 +353,9 @@ availability and reason, and `sdd-worker` prints it.
 
 FEAT-1047 adds cheap-tier seats to the roster. A cheap seat is one whose
 exact `(backend, model)` pair matches a configured `cheap_models` entry in
-the `complexity` block of the YAML. The default ceiling is `cheap_max_points: 0`,
-meaning cheap seats are only admitted for fully measured standard-zero tasks.
+the `complexity` block of the YAML. The code default is `cheap_max_points: 0`
+(cheap seats only for fully measured standard-zero tasks); the shipped template sets `cheap_max_points: 1`,
+which also admits a one-point standard task with no two-point component, such as a narrow documentation task.
 An explicit `max_points` on a cheap identity overrides the global ceiling,
 including an explicit zero — the per-entry value wins even when the global
 ceiling rises.
@@ -377,7 +378,7 @@ and reassess. Keep expert-tier selection separate from task scoring.
 
 ```yaml
 complexity:
-  cheap_max_points: 0
+  cheap_max_points: 1
   cheap_models:
     - {canonical_model: qwen, backend: nova, model: qwen.qwen3-coder-next}
     - {canonical_model: minimax, backend: nova, model: minimax.minimax-m2.5}

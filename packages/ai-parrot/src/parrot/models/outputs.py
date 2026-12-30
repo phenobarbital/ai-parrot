@@ -2,8 +2,12 @@ from typing import List, Optional, Any, Tuple, Union, Callable, Literal, get_typ
 from enum import Enum
 from dataclasses import dataclass, fields, is_dataclass, MISSING
 import json
+import re
 from pydantic import BaseModel, Field, ConfigDict, model_validator, field_validator
 from .basic import OutputFormat
+
+
+_ICON_NAME_RE = re.compile(r"^[a-z0-9-]+:[a-z0-9-]+$")
 
 
 class OutputType(str, Enum):
@@ -400,6 +404,25 @@ class StructuredChartConfig(BaseModel):
             plotted against the same scale as a count of events sits flat on
             the floor of the chart and shows nothing. Declaring it beats
             leaving a renderer to guess which series share a scale.
+        category_order: Category values in colour-assignment order (theme categorical
+            role; the first 8 are coloured, the rest 'Others').
+        neutral_values: Category values drawn in the theme's neutral colour.
+        legend_position: Legend placement, "bottom" or "right".
+        series_domain: Colour domain (a category column name) the series belong to.
+        tone: Single theme hue for a chart without per-category colours:
+            "primary", "neutral", "positive" or "negative".
+        legend_values: Values shown next to each legend entry: "value", "pct" or
+            "value-pct".
+        target_field: Variant "thermometer": column with each category's target, in
+            the unit of ``y``.
+        category_header: Variant "thermometer": draw the x labels as a descriptive bar
+            above the tubes.
+        target_strip: Variant "thermometer": Target / Delta strip under the tubes;
+            needs ``target_field``.
+        icon_map: Variant "tiles": x value to icon name ('<prefix>:<name>').
+        default_icon: Variant "tiles": icon for values missing from ``icon_map``.
+        total_tile: Variant "tiles": add a highlighted total tile; a string sets its
+            label.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -541,11 +564,12 @@ class StructuredChartConfig(BaseModel):
         default=None,
         description="Colours bars or gauge bands by tone (goodAt / warnAt / direction).",
     )
-    variant: Optional[Literal["half", "split", "ranked", "minibars", "dots", "thermometer"]] = Field(
+    variant: Optional[Literal["half", "split", "ranked", "minibars", "dots", "thermometer", "tiles"]] = Field(
         default=None,
         description=(
-            "'half' = half gauge (gauge only), 'split' = segmented bar, 'ranked' = top-N list. "
-            "A chart with a variant emits no point clicks."
+            "'half' = half gauge (gauge only), 'split' = segmented bar, 'ranked' = top-N list, "
+            "'tiles' = one tile per x (sum of y) with an icon; the only variant that emits pointClick. "
+            "A chart with any other variant emits no point clicks."
         ),
     )
     limit: Optional[int] = Field(default=None, ge=1, description="Top-N for the `ranked` variant.")
@@ -592,6 +616,49 @@ class StructuredChartConfig(BaseModel):
     legend_values: Optional[Literal["value", "pct", "value-pct"]] = Field(
         default=None, alias="legendValues", description="Pie/donut legend rows: value, pct or value-pct."
     )
+    target_field: Optional[str] = Field(
+        default=None,
+        alias="targetField",
+        description="variant 'thermometer': column with each category's target, same unit as y (ratio when percent).",
+    )
+    category_header: Optional[bool] = Field(
+        default=None,
+        alias="categoryHeader",
+        description="variant 'thermometer': draw the x labels as a descriptive bar above the tubes.",
+    )
+    target_strip: Optional[bool] = Field(
+        default=None,
+        alias="targetStrip",
+        description="variant 'thermometer': Target / Delta strip under the tubes; needs targetField.",
+    )
+    icon_map: Optional[dict[str, str]] = Field(
+        default=None,
+        alias="iconMap",
+        max_length=64,
+        description="variant 'tiles': x value -> icon name '<prefix>:<name>', e.g. 'lucide:briefcase'.",
+    )
+    default_icon: Optional[str] = Field(
+        default=None,
+        alias="defaultIcon",
+        pattern=r"^[a-z0-9-]+:[a-z0-9-]+$",
+        description="variant 'tiles': icon for values missing from iconMap.",
+    )
+    total_tile: Optional[Union[bool, str]] = Field(
+        default=None,
+        alias="totalTile",
+        description="variant 'tiles': add a highlighted total tile; a string sets its label.",
+    )
+
+    @field_validator("icon_map")
+    @classmethod
+    def _check_icon_map_names(cls, v: Optional[dict[str, str]]) -> Optional[dict[str, str]]:
+        """Every ``iconMap`` value must be an icon name ``<prefix>:<name>`` (icon names only, never colours)."""
+        if v is None:
+            return v
+        for key, icon in v.items():
+            if not _ICON_NAME_RE.match(icon):
+                raise ValueError(f"iconMap[{key!r}] must match '<prefix>:<name>' (lowercase), got {icon!r}")
+        return v
 
     @field_validator("data", mode="before")
     @classmethod
@@ -624,7 +691,7 @@ class StructuredChartConfig(BaseModel):
         if rows is None:
             rows = v.get("values")
         if isinstance(cols, list) and isinstance(rows, list):
-            return [dict(zip(cols, r)) if isinstance(r, (list, tuple)) else r for r in rows]
+            return [dict(zip(cols, r, strict=False)) if isinstance(r, (list, tuple)) else r for r in rows]
         # pandas default 'dict' orientation: {col: {row_idx: value}}
         if v and all(isinstance(col_vals, dict) for col_vals in v.values()):
             indices = list(next(iter(v.values())).keys())
@@ -844,6 +911,22 @@ class MapLayer(BaseModel):
             canonical CSS color name (e.g. ``"red"``, ``"blue"``) or a hex string
             (e.g. ``"#1f77b4"``). ``None`` = the frontend uses its default marker
             color.
+        label: Display name of the layer (legend, layer control); default is ``layer``.
+        category_order: ``color_field`` values in colour-assignment order (theme
+            categorical role; the first 8 are coloured, the rest 'Others').
+        neutral_values: ``color_field`` values drawn in the theme's neutral colour.
+        intensity_field: Region layers with ``color_field``: numeric 0..1 column
+            lightening or darkening each region's hue.
+        marker_shape: Point marker shape, "dot" or "flag".
+        toggle: List the layer in the map's layer control.
+        visible: Initial visibility of a toggle layer; default true.
+        aggregate: Region layers: group the filtered rows by ``region_field`` into a
+            hue and measures.
+        tone: Single hue of a region layer without ``color_field``/``split_fields``
+            (theme role).
+        split_fields: Insets framings: vertical bands per region, widths proportional
+            to these numeric fields.
+        split_domain: Colour domain (a category column name) of the band labels.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -1015,6 +1098,9 @@ class StructuredMapConfig(BaseModel):
         title: Short map title.
         description: Short prose description.
         explanation: Longer LLM-authored prose explanation of the spatial result.
+        legend_placement: Legend placement, "overlay" or "side".
+        base_layer_attribution: Attribution text of the base layer.
+        framing: "geo" (default) or a static insets picture of region layers.
     """
 
     model_config = ConfigDict(populate_by_name=True)

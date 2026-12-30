@@ -317,6 +317,21 @@ def _sdd_base_branch(root: Path) -> tuple[str, DoctorCheck | None]:
 _BWRAP_PROBE_FLAGS: tuple[str, ...] = ("--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev")
 
 
+def _inside_claude_sandbox() -> bool:
+    """Whether this process runs inside Claude Code's native sandbox (``SANDBOX_RUNTIME=1``, issue:3603141d1c6e)."""
+    return os.environ.get("SANDBOX_RUNTIME") == "1"
+
+
+def _sandbox_skipped(name: str) -> DoctorCheck:
+    """An informational pass for a check whose result would describe the sandbox and not the host."""
+    return DoctorCheck(
+        name=name,
+        ok=True,
+        informational=True,
+        detail="skipped: inside Claude Code's sandbox, run doctor from a host terminal",
+    )
+
+
 def check_bwrap_sandbox() -> list[DoctorCheck]:
     """Linux-only: verify that Bubblewrap can create nested user namespaces.
 
@@ -336,6 +351,9 @@ def check_bwrap_sandbox() -> list[DoctorCheck]:
             fix="sudo apt install bubblewrap"))
         return checks
     checks.append(DoctorCheck(name="sdd: bwrap", ok=True, detail=f"bwrap found at {bwrap}"))
+    if _inside_claude_sandbox():  # nested user namespaces are denied in there by design
+        checks.append(_sandbox_skipped("sdd: bwrap nested userns"))
+        return checks
 
     # Single-level bwrap
     try:
@@ -473,7 +491,7 @@ def _check_worktree_tests(root: Path) -> DoctorCheck:
         return DoctorCheck(name=name, ok=True, informational=True,
                            detail="no worktree test-isolation issue detected (pytest pythonpath, test_command, "
                                   "or not a Python project)")
-    cause, _, fix = problem.partition("; ")
+    cause, fix = problem
     return DoctorCheck(name=name, ok=False, informational=True, detail=cause, fix=fix)
 
 
@@ -491,7 +509,7 @@ def _check_project_conventions(root: Path) -> DoctorCheck:
         return DoctorCheck(
             name=name, ok=True, informational=True, detail="repository rules and sdd/CONVENTIONS.md are in place"
         )
-    cause, _, fix = problem.partition("; ")
+    cause, fix = problem
     return DoctorCheck(name=name, ok=False, informational=True, detail=cause, fix=fix)
 
 
@@ -560,6 +578,8 @@ def _check_gh() -> DoctorCheck:
     except OSError as exc:
         return DoctorCheck(name="sdd: gh", ok=False, detail=f"cannot run gh: {exc}", fix="gh auth login")
     ok = auth.returncode == 0
+    if not ok and _inside_claude_sandbox():  # the keyring and api.github.com may be unreachable in there
+        return _sandbox_skipped("sdd: gh")
     return DoctorCheck(name="sdd: gh", ok=ok, detail="gh authenticated" if ok else "gh is not authenticated",
                        fix="" if ok else "gh auth login")
 

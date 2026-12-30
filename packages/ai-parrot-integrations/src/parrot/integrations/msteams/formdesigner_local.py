@@ -6,6 +6,7 @@ import logging
 import uuid
 from typing import Any, Callable
 
+from parrot_formdesigner.core.repeat import RepeatNotSupportedError
 from parrot_formdesigner.core.schema import FormSchema
 from parrot_formdesigner.renderers.adaptive_card import _resolve
 from parrot_formdesigner.renderers.teams import TeamsFormRenderer
@@ -104,6 +105,8 @@ class LocalFormReader:
                     "form_version": form.published_version or form.version,
                 }
             metadata["envelope"] = renderer.build_envelope(form, tenant).model_dump(mode="json")
+        except RepeatNotSupportedError as exc:
+            raise FormDesignerError(str(exc), status=400) from exc
         except ValueError as exc:  # TeamsRenderConfigError
             raise FormDesignerError(str(exc), status=500) from exc
         return RenderedCard(

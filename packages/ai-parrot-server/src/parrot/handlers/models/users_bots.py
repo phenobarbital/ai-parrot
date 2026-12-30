@@ -18,10 +18,12 @@ from datamodel import Field
 from asyncdb.models import Model
 
 from parrot.conf import PARROT_SCHEMA
+from parrot.models.asyncdb import isolate_row_state
 
 from ._encrypted_field import seal, unseal
 
 
+@isolate_row_state
 class UserBotModel(Model):
     """Per-user bot definition.
 

@@ -1034,10 +1034,10 @@ def test_isolation_none_for_non_python_repo(empty_repo: Path) -> None:
 def test_isolation_flags_missing_pythonpath(tmp_path: Path) -> None:
     from parrot.sdd.installer import worktree_test_isolation
 
-    note = worktree_test_isolation(_python_repo(tmp_path), None)
-    assert note and 'pythonpath = ["."]' in note and "test_command" in note
+    note = "; ".join(worktree_test_isolation(_python_repo(tmp_path), None) or ())
+    assert 'pythonpath = ["."]' in note and "test_command" in note
     (tmp_path / "src").mkdir()
-    assert 'pythonpath = ["src"]' in (worktree_test_isolation(tmp_path, None) or "")
+    assert 'pythonpath = ["src"]' in "; ".join(worktree_test_isolation(tmp_path, None) or ())
 
 
 def test_isolation_names_editable_install_from_main_checkout(tmp_path: Path) -> None:
@@ -1046,20 +1046,20 @@ def test_isolation_names_editable_install_from_main_checkout(tmp_path: Path) -> 
     (tmp_path / "repo").mkdir()
     repo = _python_repo(tmp_path / "repo")
     _editable_dist(repo, repo)
-    note = worktree_test_isolation(repo, None)
-    assert note and "demo is installed editable" in note and "main checkout" in note
+    note = "; ".join(worktree_test_isolation(repo, None) or ())
+    assert "demo is installed editable" in note and "main checkout" in note
     elsewhere = tmp_path / "other"
     elsewhere.mkdir()
     (repo / ".venv").rename(tmp_path / "old-venv")
     _editable_dist(repo, elsewhere)
-    assert "installed editable" not in (worktree_test_isolation(repo, None) or "")
+    assert "installed editable" not in "; ".join(worktree_test_isolation(repo, None) or ())
 
 
 def test_isolation_names_virtual_project(tmp_path: Path) -> None:
     from parrot.sdd.installer import worktree_test_isolation
 
     _python_repo(tmp_path, '[project]\nname = "demo"\n\n[tool.uv]\npackage = false\n')
-    assert "virtual project" in (worktree_test_isolation(tmp_path, None) or "")
+    assert "virtual project" in "; ".join(worktree_test_isolation(tmp_path, None) or ())
 
 
 @pytest.mark.parametrize(
@@ -1104,7 +1104,7 @@ def test_project_conventions_gaps_missing_rule(empty_repo: Path) -> None:
     _write(empty_repo, "sdd/CONVENTIONS.md", "# Real rules\n")
     gap = project_conventions_gaps(empty_repo)
     assert gap is not None
-    cause, _, fix = gap.partition("; ")
+    cause, fix = gap
     assert ".agent/rules/codebase-conventions.md" in cause
     assert "unfilled template" not in cause
     assert ".agent/rules/codebase-conventions.md" in fix and "sdd/CONVENTIONS.md" in fix
@@ -1118,12 +1118,14 @@ def test_project_conventions_gaps_seed_conventions(empty_repo: Path) -> None:
         _write(empty_repo, "sdd/CONVENTIONS.md", text)
         gap = project_conventions_gaps(empty_repo)
         assert gap is not None
-        cause, _, _fix = gap.partition("; ")
+        cause, _fix = gap
         assert "sdd/CONVENTIONS.md is still the unfilled template" in cause
         assert ".agent/rules" not in cause
     (empty_repo / "sdd" / "CONVENTIONS.md").unlink()
     gap = project_conventions_gaps(empty_repo)
-    assert gap is not None and "sdd/CONVENTIONS.md is missing" in gap.partition("; ")[0]
+    assert gap is not None
+    cause, _fix = gap
+    assert "sdd/CONVENTIONS.md is missing" in cause
 
 
 def test_project_conventions_gaps_none_when_filled(empty_repo: Path) -> None:

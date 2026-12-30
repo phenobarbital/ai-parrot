@@ -24,6 +24,7 @@ FROZEN_CHECK_IDS = {
     "field.async_validator",
     "field.remote_response",
     "field.rest",
+    "field.entries",
     "constraint.min_length",
     "constraint.max_length",
     "constraint.min_value",

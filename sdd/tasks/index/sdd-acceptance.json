@@ -1,0 +1,393 @@
+{
+  "feature": "sdd-acceptance",
+  "feature_id": "FEAT-1093",
+  "spec": "sdd/specs/sdd-acceptance.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-29T02:28:13Z",
+  "completed_at": "2026-12-29T16:46:01+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/sdd/test_spec_criteria.py",
+          "packages/ai-parrot/tests/sdd/test_acceptance_coverage.py",
+          "packages/ai-parrot/tests/sdd/test_converge.py",
+          "packages/ai-parrot/tests/sdd/test_acceptance_actions.py",
+          "packages/ai-parrot/tests/sdd/test_acceptance_workflow.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_cli.py::test_sdd_cli_mounts_every_helper",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_finalize_task.py",
+          "tests/sdd_scripts/test_check_task_graph.py",
+          "tests/sdd_scripts/test_worktree_status.py",
+          "tests/sdd_scripts/test_test_report.py",
+          "tests/sdd_scripts/test_sdd_done_hooks_contract.py",
+          "tests/sdd_scripts/test_sdd_done_brief_contract.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:9194f2e7e1b861b20e1d4097ac39dbe21dd045444f52b6f55c3897eb5c740bd4"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6862",
+      "slug": "acceptance-criteria",
+      "title": "Parse numbered criteria and calculate the \u00a75 digest",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Reads only the existing ladder prose filter and writes the new parser and its tests.",
+      "acceptance_criteria": [
+        "AC1",
+        "AC2"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T12:48:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6862-acceptance-criteria.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6863",
+      "slug": "acceptance-completion",
+      "title": "Defer required feature completion to host verification",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Uses only the existing task writer and worktree reconciliation. The policy key is a literal.",
+      "acceptance_criteria": [
+        "AC4",
+        "AC5"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T12:47:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6863-acceptance-completion.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6864",
+      "slug": "acceptance-graph",
+      "title": "Validate bidirectional ownership in check_graph",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6862"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs canonical_id and parse_criteria for \u00a75 and Covers from TASK-6862.",
+      "acceptance_criteria": [
+        "AC3",
+        "AC4"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T12:58:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6864-acceptance-graph.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6865",
+      "slug": "acceptance-coverage-tests",
+      "title": "Prove coverage diagnostics and last-task behavior",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6863",
+        "TASK-6864"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs the new required-index close and readiness predicates from TASK-6863. Needs check_acceptance and its graph findings from TASK-6864.",
+      "acceptance_criteria": [
+        "AC3",
+        "AC4",
+        "AC5"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T13:06:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6865-acceptance-coverage-tests.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6866",
+      "slug": "acceptance-convergence",
+      "title": "Evaluate host evidence and report criterion outcomes",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6864"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs CoverageReport and check_acceptance for normalized owners from TASK-6864.",
+      "acceptance_criteria": [
+        "AC6",
+        "AC7",
+        "AC8",
+        "AC9",
+        "AC13"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T14:25:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6866-acceptance-convergence.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6867",
+      "slug": "acceptance-remediation",
+      "title": "Apply bounded repairs and route completed-feature gaps",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6864",
+        "TASK-6866"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs check_acceptance and check_graph for prospective ownership from TASK-6864. Needs ConvergenceReport, HostVerification and the converge.py dispatcher from TASK-6866.",
+      "acceptance_criteria": [
+        "AC8",
+        "AC9",
+        "AC10",
+        "AC11",
+        "AC12",
+        "AC13",
+        "AC14"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T14:39:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6867-acceptance-remediation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6868",
+      "slug": "acceptance-cli",
+      "title": "Mount acceptance commands and exercise installed-wheel dispatch",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6862",
+        "TASK-6866",
+        "TASK-6867"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs check_spec_criteria.main for spec criteria from TASK-6862. Needs converge.main for read-only check from TASK-6866. Needs the wired apply command and validated request from TASK-6867.",
+      "acceptance_criteria": [
+        "AC1",
+        "AC8",
+        "AC9",
+        "AC16"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T14:45:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6868-acceptance-cli.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6869",
+      "slug": "acceptance-templates",
+      "title": "Publish criterion examples and the acceptance index schema",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6862",
+        "TASK-6864"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs the criteria parser for validating the template example from TASK-6862. Needs the coverage mapping and digest contract for the index example from TASK-6864.",
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC4",
+        "AC5",
+        "AC16"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T13:05:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6869-acceptance-templates.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6870",
+      "slug": "acceptance-authoring",
+      "title": "Integrate spec and task planning across hosts",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6865",
+        "TASK-6868",
+        "TASK-6869"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs test_mapping_matrix to check the authoring examples from TASK-6865. Needs registered spec criteria invocation and wheel scenarios from TASK-6868. Needs new numbered \u00a75, Covers line and index schema from TASK-6869.",
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC4",
+        "AC16"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T15:05:55+00:00",
+      "completed_at": "2026-12-29T15:09:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6870-acceptance-authoring.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6871",
+      "slug": "acceptance-closeout",
+      "title": "Integrate host verification, remediation and the PR table",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6863",
+        "TASK-6868"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs the new feature timestamp ownership rule from TASK-6863. Needs mounted converge check and apply verbs from TASK-6868.",
+      "acceptance_criteria": [
+        "AC5",
+        "AC6",
+        "AC7",
+        "AC8",
+        "AC9",
+        "AC10",
+        "AC12",
+        "AC13",
+        "AC14",
+        "AC15",
+        "AC16"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T15:00:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6871-acceptance-closeout.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6872",
+      "slug": "acceptance-workflow-tests",
+      "title": "Exercise host parity and the full acceptance lifecycle",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6868",
+        "TASK-6870",
+        "TASK-6871"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs registered CLI invocations for integration fixtures from TASK-6868. Needs updated planning procedures and template examples from TASK-6870. Needs host closeout handoff and PR table contract from TASK-6871.",
+      "acceptance_criteria": [
+        "AC3",
+        "AC4",
+        "AC5",
+        "AC6",
+        "AC7",
+        "AC8",
+        "AC9",
+        "AC10",
+        "AC11",
+        "AC12",
+        "AC13",
+        "AC14",
+        "AC15",
+        "AC16"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T16:38:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6872-acceptance-workflow-tests.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6873",
+      "slug": "acceptance-documentation",
+      "title": "Documentation \u2014 wiki/sdd-tooling/sdd/acceptance.md",
+      "feature_id": "FEAT-1093",
+      "feature": "sdd-acceptance",
+      "spec": "sdd/specs/sdd-acceptance.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6862",
+        "TASK-6864",
+        "TASK-6866",
+        "TASK-6867",
+        "TASK-6868",
+        "TASK-6872"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs parser and criteria example from TASK-6862. Needs coverage findings returned by check_acceptance from TASK-6864. Needs HostVerification, ConvergenceReport and check_convergence from TASK-6866. Needs apply_remediation recovery and handoff from TASK-6867. Needs public CLI usage and prefixes from TASK-6868. Needs the validated lifecycle example for the operator guide from TASK-6872.",
+      "acceptance_criteria": [
+        "AC17"
+      ],
+      "assigned_to": null,
+      "started_at": "2026-12-29T12:42:35+00:00",
+      "completed_at": "2026-12-29T16:46:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6873-acceptance-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

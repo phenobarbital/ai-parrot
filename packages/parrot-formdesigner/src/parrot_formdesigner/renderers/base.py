@@ -7,6 +7,7 @@ output from FormSchema + StyleSchema input.
 from abc import ABC, abstractmethod
 from typing import Any, Protocol, runtime_checkable
 
+from ..core.repeat import RepeatNotSupportedError
 from ..core.schema import FormField, FormSchema, RenderedForm
 from ..core.style import StyleSchema
 
@@ -52,6 +53,22 @@ class FallbackRenderer:
     ) -> Any:
         """Return None as placeholder. Override in renderer-specific subclasses."""
         return None
+
+
+def ensure_repeat_supported(form: FormSchema, renderer: str) -> None:
+    """Refuse a form with a Loop in a channel that cannot fill it (FEAT-1083).
+
+    Args:
+        form: The form about to be rendered.
+        renderer: Name of the channel for the message, e.g. ``"PDF"``.
+
+    Raises:
+        RepeatNotSupportedError: Naming the first Loop.
+    """
+    for field in form.iter_fields_recursive():
+        if field.repeat is not None:
+            label = field.label if isinstance(field.label, str) else field.label.get("en") or field.field_id
+            raise RepeatNotSupportedError(f"'{label}' is a repeatable group, and {renderer} cannot fill it")
 
 
 class AbstractFormRenderer(ABC):

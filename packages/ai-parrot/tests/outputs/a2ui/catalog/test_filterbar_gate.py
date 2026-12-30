@@ -83,7 +83,10 @@ REVIEWED_MIGRATIONS: dict[str, dict[str, Any]] = {
     },
     # FEAT-977: Chart valueFormat / notation / signDisplay, pointLabels / seriesStyles / colorBy
     "Chart": {
-        "properties": ("valueFormat", "notation", "signDisplay", "pointLabels", "seriesStyles", "colorBy"),
+        # FEAT-1091 / FEAT-985 (catalog 1.9.0): ``variant``'s description mentions 'tiles'; the model docstring
+        # (the exported ``description``) now documents the Chart attributes.
+        "properties": ("valueFormat", "notation", "signDisplay", "pointLabels", "seriesStyles", "colorBy", "variant"),
+        "top_level": ("description",),
         "defs": ("ChartSeriesStyle",),
         "instructions_inserts": (
             "Number display: `valueFormat` (number/currency/percent), `notation` (full|compact: $5.46M, $193.9K) "
@@ -107,6 +110,7 @@ REVIEWED_MIGRATIONS: dict[str, dict[str, Any]] = {
     # FEAT-977: MapLayer sizeField / colorField
     "Map": {
         "properties": (),
+        "top_level": ("description",),  # FEAT-985 / FEAT-1091 (1.9.0): the model docstring documents the Map attributes
         "defs": ("MapLayer",),
         "instructions_inserts": (
             "Bubbles: `sizeField` (numeric column: radius ~ sqrt(value)) and `colorField` (categorical column: one "
@@ -226,6 +230,8 @@ def test_offered_off_is_byte_identical(monkeypatch):
             patched["properties"][prop] = live["components"][name]["properties"][prop]
         for def_name in migration.get("defs", ()):
             patched.setdefault("$defs", {})[def_name] = live["components"][name]["$defs"][def_name]
+        for key in migration.get("top_level", ()):
+            patched[key] = live["components"][name][key]
         assert live["components"][name] == patched, f"{name}: changed beyond its declared properties"
         expected["components"][name] = patched
     for name in REVIEWED_NEW_COMPONENTS:

@@ -9,7 +9,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 
-import orjson
+import meteorjson as orjson
 import pytest
 
 from parrot.conf import GRAPHINDEX_PG_DSN

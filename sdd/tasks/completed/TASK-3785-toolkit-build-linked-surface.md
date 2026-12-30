@@ -329,8 +329,8 @@ async def test_build_linked_surface_tool_order(fake_core_qs, monkeypatch):
 
 
 async def test_forced_conditions_become_locked(fake_core_qs):
-    # FILL IN: QuerysourceToolkit(forced_conditions={"program": "epson"}) → source.locked == ["program"],
-    # params["program"].editable is False, conditions carry program="epson"
+    # FILL IN: QuerysourceToolkit(forced_conditions={"program": "client"}) → source.locked == ["program"],
+    # params["program"].editable is False, conditions carry program="client"
     raise NotImplementedError
 
 

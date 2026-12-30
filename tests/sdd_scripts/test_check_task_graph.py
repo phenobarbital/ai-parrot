@@ -532,3 +532,16 @@ def test_host_protected_verification_reference_passes_graph(tmp_path: Path) -> N
         ],
     )
     assert main([str(index), "--root", str(tmp_path)]) == 0
+
+
+def test_duplicate_and_malformed_entries_are_errors(tmp_path: Path) -> None:
+    """Entries left out of the graph are reported, never silently skipped."""
+    index = _repo(tmp_path, [], header={})
+    data = json.loads(index.read_text(encoding="utf-8"))
+    data["tasks"] = [{"id": "TASK-1"}, {"id": "TASK-1"}, {"slug": "no-id"}]
+    index.write_text(json.dumps(data), encoding="utf-8")
+
+    report = check_graph(index, tmp_path)
+
+    assert _codes(report).count("invalid-task-entry") == 2
+    assert report.errors

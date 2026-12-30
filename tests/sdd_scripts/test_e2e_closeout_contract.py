@@ -58,7 +58,7 @@ _DOC_SURFACES = (_SDD_DONE_COMMAND, _SDD_DONE_SKILL, _SDD_DONE_WORKFLOW)
 
 _FEATURE_ID = "FEAT-581"
 _SPEC_RELATIVE = "sdd/specs/example.spec.md"
-_PLAN_RELATIVE = f"sdd/state/{_FEATURE_ID}/e2e-plan.md"
+_PLAN_RELATIVE = "sdd/tasks/e2e/example.md"
 _REQUIRED_NODE_ID = "tests/e2e/test_mcp_stdio.py::test_roundtrip"
 _SCENARIO_ID = "scn-mcp-stdio"
 _RUN_ID = "run-1"
@@ -468,4 +468,4 @@ def test_each_surface_excludes_exploration_from_the_gate(path: Path) -> None:
 @pytest.mark.parametrize("path", _DOC_SURFACES, ids=lambda p: p.name)
 def test_each_surface_names_the_worktree_scoped_plan_path(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
-    assert "sdd/state/" in text and "e2e-plan.md" in text
+    assert "sdd/tasks/e2e/" in text and "sdd/state/<FEAT-ID>/e2e-plan.md" not in text

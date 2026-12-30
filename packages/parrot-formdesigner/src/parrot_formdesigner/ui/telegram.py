@@ -12,6 +12,7 @@ from pathlib import Path
 import jinja2
 from aiohttp import web
 
+from ..core.repeat import RepeatNotSupportedError
 from ..core.tenant import declared_tenant
 from ..renderers.html5 import HTML5Renderer
 from ..services.registry import FormRegistry
@@ -62,7 +63,10 @@ class TelegramWebAppHandler:
             return web.Response(text="Form not found", status=404)
 
         # Render the form HTML
-        rendered = await self.renderer.render(form)
+        try:
+            rendered = await self.renderer.render(form)
+        except RepeatNotSupportedError as exc:
+            return web.Response(text=str(exc), status=400)
         form_html = rendered.content
 
         # Remove the default method="post" from the form tag to prevent

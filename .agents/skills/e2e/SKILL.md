@@ -12,7 +12,7 @@ documented report contract, so it works identically whether you are Claude
 Code, Codex, or a human at a terminal (spec §2, §3 M8: "portable manual
 skill").
 
-Codex invocation: `$e2e verify --plan sdd/state/FEAT-<NNN>/e2e-plan.md` or
+Codex invocation: `$e2e verify --plan sdd/tasks/e2e/<feature-slug>.md` or
 any of the raw `parrot e2e ...` commands below — this skill has no separate
 Codex-only flags; it is the same CLI contract documented for every host.
 
@@ -56,11 +56,11 @@ Codex-only flags; it is the same CLI contract documented for every host.
 
 ```bash
 # Read-only: validate an existing run's evidence without executing anything.
-parrot e2e verify --plan sdd/state/FEAT-<NNN>/e2e-plan.md
+parrot e2e verify --plan sdd/tasks/e2e/<feature-slug>.md
 
 # Foreground, bounded run: executes the plan's declared scenarios and
 # atomically records evidence; JSON verdict on stdout, diagnostics on stderr.
-PARROT_TEST_E2E=1 parrot e2e run --plan sdd/state/FEAT-<NNN>/e2e-plan.md --owner-id <your-id>
+PARROT_TEST_E2E=1 parrot e2e run --plan sdd/tasks/e2e/<feature-slug>.md --owner-id <your-id>
 ```
 
 Exit codes follow spec §2's table (`0` PASS / explicit `none` policy, `1`

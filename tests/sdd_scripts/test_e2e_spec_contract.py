@@ -178,7 +178,7 @@ def test_old_spec_with_no_e2e_frontmatter_defaults_plan_policy_to_optional(tmp_p
             }
         ],
     }
-    plan_path = worktree / "sdd" / "state" / "FEAT-999" / "e2e-plan.md"
+    plan_path = worktree / "sdd" / "tasks" / "e2e" / "example.md"
     _write_frontmatter(plan_path, plan_payload, "Rationale.\n")
 
     plan = load_plan(plan_path, worktree=worktree)
@@ -196,7 +196,7 @@ def test_invalid_e2e_policy_in_plan_frontmatter_fails_closed_not_coerced(tmp_pat
         {"type": "feature", "base_branch": "dev", "projects": [], "tags": []},
         "# Example\n",
     )
-    plan_path = worktree / "sdd" / "state" / "FEAT-999" / "e2e-plan.md"
+    plan_path = worktree / "sdd" / "tasks" / "e2e" / "example.md"
     _write_frontmatter(
         plan_path,
         {"feature_id": "FEAT-999", "spec_path": "sdd/specs/example.spec.md", "policy": "sometimes", "scenarios": []},
@@ -217,7 +217,7 @@ def test_required_policy_with_empty_scenarios_is_rejected_at_load_time(tmp_path:
         {"type": "feature", "base_branch": "dev", "projects": [], "tags": []},
         "# Example\n",
     )
-    plan_path = worktree / "sdd" / "state" / "FEAT-999" / "e2e-plan.md"
+    plan_path = worktree / "sdd" / "tasks" / "e2e" / "example.md"
     _write_frontmatter(
         plan_path,
         {"feature_id": "FEAT-999", "spec_path": "sdd/specs/example.spec.md", "policy": "required", "scenarios": []},
@@ -244,7 +244,7 @@ def test_spec_declared_scenario_ids_disagreeing_with_plan_fail_closed(tmp_path: 
         },
         "# Example\n",
     )
-    plan_path = worktree / "sdd" / "state" / "FEAT-999" / "e2e-plan.md"
+    plan_path = worktree / "sdd" / "tasks" / "e2e" / "example.md"
     _write_frontmatter(
         plan_path,
         {

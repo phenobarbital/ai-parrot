@@ -9,9 +9,10 @@ Migrated and enhanced from parrot/integrations/msteams/dialogs/validator.py.
 
 import json
 import logging
+import math
 import re
 from datetime import datetime
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel, Field
 from pydantic import ValidationError as PydanticValidationError
@@ -20,7 +21,8 @@ from ..core.mime_match import file_type_allowed
 from ..core.file_envelope import PHOTO_UUID_PATTERN, UPLOAD_FIELD_TYPES
 from ..core._location_data import is_valid_iso_country_code
 from ..core.audit_trail import CheckId, CheckOutcome, SkipReason, ValidationTrace
-from ..core.constraints import ConditionOperator, DependencyOperation
+from ..core.constraints import ConditionOperator, DependencyOperation, FieldConstraints
+from ..core.resolution import find_count_field, max_entries
 from ..core.schema import FormField, FormSchema, FormSection
 from ..core.types import FieldType, LocalizedString
 from ..core.voice_answer import VoiceAnswerEnvelope, VoiceEvidenceEnvelope, is_voice_envelope
@@ -29,6 +31,10 @@ from .auth_context import AuthContext
 from .remote_response_resolver import RemoteResponseResolver, RemoteResponseSpec
 from .unknown_fields import compute_extra_data
 from .validation_trace import ValidationTraceCollector, callable_identity, schema_fingerprint
+
+if TYPE_CHECKING:
+    from .entry_validation import EntriesResult
+    from .rule_evaluator import RuleResolution
 
 logger = logging.getLogger(__name__)
 
@@ -364,17 +370,26 @@ class FormValidator:
             visit_context=visit_context,
         )
 
+        drivers = {driver.field_uid for f in all_fields if (driver := find_count_field(form, f)) is not None}
+
         # Validate each field
         for field in all_fields:
             effective_required = resolution.required.get(field.field_id, field.required) and resolution.visible.get(
                 field.field_id, True
             )
             visible = resolution.visible.get(field.field_id, True)
+            raw = data.get(field.field_id)
+            if field.repeat is not None:
+                # The number decides in "number" mode, and 0 is a valid answer.
+                effective_required = effective_required and field.repeat.mode == "button"
+                if effective_required and raw == []:
+                    raw = None
             if trace is not None:
                 trace.record_resolution(field.field_id, visible=visible, required=effective_required)
-            field_errors = await self.validate_field(
-                field,
-                data.get(field.field_id),
+            shape_errors = self._loop_shape_errors(field, raw, locale)
+            field_errors = shape_errors or await self.validate_field(
+                self._with_entry_bounds(field, drives_loop=field.field_uid in drivers),
+                raw,
                 all_data=scalar_data,
                 locale=locale,
                 auth_context=auth_context,
@@ -385,36 +400,35 @@ class FormValidator:
                 trace.record(
                     field.field_id, CheckId.FIELD_REQUIRED, CheckOutcome.SKIP, skip_reason=SkipReason.NOT_DISPLAYED
                 )
+            entries = None
+            if not field_errors:
+                # Rows are read only once the ARRAY passed its own checks, so max_items bounds the work.
+                entries = await self._validate_entries(
+                    form,
+                    field,
+                    scalar_data,
+                    resolution,
+                    visible=visible,
+                    locale=locale,
+                    auth_context=auth_context,
+                    location_vars=location_vars,
+                    visit_context=visit_context,
+                    trace=trace,
+                )
+            elif shape_errors and trace is not None:
+                trace.record(field.field_id, CheckId.FIELD_ENTRIES, CheckOutcome.FAIL, message=shape_errors[0])
+            elif trace is not None:
+                self._skip_entries(field, trace, SkipReason.EARLY_RETURN)
             if field_errors:
                 errors[field.field_id] = field_errors
+            elif entries is not None and entries.errors:
+                errors.update(entries.errors)
+            elif entries is not None and not self._is_evidence_envelope_value(field, data.get(field.field_id)):
+                sanitized[field.field_id] = entries.entries
             else:
-                # For REMOTE_RESPONSE, use the resolved value stored by the validator
-                if field.field_type == FieldType.REMOTE_RESPONSE:
-                    resolved = getattr(field, "_resolved_remote_value", None)
-                    if resolved is not None:
-                        sanitized[field.field_id] = resolved
-                elif field.field_type == FieldType.REST:
-                    # REST field: the validator mutates the dict in-place (strips status).
-                    # Use the submitted dict directly (already coerced by _validate_rest_field).
-                    submitted = data.get(field.field_id)
-                    if submitted is not None:
-                        sanitized[field.field_id] = submitted
-                else:
-                    raw = data.get(field.field_id)
-                    if self._is_evidence_envelope_value(field, raw):
-                        envelope = (
-                            raw if isinstance(raw, VoiceEvidenceEnvelope) else VoiceEvidenceEnvelope.model_validate(raw)
-                        )
-                        scalar = self._coerce_value(envelope.answer, field)
-                        # An empty optional spoken answer is kept only when it references audio.
-                        if scalar is not None or envelope.blob_ref:
-                            sanitized[field.field_id] = envelope.model_copy(update={"answer": scalar}).model_dump(
-                                mode="json"
-                            )
-                    else:
-                        coerced = self._coerce_value(raw, field)
-                        if coerced is not None:
-                            sanitized[field.field_id] = coerced
+                value = self._sanitize_value(field, data.get(field.field_id))
+                if value is not None:
+                    sanitized[field.field_id] = value
 
         # FEAT-458 — payload-side diff, reported (not judged) into extra_data.
         #
@@ -460,6 +474,162 @@ class FormValidator:
             is_valid=result.is_valid,
         )
         return result
+
+    def _sanitize_value(self, field: FormField, raw: Any) -> Any | None:
+        """Return the value to store for an answer that passed ``validate_field``; ``None`` means omit it.
+
+        Call it right after validating ``raw``: a REMOTE_RESPONSE answer is read from the field itself.
+
+        Args:
+            field: The field that was answered.
+            raw: The submitted value.
+
+        Returns:
+            The sanitized value, or ``None``.
+        """
+        # For REMOTE_RESPONSE, use the resolved value stored by the validator
+        if field.field_type == FieldType.REMOTE_RESPONSE:
+            return getattr(field, "_resolved_remote_value", None)
+        if field.field_type == FieldType.REST:
+            # REST field: the validator mutates the dict in-place (strips status).
+            # Use the submitted dict directly (already coerced by _validate_rest_field).
+            return raw
+        if self._is_evidence_envelope_value(field, raw):
+            envelope = raw if isinstance(raw, VoiceEvidenceEnvelope) else VoiceEvidenceEnvelope.model_validate(raw)
+            scalar = self._coerce_answer(envelope.answer, field)
+            # An empty optional spoken answer is kept only when it references audio.
+            if scalar is not None or envelope.blob_ref:
+                return envelope.model_copy(update={"answer": scalar}).model_dump(mode="json")
+            return None
+        return self._coerce_answer(raw, field)
+
+    def _coerce_answer(self, value: Any, field: FormField) -> Any | None:
+        """Coerce an answer that passed ``validate_field``.
+
+        A blank optional answer passes without being coerced, so for a type that cannot read a blank
+        (a number, an upload, a place) it is no answer.
+        """
+        try:
+            return self._coerce_value(value, field)
+        except (ValueError, TypeError):
+            if self._is_blank_answer(value):
+                return None
+            raise
+
+    @staticmethod
+    def _is_blank_answer(value: Any) -> bool:
+        """Whether ``value`` is what ``validate_field`` accepts as "not answered" for any type."""
+        return value is None or value == {} or (isinstance(value, str) and not value.strip())
+
+    @staticmethod
+    def _with_entry_bounds(field: FormField, *, drives_loop: bool) -> FormField:
+        """``field`` with the limits a Loop implies: a driving number is never negative and entries are capped."""
+        own = field.constraints or FieldConstraints()
+        bounds: dict[str, Any] = {}
+        if drives_loop and (own.min_value is None or own.min_value < 0):
+            bounds["min_value"] = 0
+        limit = max_entries(field)
+        if limit != own.max_items:
+            bounds["max_items"] = limit
+        if not bounds:
+            return field
+        return field.model_copy(update={"constraints": own.model_copy(update=bounds)})
+
+    @staticmethod
+    def _loop_shape_errors(field: FormField, raw: Any, locale: str) -> list[str]:
+        """A Loop only accepts a list. A plain ARRAY keeps wrapping a single value."""
+        if field.repeat is None or raw is None or isinstance(raw, list):
+            return []
+        return [f"{_resolve_localized(field.label, locale) or field.field_id} must be a list of entries"]
+
+    def _expected_entries(
+        self, form: FormSchema, field: FormField, answers: dict[str, Any], resolution: "RuleResolution"
+    ) -> int | None:
+        """How many entries the driving question asks for.
+
+        Args:
+            form: The form that owns ``field``.
+            field: The ``ARRAY`` being checked.
+            answers: Root answers with voice envelopes already unwrapped.
+            resolution: Rule resolution of the root fields.
+
+        Returns:
+            ``None`` when there is nothing to compare: no Loop driven by a number, a hidden Loop or driving
+            question, or a driving answer that is negative or not a number (that question reports its own error).
+            0 when the driving question is unanswered.
+        """
+        driver = find_count_field(form, field)
+        if driver is None:
+            return None
+        if not all(resolution.visible.get(f.field_id, True) for f in (field, driver)):
+            return None
+        value = answers.get(driver.field_id)
+        if self._is_blank_answer(value):
+            return 0
+        try:
+            count = int(self._coerce_value(value, driver))
+        except (ValueError, TypeError):
+            return None
+        return count if count >= 0 else None
+
+    async def _validate_entries(
+        self,
+        form: FormSchema,
+        field: FormField,
+        answers: dict[str, Any],
+        resolution: "RuleResolution",
+        *,
+        visible: bool,
+        locale: str,
+        auth_context: AuthContext | None,
+        location_vars: dict[str, Any] | None,
+        visit_context: dict[str, Any] | None,
+        trace: ValidationTraceCollector | None,
+    ) -> "EntriesResult | None":
+        """Validate the rows of ``field``.
+
+        Returns:
+            The outcome of the rows, or ``None`` when ``field`` has no rows to validate.
+        """
+        from .entry_validation import EntryValidator, has_validated_rows  # noqa: PLC0415 — import cycle
+
+        if not has_validated_rows(field):
+            return None
+        value = answers.get(field.field_id)
+        expected = self._expected_entries(form, field, answers, resolution)
+        is_blank = value is None or (isinstance(value, str) and not value.strip())
+        if is_blank and not expected:
+            self._skip_entries(field, trace, SkipReason.EMPTY_OPTIONAL)
+            return None
+        result = await EntryValidator(self).validate(
+            form,
+            field,
+            [] if is_blank else self._coerce_value(value, field),
+            answers=answers,
+            visible=visible,
+            expected=expected,
+            locale=locale,
+            auth_context=auth_context,
+            location_vars=location_vars,
+            visit_context=visit_context,
+        )
+        if trace is not None:
+            first = next(iter(result.errors.values()), None)
+            trace.record(
+                field.field_id,
+                CheckId.FIELD_ENTRIES,
+                CheckOutcome.FAIL if first else CheckOutcome.PASS,
+                message=first[0] if first else None,
+            )
+        return result
+
+    @staticmethod
+    def _skip_entries(field: FormField, trace: ValidationTraceCollector | None, reason: SkipReason) -> None:
+        """Record that the rows of ``field`` were not reached."""
+        from .entry_validation import has_validated_rows  # noqa: PLC0415 — import cycle
+
+        if trace is not None and has_validated_rows(field):
+            trace.record(field.field_id, CheckId.FIELD_ENTRIES, CheckOutcome.SKIP, skip_reason=reason)
 
     async def validate_field(
         self,
@@ -1063,11 +1233,15 @@ class FormValidator:
             return str(value).strip()
 
         elif ft in (FieldType.NUMBER, FieldType.INTEGER):
-            if isinstance(value, (int, float)):
-                return int(value) if ft == FieldType.INTEGER else value
             try:
-                s = str(value).strip()
-                return int(s) if ft == FieldType.INTEGER else float(s)
+                if isinstance(value, (int, float)):
+                    number = value
+                else:
+                    s = str(value).strip()
+                    number = int(s) if ft == FieldType.INTEGER else float(s)
+                if isinstance(number, float) and not math.isfinite(number):
+                    raise ValueError("not finite")
+                return int(number) if ft == FieldType.INTEGER else number
             except (ValueError, TypeError):
                 raise ValueError(f"'{value}' is not a valid number") from None
 
@@ -1827,84 +2001,159 @@ class FormValidator:
         field_order: dict[str, int] = {str(f.field_uid): i for i, f in enumerate(all_fields)}
 
         for field in all_fields:
-            fid = field.field_id
-            pos = field_order[str(field.field_uid)]
+            errors.extend(self._field_rule_errors(field, field_map, field_order))
 
-            # --- pre-dependency checks ---
-            if field.depends_on:
-                rule = field.depends_on
-                for cond in rule.conditions:
-                    # A condition with field_uid=None (source="field") means
-                    # an unresolved form reached validation — report it,
-                    # don't crash. Non-field sources (location_variable /
-                    # visit_context) also have no field_uid and fall through
-                    # the same "unknown" path (unchanged failure mode).
-                    ref = str(cond.field_uid) if cond.field_uid else ""
-                    if ref not in field_map:
-                        errors.append(f"Field '{fid}': depends_on condition references unknown" f" field {ref!r}")
-                        continue
+        root_ids = {field.field_id for field in all_fields}
+        for loop in (f for f in form.iter_fields_recursive() if f.repeat is not None):
+            if loop.field_id in root_ids:
+                errors.extend(self._validate_repeat_rules(form, loop, all_fields))
+            else:
+                errors.append(f"Field '{loop.field_id}': repeat is not supported inside another repeated entry")
 
-                    # Ordering: depends_on must reference earlier fields
-                    ref_field = field_map[ref]
-                    if field_order.get(ref, -1) >= pos:
-                        errors.append(
-                            f"Field '{fid}': depends_on condition references field"
-                            f" '{ref_field.field_id}' which is declared at the same"
-                            f" position or later (pre-dependency must reference"
-                            f" earlier fields)"
-                        )
+        return errors
 
-                    # Operator/type compatibility
-                    if (
-                        cond.operator in self._NUMERIC_OPERATORS
-                        and ref_field.field_type not in self._NUMERIC_FIELD_TYPES
-                    ):
-                        errors.append(
-                            f"Field '{fid}': depends_on uses numeric operator"
-                            f" '{cond.operator.value}' on non-numeric field"
-                            f" '{ref_field.field_id}' (type={ref_field.field_type.value!r})"
-                        )
+    def _validate_repeat_rules(self, form: FormSchema, loop: FormField, root_fields: list[FormField]) -> list[str]:
+        """Errors of a Loop: its driving question and the rules of its own questions (FEAT-1083).
 
-                # Operations on the rule
-                for op in rule.operations or []:
-                    errors.extend(self._validate_operation(op, fid, field_map, field_order, pos))
+        Args:
+            form: The form that owns the Loop.
+            loop: A root field with a ``repeat`` block.
+            root_fields: The fields answered at the root, in declaration order.
 
-            # --- post-dependency checks ---
-            for post in field.post_depends or []:
-                target = post.target  # resolved field_uid string
-                if target not in field_map:
-                    errors.append(f"Field '{fid}': post_depends targets unknown field {target!r}")
-                else:
-                    # Ordering: post_depends.target must be declared later
-                    if field_order[target] <= pos:
-                        target_field = field_map[target]
-                        errors.append(
-                            f"Field '{fid}': post_depends targets field"
-                            f" '{target_field.field_id}' which is declared at the"
-                            f" same position or earlier (post-dependency must"
-                            f" target a later field)"
-                        )
+        Returns:
+            List of error strings (empty when valid).
+        """
+        errors: list[str] = []
+        prefix = f"Field '{loop.field_id}': repeat"
+        root_ids = [field.field_id for field in root_fields]
+        position = root_ids.index(loop.field_id)
 
-                # Conditions on the post-dependency
-                for cond in post.conditions or []:
-                    ref = str(cond.field_uid) if cond.field_uid else ""
-                    if ref not in field_map:
-                        errors.append(f"Field '{fid}': post_depends condition references" f" unknown field {ref!r}")
-                        continue
-                    ref_field = field_map[ref]
-                    if (
-                        cond.operator in self._NUMERIC_OPERATORS
-                        and ref_field.field_type not in self._NUMERIC_FIELD_TYPES
-                    ):
-                        errors.append(
-                            f"Field '{fid}': post_depends condition uses numeric"
-                            f" operator '{cond.operator.value}' on non-numeric field"
-                            f" '{ref_field.field_id}' (type={ref_field.field_type.value!r})"
-                        )
+        if loop.repeat.mode == "number":
+            driver = find_count_field(form, loop)
+            if driver is None:
+                errors.append(f"{prefix} count field is unknown")
+            elif driver.field_id not in root_ids:
+                errors.append(f"{prefix} count field '{driver.field_id}' must not be inside a repeated entry")
+            elif driver.field_type != FieldType.INTEGER:
+                errors.append(
+                    f"{prefix} count field '{driver.field_id}' must be of type integer"
+                    f" (got {driver.field_type.value!r})"
+                )
+            elif root_ids.index(driver.field_id) >= position:
+                errors.append(f"{prefix} count field '{driver.field_id}' must be declared before the Loop")
 
-                # Operation on the post-dependency
-                if post.operation:
-                    errors.extend(self._validate_operation(post.operation, fid, field_map, field_order, pos))
+        if loop.item_template.depends_on is not None or loop.item_template.post_depends:
+            errors.append(
+                f"Field '{loop.item_template.field_id}': a rule on the repeated group is not applied;"
+                f" put it on '{loop.field_id}' or on its questions"
+            )
+
+        # The questions of an entry count as declared right after their Loop, and see no other Loop's questions.
+        children = self._collect_nested_fields(loop.item_template)
+        fields = [*root_fields[: position + 1], *children, *root_fields[position + 1 :]]
+        field_map = {str(f.field_uid): f for f in fields}
+        field_order = {str(f.field_uid): i for i, f in enumerate(fields)}
+        for child in children:
+            rule = child.depends_on
+            checked = child
+            if rule is not None and rule.groups:
+                # A grouped condition can point into another Loop just like a flat one.
+                conditions = [*rule.conditions, *(c for group in rule.groups for c in group.conditions)]
+                checked = child.model_copy(update={"depends_on": rule.model_copy(update={"conditions": conditions})})
+            errors.extend(self._field_rule_errors(checked, field_map, field_order))
+            calculates = (rule is not None and rule.operations) or any(
+                post.effect in ("set", "calc", "reload_options") for post in child.post_depends or []
+            )
+            if calculates:
+                errors.append(f"Field '{child.field_id}': calculations are not supported inside a repeated entry")
+        return errors
+
+    def _field_rule_errors(
+        self, field: FormField, field_map: dict[str, FormField], field_order: dict[str, int]
+    ) -> list[str]:
+        """Rule-integrity errors of one field.
+
+        Args:
+            field: The field whose rules are checked.
+            field_map: The fields its rules may reference, keyed by ``field_uid`` string.
+            field_order: Declaration order of those fields.
+
+        Returns:
+            List of error strings (empty when valid).
+        """
+        errors: list[str] = []
+        fid = field.field_id
+        pos = field_order[str(field.field_uid)]
+
+        # --- pre-dependency checks ---
+        if field.depends_on:
+            rule = field.depends_on
+            for cond in rule.conditions:
+                # A condition with field_uid=None (source="field") means
+                # an unresolved form reached validation — report it,
+                # don't crash. Non-field sources (location_variable /
+                # visit_context) also have no field_uid and fall through
+                # the same "unknown" path (unchanged failure mode).
+                ref = str(cond.field_uid) if cond.field_uid else ""
+                if ref not in field_map:
+                    errors.append(f"Field '{fid}': depends_on condition references unknown" f" field {ref!r}")
+                    continue
+
+                # Ordering: depends_on must reference earlier fields
+                ref_field = field_map[ref]
+                if field_order.get(ref, -1) >= pos:
+                    errors.append(
+                        f"Field '{fid}': depends_on condition references field"
+                        f" '{ref_field.field_id}' which is declared at the same"
+                        f" position or later (pre-dependency must reference"
+                        f" earlier fields)"
+                    )
+
+                # Operator/type compatibility
+                if cond.operator in self._NUMERIC_OPERATORS and ref_field.field_type not in self._NUMERIC_FIELD_TYPES:
+                    errors.append(
+                        f"Field '{fid}': depends_on uses numeric operator"
+                        f" '{cond.operator.value}' on non-numeric field"
+                        f" '{ref_field.field_id}' (type={ref_field.field_type.value!r})"
+                    )
+
+            # Operations on the rule
+            for op in rule.operations or []:
+                errors.extend(self._validate_operation(op, fid, field_map, field_order, pos))
+
+        # --- post-dependency checks ---
+        for post in field.post_depends or []:
+            target = post.target  # resolved field_uid string
+            if target not in field_map:
+                errors.append(f"Field '{fid}': post_depends targets unknown field {target!r}")
+            else:
+                # Ordering: post_depends.target must be declared later
+                if field_order[target] <= pos:
+                    target_field = field_map[target]
+                    errors.append(
+                        f"Field '{fid}': post_depends targets field"
+                        f" '{target_field.field_id}' which is declared at the"
+                        f" same position or earlier (post-dependency must"
+                        f" target a later field)"
+                    )
+
+            # Conditions on the post-dependency
+            for cond in post.conditions or []:
+                ref = str(cond.field_uid) if cond.field_uid else ""
+                if ref not in field_map:
+                    errors.append(f"Field '{fid}': post_depends condition references" f" unknown field {ref!r}")
+                    continue
+                ref_field = field_map[ref]
+                if cond.operator in self._NUMERIC_OPERATORS and ref_field.field_type not in self._NUMERIC_FIELD_TYPES:
+                    errors.append(
+                        f"Field '{fid}': post_depends condition uses numeric"
+                        f" operator '{cond.operator.value}' on non-numeric field"
+                        f" '{ref_field.field_id}' (type={ref_field.field_type.value!r})"
+                    )
+
+            # Operation on the post-dependency
+            if post.operation:
+                errors.extend(self._validate_operation(post.operation, fid, field_map, field_order, pos))
 
         return errors
 
@@ -1992,20 +2241,34 @@ class FormValidator:
         Returns:
             List of error messages describing detected cycles.
         """
-        # Build field map and dependency graph
         all_fields: list[FormField] = []
         for section in form.sections:
             all_fields.extend(self._collect_fields(section))
+        cycles = self._cycle_errors(all_fields)
+        for loop in (f for f in all_fields if f.repeat is not None):
+            children = self._collect_nested_fields(loop.item_template)
+            cycles.extend(self._cycle_errors([*all_fields, *children], only={str(c.field_uid) for c in children}))
+        return cycles
 
+    def _cycle_errors(self, fields: list[FormField], *, only: set[str] | None = None) -> list[str]:
+        """Cycles of the dependency graph built from the rules of ``fields``.
+
+        Args:
+            fields: The nodes of the graph.
+            only: When given, report only the cycles that include one of these ``field_uid`` strings.
+
+        Returns:
+            List of error messages describing detected cycles.
+        """
         # FEAT-393 (Module 4): graph is keyed by field_uid (str) — rule
         # references are resolved to field_uid at build time. field_map is
         # kept alongside purely to translate the UID chain back to
         # human-readable field_id names when reporting a cycle.
-        field_map: dict[str, FormField] = {str(f.field_uid): f for f in all_fields}
-        graph: dict[str, set[str]] = {str(f.field_uid): set() for f in all_fields}
+        field_map: dict[str, FormField] = {str(f.field_uid): f for f in fields}
+        graph: dict[str, set[str]] = {str(f.field_uid): set() for f in fields}
         known: set[str] = set(graph.keys())
 
-        for field in all_fields:
+        for field in fields:
             field_uid = str(field.field_uid)
 
             # Pre-dependency conditions: A -> condition.field_uid
@@ -2046,6 +2309,8 @@ class FormValidator:
                     # Found a cycle
                     cycle_start = path.index(neighbor)
                     cycle = path[cycle_start:] + [neighbor]
+                    if only is not None and only.isdisjoint(cycle):
+                        continue
                     cycle_field_ids = [field_map[uid].field_id for uid in cycle]
                     cycles.append(f"Circular dependency detected: {' -> '.join(cycle_field_ids)}")
                 elif state.get(neighbor) == UNVISITED:

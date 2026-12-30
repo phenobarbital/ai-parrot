@@ -86,6 +86,7 @@
   "sdd/templates/finding.md",
   "sdd/templates/intake.procedure.md",
   "sdd/templates/intake.schema.json",
+  "sdd/templates/plan.md",
   "sdd/templates/proposal.md",
   "sdd/templates/research_plan.prompt.md",
   "sdd/templates/sdd_hooks.example.toml",

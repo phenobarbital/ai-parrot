@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Sequence
 from uuid import UUID
 
 from asyncpg.exceptions import UniqueViolationError
+from parrot.interfaces.database import postgres_execute
 
 from .models import (
     StudioAgentDefinition,
@@ -73,13 +74,12 @@ async def _safe_rollback(conn: Any) -> None:
 
 
 async def _exec(conn: Any, sql: str, *args: Any) -> Any:
-    """conn.execute wrapper: raise StudioStorageError when asyncdb returns an error tuple.
+    """Execute and raise StudioStorageError when the adapter returns an error tuple.
 
-    Caveat (asyncdb 2.16.2): ``pg.execute`` swallows unique / foreign-key / not-null violations and returns the
-    previous statement's result with no error. Use it for DDL and statements that cannot violate those
-    constraints; row writes that can (inserts, updates, deletes) go through ``_fetch_one`` with ``RETURNING``.
+    ``postgres_execute`` keeps cancellation and statement timeouts, and reports unique / foreign-key /
+    not-null violations as errors. Row writes that need the violation class still go through ``_fetch_one``.
     """
-    outcome = await conn.execute(sql, *args)
+    outcome = await postgres_execute(conn, sql, *args)
     if isinstance(outcome, (list, tuple)) and len(outcome) == 2:
         result, error = outcome
         if error:

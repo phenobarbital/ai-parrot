@@ -16,6 +16,8 @@ GATES_1_8_0 = frozenset(
     {"cross-filter", "filterbar-v2", "nested-grouping", "overlays", "ratio-subtotals", "grouped-interactions",
      "micro-charts", "map-regions", "drill", "tabs", "selection"}
 )
+#: The five gates parrot-catalog 1.9.0 opens in one export; the committed artifact is rendered with them open.
+RELEASE_1_9_0 = ("map-parity", "report-parity", "dashboard-parity", "thermometer-targets", "category-tiles")
 _SPEC_DIR = Path(ix.__file__).resolve().parent / "spec"
 
 
@@ -65,7 +67,10 @@ def test_dashboard_parity_requires_both_gates(gates):
 def test_overlay_subtitle_size_gated(gates):
     gates()
     closed = ix.offered_reaction_args("openOverlay")
-    assert closed["properties"] == _committed()["functions"]["openOverlay"]["properties"]["args"]["properties"]
+    assert "size" not in closed["properties"] and "subtitle" not in closed["properties"]
+    gates(*RELEASE_1_9_0)
+    committed = _committed()["functions"]["openOverlay"]["properties"]["args"]["properties"]
+    assert ix.offered_reaction_args("openOverlay")["properties"] == committed
     gates(ix.DASHBOARD_PARITY, ix.MAP_PARITY, ix.REPORT_PARITY)
     args = ix.offered_reaction_args("openOverlay")["properties"]
     assert args["size"]["enum"] == ["narrow", "wide"] and "subtitle" in args
@@ -79,6 +84,8 @@ def test_closed_artifact_is_byte_identical():
 
 def test_closed_datatable_schema_is_todays(gates):
     gates()
+    assert "totalColumn" not in _offered("DataTable")["properties"]
+    gates(*RELEASE_1_9_0)
     assert _offered("DataTable") == {k: v for k, v in _committed()["components"]["DataTable"].items()
                                      if k not in ("allowedParents", "allowedChildren")}
     gates(ix.MAP_PARITY, ix.REPORT_PARITY)
@@ -97,6 +104,8 @@ def test_closed_datatable_schema_is_todays(gates):
 
 def test_closed_map_schema_is_todays(gates):
     gates()
+    assert "tone" not in _offered("Map")["$defs"]["MapLayer"]["properties"]
+    gates(*RELEASE_1_9_0)
     assert _offered("Map") == {k: v for k, v in _committed()["components"]["Map"].items()
                                if k not in ("allowedParents", "allowedChildren")}
     gates(ix.MAP_PARITY, ix.REPORT_PARITY)

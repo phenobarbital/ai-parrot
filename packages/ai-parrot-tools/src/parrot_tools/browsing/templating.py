@@ -19,8 +19,8 @@ from .models import ActionParam, RESERVED_PLACEHOLDERS
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 
-#: Nested-step list fields of the DSL (Loop / Conditional).
-_NESTED_KEYS = ("actions", "actions_if_true", "actions_if_false")
+#: Nested-step list fields of the DSL (Loop / Conditional / Authenticate).
+_NESTED_KEYS = ("actions", "actions_if_true", "actions_if_false", "custom_steps")
 
 
 def resolve_params(

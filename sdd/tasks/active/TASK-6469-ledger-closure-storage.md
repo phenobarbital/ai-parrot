@@ -14,7 +14,7 @@ Implement the bounded deliverable for spec §2–§4, modules M2. The incident i
 
 ## Scope
 
-**Ladder**: R7 · reuses Outbox atomic writer at `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/outbox.py:163`; evidence store at `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:154`; no intention journal (N2) · serves G3, AC5–AC7 · est. 190 LOC for M2 (shared across its subtasks).
+**Ladder**: R7 · reuses Outbox atomic writer at `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/outbox.py:163`; evidence store at `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:173`; no intention journal (Does NOT Exist N2, query: `rg -g '*.py' -e ClosureIntent -e ClosureStore packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) · serves G3, AC5–AC7 · est. 190 LOC for M2 (shared across its subtasks).
 
 - Implement ClosureStore using the existing evidence store and atomic byte writer; keep closure intentions separate from event outbox batches.
 - Enforce 2 MiB manifests, 8 MiB artifacts and 64 MiB total evidence; validate paths, schemas, identities and hashes before acknowledgment.
@@ -32,7 +32,7 @@ Implement the bounded deliverable for spec §2–§4, modules M2. The incident i
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `adab4527eb746ffc4eca9d1e5302fbd7941a8245`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -55,10 +55,10 @@ Imports from modules this task creates are test imports and become available dur
 # verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/outbox.py:163
 def _atomic_write_bytes(dest: Path, data: bytes) -> None:
 
-# verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:154
+# verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:173
 class ExecutionEvidenceStore:
 
-# verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:170
+# verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:189
     async def put_artifact(self, execution_id: str, payload: BaseModel) -> EvidenceRef:
 ```
 
@@ -91,6 +91,11 @@ class ExecutionEvidenceStore:
 ```
 
 ## Implementation Notes
+
+Snapshot inline assertions, issue provenance and the verified final commit identities in the immutable
+intent before acknowledging preparation. A retry must survive removal of both the temporary inline index
+and the worktree. A different signed HEAD creates a distinct operation with separate pins. Never replace
+an existing operation or mutate its original evidence. Check both cases in `test_closure_store.py`.
 
 Consumes ClosureIntent/ClosureReceipt/ClaimBinding from TASK-6467 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); independent of planner and live ledger changes.
 
@@ -188,10 +193,13 @@ class TestClosureStore:
 
 ## Acceptance Criteria
 
+Covers: AC5, AC6, AC7
+
 - [ ] AC5–AC7: preparation is idempotent, crash-resumable and retains valid evidence/pins through cleanup and GC.
 - [ ] Unsupported locks, symlink escapes, malformed schemas/hashes and every stated size limit fail closed.
 - [ ] Read-only enumeration creates no directory or ref; receipt conflicts never overwrite state.
 - [ ] Binding storage supports the shared binding-then-ledger lock order without introducing a public API beyond ClosureStore.
+- [ ] A signed rewrite gets independent pins. Retry survives deletion of the inline header.
 - [ ] Targeted validation passes; modified Python meets black/ruff project gates and no out-of-scope change remains.
 
 ## Validation Commands

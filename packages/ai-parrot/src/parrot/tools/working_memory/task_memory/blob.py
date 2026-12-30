@@ -307,7 +307,7 @@ def _decode_full(payload: bytes, blob_format: BlobFormat) -> Any:
 
         return pq.ParquetFile(io.BytesIO(payload)).read().to_pandas()
     if blob_format is BlobFormat.JSON:
-        import orjson
+        import meteorjson as orjson
 
         return orjson.loads(payload)
     return payload.decode("utf-8")

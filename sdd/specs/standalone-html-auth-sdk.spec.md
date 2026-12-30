@@ -452,7 +452,7 @@ runners:
   - src/lib/components/auth/DeviceSignIn.test.ts
   - src/lib/api/http.test.ts
 - kind: parrot-e2e
-  plan: sdd/state/FEAT-1069/e2e-plan.md
+  plan: sdd/tasks/e2e/standalone-html-auth-sdk.md
 
 ### Test Data / Fixtures
 
@@ -470,7 +470,7 @@ Fixed fake public client IDs and scopes, deterministic user profile/challenge/co
 | auth-sdk-native-login | deterministic | yes | browser + owned HTTP contract fixture | native login MFA/device and verification, redirect safety, session/renewal, access policies and existing login |
 | auth-sdk-live-federated | live | no | configured deployment + browser | real navigator-auth and Microsoft providers; explicit environment opt-in, no real LLM requirement |
 
-During task decomposition freeze scenario nodes from tests/e2e/test_auth_sdk.py, generate standard plan; run PARROT_TEST_E2E=1 parrot e2e run --plan sdd/state/FEAT-1069/e2e-plan.md and parrot e2e verify --plan ... . Live identity provider validation is a separate deployment check.
+During task decomposition freeze scenario nodes from tests/e2e/test_auth_sdk.py, generate standard plan; run PARROT_TEST_E2E=1 parrot e2e run --plan sdd/tasks/e2e/standalone-html-auth-sdk.md and parrot e2e verify --plan ... . Live identity provider validation is a separate deployment check.
 
 ## 5. Acceptance Criteria
 

@@ -142,7 +142,7 @@
       "started_at": null,
       "completed_at": "2026-12-06T16:46:20+00:00",
       "file": "sdd/tasks/completed/TASK-6175-open-map-regions-gate-and-export.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; also requires navigator-svelte FEAT-1091 merged to dev (spec D8)",
+      "blocked_reason": "catalog version sequencing — decided by the maintainers after the parallel build; also requires navigator-svelte FEAT-1091 merged to dev (spec D8)",
       "verification": "verified"
     }
   ]

@@ -3,7 +3,7 @@
 
 import pytest
 from parrot_formdesigner.core.relations import EntityRef, RelationSpec
-from parrot_formdesigner.core.schema import FormField
+from parrot_formdesigner.core.schema import FormField, FormSchema, FormSection
 from parrot_formdesigner.core.types import FieldType
 from parrot_formdesigner.services.validators import FormValidator
 
@@ -93,3 +93,26 @@ async def test_embed_mode_uses_existing_array_recursion():
 async def test_non_relational_field_unaffected():
     field = FormField(field_id="name", field_type=FieldType.TEXT, label="Name")
     assert await FormValidator().validate_field(field, "hello") == []
+
+
+async def test_embed_relation_rows_untouched():
+    """Rows of a relational ARRAY belong to their consumer: neither checked nor changed (FEAT-1083)."""
+    template = FormField(
+        field_id="line",
+        field_type=FieldType.GROUP,
+        label="Line",
+        children=[
+            FormField(field_id="order_id", field_type=FieldType.HIDDEN, label="oid"),
+            FormField(field_id="qty", field_type=FieldType.INTEGER, label="Qty", required=True),
+        ],
+    )
+    lines = FormField(
+        field_id="lines", field_type=FieldType.ARRAY, label="Lines", item_template=template, relation=EMBED
+    )
+    form = FormSchema(form_id="e", title="E", sections=[FormSection(section_id="s", fields=[lines])])
+    rows = [{"qty": "abc"}, {}]
+
+    result = await FormValidator().validate(form, {"lines": rows})
+
+    assert result.errors == {}
+    assert result.sanitized_data == {"lines": [{"qty": "abc"}, {}]}

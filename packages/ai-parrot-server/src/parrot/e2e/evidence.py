@@ -95,6 +95,8 @@ _EXCLUDED_PREFIXES = (
     "sdd/tasks/",
     "sdd/ledger/",
 )
+# E2E plans sit under the excluded ``sdd/tasks/`` but are a contract: editing one must stale its evidence.
+_PLAN_PREFIX = "sdd/tasks/e2e/"
 _EXCLUDED_PATH_SEGMENTS = frozenset({"__pycache__", ".pytest_cache"})
 _EXCLUDED_SUFFIXES = (".pyc", ".pyo")
 
@@ -324,6 +326,8 @@ def _is_excluded(path: str, *, feature_id: str) -> bool:
         arbitrary source, templates, specs, plans and dependencies are never
         excluded).
     """
+    if path.startswith(_PLAN_PREFIX):
+        return False
     if path.startswith(_EXCLUDED_PREFIXES):
         return True
     if path.startswith(f"sdd/state/{feature_id}/e2e/"):

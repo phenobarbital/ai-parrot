@@ -264,6 +264,8 @@ disjoint files and never collide on merge.
   "base_branch": "dev",
   "created_at": "ISO-8601",
   "completed_at": null,
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "64 lowercase hex characters",
   "tasks": [
     {
       "id": "TASK-001",
@@ -274,6 +276,7 @@ disjoint files and never collide on merge.
       "status": "done",
       "priority": "high",
       "depends_on": [],
+      "acceptance_criteria": ["AC1", "AC3"],
       "assigned_to": null,
       "started_at": null,
       "completed_at": "ISO-8601",
@@ -282,6 +285,36 @@ disjoint files and never collide on merge.
   ]
 }
 ```
+
+### Acceptance contract (FEAT-1093)
+
+New ordinary feature indexes require `acceptance_contract` and `acceptance_contract_sha`.
+Each task records canonical `acceptance_criteria` matching its `Covers:` line.
+Only host closeout first stamps a required feature after a fresh check and confirmation.
+Keep legacy indexes advisory. Reuse open work and route completed features through `/sdd-fix`.
+
+| Field | Where | Meaning |
+|---|---|---|
+| `acceptance_contract` | header | Only `"required"` is supported; any other value is invalid. Absent means legacy. |
+| `acceptance_contract_sha` | header | Digest of the reviewed spec §5. |
+| `acceptance_criteria` | each task | IDs the task owns; the same set as its one `Covers:` line. |
+| `acceptance_rounds` | header, optional | Append-only remediation history. |
+
+- **IDs.** `AC1`, `AC-1` and `AC01` are the same ID, `AC1`. Zero and malformed IDs are rejected.
+- **Digest.** SHA-256 of compact UTF-8 JSON with sorted object keys: the list of `id` and `text` pairs,
+  ordered by ID number. `text` is the statement after the ID, trimmed, with whitespace runs collapsed.
+  Checkbox state, ID padding and criterion order do not change it; changed text does.
+- **Ownership.** Many-to-many. Under the required policy an uncovered, unknown, empty, repeated or
+  inconsistent reference, or a stale digest, is an error. Legacy indexes only get warnings, and are never
+  migrated or repaired automatically. Briefs and hotfixes skip acceptance.
+- **Reviewed remap.** When §5 text changes, review the revised criteria and every affected `Covers:` line and
+  `acceptance_criteria` list first, then write the new digest. Closeout never restamps it.
+- **Status.** Closing the last task keeps its note and stamp but leaves the header `completed_at` null. All
+  tasks done with no `completed_at` means ready for host acceptance, not closed. A confirmed, fresh host pass
+  stamps it once; an existing stamp is preserved.
+- **History.** Each `acceptance_rounds` record keeps the round number, triggering report ID and input digests,
+  stable obligation keys, original task and check, assigned task IDs, attempt fingerprint, outcome and
+  follow-up report ID. Assignment and recheck append events; earlier failure evidence is never removed.
 
 Tasks orphaned by the migration (no resolvable `feature`) live in
 `sdd/tasks/index/_orphans.json` with the same schema and `feature: "_orphans"`.

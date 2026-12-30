@@ -105,6 +105,10 @@ conflicts = [
     # share otel 1.42. This avoids conflict splits that cause the resolver to
     # OOM on the 15+ otel-instrumentation sub-packages.
 ]
+# orjson has no patched release (GHSA-x24x-6cph-g679 critical, GHSA-gxwc-9pfr-x84p,
+# GHSA-8w9h-qcf8-jg86, GHSA-xx49-6mph-j9xm). navconfig, asyncdb, navigator-session and
+# python-datamodel still require it; meteorjson[orjson] serves their imports instead.
+exclude-dependencies = ["orjson"]
 override-dependencies = [
     # asyncdb[boto3] (<=2.16.4) pins aioboto3==13.2.0 / aiobotocore==2.15.2, i.e.
     # botocore 1.35.36, whose Bedrock Converse model predates `cachePoint`

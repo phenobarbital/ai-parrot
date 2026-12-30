@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 pytestmark = pytest.mark.skipif(os.environ.get("PARROT_SPIKE") != "1", reason="spike: set PARROT_SPIKE=1")
-SPIKE = Path(__file__).resolve().parents[4] / "sdd/state/FEAT-746/spikes/G6-bus-envelope/spike.py"
+SPIKE = Path(__file__).with_name("g6_bus_envelope.py")
 
 
 def test_roundtrip_and_dedup_memory_backend() -> None:

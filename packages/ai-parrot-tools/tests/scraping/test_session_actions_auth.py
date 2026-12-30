@@ -6,7 +6,18 @@ FEAT-453 TASK-2384.
 from unittest.mock import AsyncMock
 
 import pytest
-from parrot_tools.scraping.models import Authenticate, GetCookies, SetCookies
+from pydantic import ValidationError
+
+from parrot_tools.scraping.executor import _dispatch_step
+from parrot_tools.scraping.models import (
+    Authenticate,
+    BrowserActionTypeAdapter,
+    Click,
+    GetCookies,
+    Loop,
+    ScrapingStep,
+    SetCookies,
+)
 from parrot_tools.scraping.session_actions import (
     exec_authenticate,
     exec_get_cookies,
@@ -102,6 +113,53 @@ class TestExecAuthenticate:
         assert (
             await exec_authenticate(mock_driver, action, dispatch_step_fn=None, credential_resolver=resolver) is False
         )
+
+
+class TestCustomStepsTyping:
+    """``Authenticate.custom_steps`` resolves dict steps to their concrete action (issue:9e04199b55a8)."""
+
+    NESTED_LOOP = {
+        "action": "loop",
+        "iterations": 2,
+        "start_index": 1,
+        "actions": [{"action": "click", "selector": "#next"}],
+    }
+
+    @pytest.mark.parametrize(
+        "parse",
+        [
+            lambda step: Authenticate(method="custom", custom_steps=[step]),
+            lambda step: ScrapingStep.from_dict(
+                {"action": "authenticate", "method": "custom", "custom_steps": [step]}
+            ).action,
+            lambda step: BrowserActionTypeAdapter.validate_python(
+                {"action": "authenticate", "method": "custom", "custom_steps": [step]}
+            ),
+        ],
+        ids=["constructor", "from_dict", "type_adapter"],
+    )
+    def test_nested_loop_keeps_subclass_fields(self, parse):
+        loop = parse(self.NESTED_LOOP).custom_steps[0]
+        assert isinstance(loop, Loop)
+        assert loop.start_index == 1
+        assert isinstance(loop.actions[0], Click)
+        assert loop.actions[0].selector == "#next"
+
+    @pytest.mark.parametrize(
+        "bad_step",
+        [{"action": "bogus"}, {"action": "click"}, {"selector": "#next"}],
+        ids=["unknown_action", "missing_required_field", "missing_action"],
+    )
+    def test_invalid_custom_step_is_rejected(self, bad_step):
+        with pytest.raises(ValidationError):
+            Authenticate(method="custom", custom_steps=[bad_step])
+
+    async def test_nested_loop_runs_through_dispatcher(self, mock_driver):
+        step = ScrapingStep.from_dict(
+            {"action": "authenticate", "method": "custom", "custom_steps": [self.NESTED_LOOP]}
+        )
+        assert await _dispatch_step(mock_driver, step, "", 10, {}) is True
+        assert [call.args[0] for call in mock_driver.click.await_args_list] == ["#next", "#next"]
 
 
 class TestCookies:

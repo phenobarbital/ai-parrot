@@ -2670,6 +2670,7 @@ function QuestionInput({
 |------|-------|-----------|----------|
 | `AUTH_REQUIRED` | JWT absent, expired, or invalid | **Yes** | Redirect to login, refresh token |
 | `FORM_NOT_FOUND` | `form_id` not in the registry | No | Check form ID |
+| `FORM_NOT_SUPPORTED` | The form has a repeatable group (Loop), which audio cannot fill | **Yes** (1008) | Fill the form on another channel |
 | `SESSION_NOT_STARTED` | Message sent before `start_session` | No | Send `start_session` first |
 | `SESSION_COMPLETE` | Answer sent after `form_complete` | No | Close connection |
 | `TRANSCRIBER_UNAVAILABLE` | Binary frame received, but no STT configured | No | Switch to `answer_text` |

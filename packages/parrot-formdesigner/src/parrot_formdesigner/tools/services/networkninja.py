@@ -386,11 +386,13 @@ class NetworkninjaFormService(AbstractFormService):
 
         db = self._db or AsyncDB("pg", dsn=self._get_dsn())
 
-        async with await db.connection() as conn:
-            result, errors = await conn.queryrow(_FORM_QUERY, formid, orgid)
-
-        if errors:
-            raise RuntimeError(f"DB query failed for formid={formid}: {errors}")
+        # fetch_one, not queryrow: asyncdb's queryrow returns from ``finally`` and loses
+        # task cancellation and statement timeouts.
+        try:
+            async with await db.connection() as conn:
+                result = await conn.fetch_one(_FORM_QUERY, formid, orgid)
+        except Exception as exc:
+            raise RuntimeError(f"DB query failed for formid={formid}: {exc}") from exc
 
         if result is None:
             raise RuntimeError(f"Form not found: formid={formid}, orgid={orgid}")

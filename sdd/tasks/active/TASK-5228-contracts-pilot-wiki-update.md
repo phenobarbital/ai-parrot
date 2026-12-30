@@ -17,7 +17,7 @@ Spec §10 / docs.policy required; covers AC9. The page exists (moved by FEAT-801
 ## Scope
 
 - Replace the manual matrix procedure with the `parrot contracts pilot run-case|record|signoff` workflow and the YAML template path.
-- Add an "E2E coverage" section listing the three scenarios and `parrot e2e run/verify --plan sdd/state/FEAT-815/e2e-plan.md`.
+- Add an "E2E coverage" section listing the three scenarios and `parrot e2e run/verify --plan sdd/tasks/e2e/contracts-pilot-signoff-e2e.md`.
 - Signoff section: state explicitly **pending** (Bob has not signed) — never claim acceptance.
 - Retitle references from FEAT-539 AC15 to "FEAT-539 AC15, tracked by FEAT-815".
 
@@ -95,7 +95,7 @@ Re-verified on 2026-11-05 against `dev` (post `71ef3ad4c8`).
 
 <!-- INSERT before `## Signoff` (verified :140, occurrences 1) -->
 ## E2E coverage
-<!-- FILL IN: table of the 3 scenario ids + node ids from sdd/state/FEAT-815/e2e-plan.md, and the run/verify commands -->
+<!-- FILL IN: table of the 3 scenario ids + node ids from sdd/tasks/e2e/contracts-pilot-signoff-e2e.md, and the run/verify commands -->
 ```
 
 **Why**: follow `sdd/templates/techwiki-page.md` frontmatter conventions already on the page; the signoff block must stay visibly pending so nobody reads the page as acceptance.

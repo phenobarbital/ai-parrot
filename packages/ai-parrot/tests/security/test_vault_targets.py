@@ -6,7 +6,7 @@ import copy
 import os
 from typing import Any
 
-import orjson
+import meteorjson as orjson
 import pytest
 from navigator_session.vault import KeyRing, VaultIntegrityError, open_sealed, read_header
 from navigator_session.vault.registry import ProtectedTarget

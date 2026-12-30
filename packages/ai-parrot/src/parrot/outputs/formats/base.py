@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     import pandas as pd
     import numpy as np
 from pydantic import BaseModel
-import orjson
+import meteorjson as orjson
 from datamodel.parsers.json import json_encoder  # pylint: disable=E0611  # noqa
 from pygments import highlight
 from pygments.lexers.data import JsonLexer

@@ -42,6 +42,26 @@ ignored), `tasks/` at the repo root, `docs/sdd/specs/`, `docs/sdd/proposals/`.
 | 3. Implement | code + index/task state | `/sdd-start <task>` or the `sdd-worker` agent | feature worktree |
 | 4. Review & finish | review, PR / merge, cleanup | `/sdd-codereview`, `/sdd-done <feat>` | feature branch → `base_branch` |
 
+### Acceptance contract
+
+New ordinary feature indexes require `acceptance_contract` and `acceptance_contract_sha`.
+Each task records canonical `acceptance_criteria` matching its `Covers:` line.
+Only host closeout first stamps a required feature after a fresh check and confirmation.
+Keep legacy indexes advisory. Reuse open work and route completed features through `/sdd-fix`.
+
+1. **Specify.** Number the spec §5 criteria `AC1`, `AC2`, ... and keep the IDs stable.
+2. **Plan.** Give each task one `Covers:` line and the same `acceptance_criteria` in the index; every
+   criterion needs an owner. The index stores the digest of the reviewed §5.
+3. **Revise.** Changed criterion text makes the digest stale. Review the ownership it affects, then write the
+   new digest. Checkbox state, ID padding and order do not change it; closeout never restamps it.
+4. **Implement.** Closing the last task leaves the header `completed_at` null: the feature is ready for
+   host acceptance, not closed.
+5. **Accept.** The host checks each criterion against its current verification. Uncovered or failed criteria
+   block; missing executable evidence warns. After confirmation and an unchanged recheck, completion is
+   stamped once. Remediation is recorded append-only in `acceptance_rounds`.
+
+The digest, fields and history are specified in `sdd/WORKFLOW.md` (Per-Spec Index Schema).
+
 Flow types: `feature` bases on `dev` (or `staging` during a freeze), never
 `main`; `hotfix` bases on `main`, reserves **no** FEAT/TASK IDs, is keyed by
 its Jira issue, and normally skips `/sdd-task`.
@@ -158,7 +178,7 @@ and tasks), run `parrot sdd launch worker <KEY|FEAT-ID> --tmux --detach` and sto
 | `/sdd-proposal` | Research-first proposal from Jira / text / file |
 | `/sdd-fromjira` · `/sdd-tojira` | Brainstorm from a Jira ticket · export a spec to Jira |
 | `/sdd-spec` | Write a spec (from exploration, a request, or an intake interview) |
-| `/sdd-brief <source>` | Research a bug/alert/issue into a worktree-held brief (hotfix / single-issue fix; no FEAT/TASK ids), then launch its worker (`--inline` opts out) |
+| `/sdd-brief <source>` | Research a bug/alert/issue into a worktree-held brief (hotfix / single-issue fix; no FEAT/TASK ids), then launch its worker (`--inline` opts out); `--plan`: one human-approved plan, implemented by this session or a worker |
 | `/sdd-task <spec>` | Decompose a spec into tasks + per-spec index |
 | `/sdd-start <task>` | Implement and close one task in the feature worktree |
 | `/sdd-codereview <task>` | Review a completed task with adversarial cross-checks |

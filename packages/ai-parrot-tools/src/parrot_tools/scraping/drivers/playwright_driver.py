@@ -7,9 +7,12 @@ interception, HAR recording, tracing, PDF export, and session persistence.
 
 import asyncio
 import base64
+import json
 import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence
+
+import aiohttp
 
 from .abstract import AbstractDriver
 from .playwright_config import PlaywrightConfig
@@ -20,6 +23,8 @@ _READY_STATES: Dict[str, FrozenSet[str]] = {
     "load": frozenset({"complete"}),
 }
 _READY_STATE_POLL_INTERVAL = 0.1
+_CDP_DISCOVERY_MAX_BYTES = 64 * 1024
+_MINIMUM_ATTACH_PLAYWRIGHT_VERSION = (1, 60, 0)
 
 # Obscura mode: main-world equivalents of `page.content()` / `locator.inner_text()`.
 _PAGE_SOURCE_JS = """() => {
@@ -42,6 +47,21 @@ _INNER_TEXT_JS = """(sel) => {
 def _is_timeout_error(exc: BaseException) -> bool:
     """Match Playwright's ``TimeoutError`` by name (playwright is imported lazily)."""
     return isinstance(exc, TimeoutError) or type(exc).__name__ == "TimeoutError"
+
+
+def _playwright_supports_no_defaults() -> bool:
+    """Return whether the installed Playwright client supports ``no_defaults``."""
+    try:
+        from playwright._repo_version import version as playwright_version
+
+        version = tuple(int(part) for part in playwright_version.split(".")[:3])
+    except (ImportError, ValueError):
+        return False
+    return version >= _MINIMUM_ATTACH_PLAYWRIGHT_VERSION
+
+
+def _leave_dialog_to_user(dialog: Any) -> None:
+    """Do nothing, so the dialog stays open for the person using the attached browser."""
 
 
 class PlaywrightDriver(AbstractDriver):
@@ -74,6 +94,13 @@ class PlaywrightDriver(AbstractDriver):
         # would tear down state a supervised process's other clients may
         # still depend on.
         self._owns_context: bool = False
+        self._external_attached: bool = False
+        self._attach_deadline: float | None = None
+        self._tab_sequence = 0
+        self._context_sequence = 0
+        self._tab_records: Dict[str, tuple[Any, Any, str]] = {}
+        self._context_records: Dict[str, Any] = {}
+        self._invalid_tab_ids: Dict[str, str] = {}
         self.recording_path: Optional[str] = None
 
     # ── Lifecycle ────────────────────────────────────────────────
@@ -99,9 +126,14 @@ class PlaywrightDriver(AbstractDriver):
         for real Chrome profiles; ``config.executable_path`` points at a
         binary outside the channel's hardcoded install location).
         """
+        self.recording_path = None
+        self._invalidate_tab_identities("stale_tab")
+        if self.config.connection_mode == "attach":
+            await self._start_external_attach()
+            return
+
         from playwright.async_api import async_playwright
 
-        self.recording_path = None
         self._playwright = await async_playwright().start()
         browser_launcher = getattr(self._playwright, self.config.browser_type)
 
@@ -156,6 +188,126 @@ class PlaywrightDriver(AbstractDriver):
             bool(self.config.user_data_dir),
         )
 
+    async def _start_external_attach(self) -> None:
+        """Attach to a validated externally owned Chrome without selecting a page."""
+        from playwright.async_api import async_playwright
+
+        self._external_attached = True
+        self._attach_deadline = asyncio.get_running_loop().time() + self.config.timeout
+        try:
+            if not _playwright_supports_no_defaults():
+                raise RuntimeError("unsupported_mode: requires Playwright >= 1.60.0")
+
+            self._playwright = await asyncio.wait_for(async_playwright().start(), self._remaining_attach_seconds())
+            browser_launcher = self._playwright.chromium
+            websocket = await self._validated_websocket(self.config.cdp_endpoint_url or "")
+            remaining_seconds = self._remaining_attach_seconds()
+            remaining_ms = max(1, int(remaining_seconds * 1000))
+            self._browser = await asyncio.wait_for(
+                browser_launcher.connect_over_cdp(websocket, no_defaults=True, timeout=remaining_ms),
+                remaining_seconds,
+            )
+            self._browser.on("disconnected", self._on_browser_disconnected)
+            # Without a listener Playwright answers dialogs itself, in every tab of the user's Chrome.
+            for context in self._browser.contexts:
+                context.on("dialog", _leave_dialog_to_user)
+        except asyncio.CancelledError:
+            await self._release_failed_attach()
+            raise
+        except TimeoutError as exc:
+            await self._release_failed_attach()
+            raise TimeoutError("cdp_timeout") from exc
+        except ValueError:
+            await self._release_failed_attach()
+            raise
+        except RuntimeError as exc:
+            await self._release_failed_attach()
+            if str(exc).startswith("unsupported_mode"):
+                raise
+            raise RuntimeError("cdp_unavailable") from None
+        except Exception as exc:
+            await self._release_failed_attach()
+            if _is_timeout_error(exc):
+                raise TimeoutError("cdp_timeout") from None
+            raise RuntimeError("cdp_unavailable") from None
+        finally:
+            self._attach_deadline = None
+
+    def _remaining_attach_seconds(self) -> float:
+        """Return the remaining shared startup budget for external attachment."""
+        if self._attach_deadline is None:
+            return float(self.config.timeout)
+        remaining = self._attach_deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise TimeoutError("cdp_timeout")
+        return remaining
+
+    async def _validated_websocket(self, endpoint: str) -> str:
+        """Resolve only a bounded, matching browser debugger on literal loopback."""
+        try:
+            parsed_endpoint = aiohttp.client.URL(endpoint)
+            endpoint_port = parsed_endpoint.explicit_port
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid_config") from exc
+        if (
+            parsed_endpoint.scheme != "http"
+            or parsed_endpoint.host not in {"127.0.0.1", "::1"}
+            or endpoint_port is None
+            or not 1 <= endpoint_port <= 65535
+            or parsed_endpoint.user is not None
+            or parsed_endpoint.password is not None
+            or parsed_endpoint.path not in {"", "/"}
+            or parsed_endpoint.query_string
+            or parsed_endpoint.fragment
+        ):
+            raise ValueError("invalid_config")
+
+        discovery_url = str(parsed_endpoint.with_path("/json/version"))
+        try:
+            timeout = aiohttp.ClientTimeout(total=self._remaining_attach_seconds())
+            async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
+                async with session.get(discovery_url, allow_redirects=False) as response:
+                    if response.status != 200 or (
+                        response.content_length is not None and response.content_length > _CDP_DISCOVERY_MAX_BYTES
+                    ):
+                        raise RuntimeError("cdp_unavailable")
+                    body = bytearray()
+                    async for chunk in response.content.iter_chunked(8192):
+                        body.extend(chunk)
+                        if len(body) > _CDP_DISCOVERY_MAX_BYTES:
+                            raise RuntimeError("cdp_unavailable")
+        except asyncio.TimeoutError:
+            raise
+        except aiohttp.ClientError as exc:
+            raise RuntimeError("cdp_unavailable") from exc
+
+        try:
+            payload = json.loads(body)
+            websocket = aiohttp.client.URL(payload["webSocketDebuggerUrl"])
+            websocket_port = websocket.explicit_port
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise RuntimeError("cdp_unavailable") from exc
+        if (
+            websocket.scheme != "ws"
+            or websocket.host != parsed_endpoint.host
+            or websocket_port != endpoint_port
+            or websocket.user is not None
+            or websocket.password is not None
+            or not websocket.path.startswith("/devtools/browser/")
+            or websocket.path == "/devtools/browser/"
+            or websocket.query_string
+            or websocket.fragment
+        ):
+            raise RuntimeError("cdp_unavailable")
+        return str(websocket)
+
+    async def _release_failed_attach(self) -> None:
+        """Release local client resources without masking an attachment failure."""
+        try:
+            await self.quit()
+        except Exception:
+            self.logger.debug("Unable to release failed external attachment")
+
     async def quit(self) -> None:
         """Close browser and release resources.
 
@@ -171,26 +323,157 @@ class PlaywrightDriver(AbstractDriver):
         so the externally supervised Obscura process is left running for
         ``parrot.mcp.obscura.ObscuraProcessManager`` to manage.
         """
-        if self._context and self._owns_context:
-            await self._context.close()
-            if self.config.record_video_dir and self._page is not None:
-                video = getattr(self._page, "video", None)
-                if video is not None:
-                    try:
-                        self.recording_path = str(await video.path())
-                    except Exception:
-                        # A recorder failure must not prevent browser/transport cleanup.
-                        self.logger.warning("Unable to retrieve session recording", exc_info=True)
-        self._context = None
-        self._owns_context = False
-        if self._browser:
-            await self._browser.close()
-            self._browser = None
-        if self._playwright:
-            await self._playwright.stop()
-            self._playwright = None
-        self._page = None
+        context = self._context
+        browser = self._browser
+        playwright = self._playwright
+        external = self._external_attached
+        self._invalidate_tab_identities("stale_tab")
+        try:
+            if context and self._owns_context and not external:
+                await context.close()
+                if self.config.record_video_dir and self._page is not None:
+                    video = getattr(self._page, "video", None)
+                    if video is not None:
+                        try:
+                            self.recording_path = str(await video.path())
+                        except Exception:
+                            # A recorder failure must not prevent browser/transport cleanup.
+                            self.logger.warning("Unable to retrieve session recording", exc_info=True)
+        finally:
+            self._context = None
+            self._owns_context = False
+            self._page = None
+            try:
+                if browser:
+                    await browser.close()
+            finally:
+                self._browser = None
+                try:
+                    if playwright:
+                        await playwright.stop()
+                finally:
+                    self._playwright = None
+                    self._external_attached = False
         self.logger.info("PlaywrightDriver closed.")
+
+    # ── External tab identity ────────────────────────────────
+
+    def enumerate_tabs(self) -> list[tuple[str, str, Any]]:
+        """Return internal (tab ID, context ID, Page) triples for live pages without focusing them."""
+        contexts = self._live_browser_contexts()
+        live_pages: list[tuple[Any, Any]] = []
+        for context in contexts:
+            for page in list(context.pages):
+                if not self._page_is_closed(page):
+                    live_pages.append((context, page))
+
+        for tab_id, (context, page, _) in list(self._tab_records.items()):
+            if not any(live_context is context and live_page is page for live_context, live_page in live_pages):
+                reason = "tab_closed" if self._page_is_closed(page) else "stale_tab"
+                self._remember_invalid_tab(tab_id, reason)
+                del self._tab_records[tab_id]
+
+        for context_id, context in list(self._context_records.items()):
+            if not any(live_context is context for live_context in contexts):
+                del self._context_records[context_id]
+
+        tabs: list[tuple[str, str, Any]] = []
+        for context, page in live_pages:
+            context_id = self._context_id_for(context)
+            tab_id = self._tab_id_for(context, page, context_id)
+            tabs.append((tab_id, context_id, page))
+        return tabs
+
+    @property
+    def browser(self) -> Any:
+        """Connected browser handle, or None."""
+        return self._browser
+
+    @property
+    def bound_page(self) -> Any:
+        """Page that driver actions currently target, or None."""
+        return self._page
+
+    def unbind_tab(self) -> None:
+        """Stop targeting any tab without closing it."""
+        self._page = self._context = None
+
+    def bind_tab(self, tab_id: str) -> Any:
+        """Bind the matching live Page and context, rejecting unknown, stale or closed targets."""
+        self.enumerate_tabs()
+        record = self._tab_records.get(tab_id)
+        if record is None:
+            reason = self._invalid_tab_ids.get(tab_id)
+            if reason is not None:
+                raise RuntimeError(reason)
+            raise ValueError("unknown_tab")
+
+        context, page, _ = record
+        if self._page_is_closed(page):
+            del self._tab_records[tab_id]
+            self._remember_invalid_tab(tab_id, "tab_closed")
+            raise RuntimeError("tab_closed")
+
+        self._context, self._page = context, page
+        self._owns_context = False
+        return page
+
+    def _live_browser_contexts(self) -> list[Any]:
+        """Return a snapshot of connected contexts or invalidate the current identity session."""
+        browser = self._browser
+        connected = browser is not None
+        if connected:
+            is_connected = getattr(browser, "is_connected", None)
+            connected = not callable(is_connected) or bool(is_connected())
+        if not connected:
+            self._invalidate_tab_identities("disconnected")
+            raise RuntimeError("disconnected")
+        return list(browser.contexts)
+
+    @staticmethod
+    def _page_is_closed(page: Any) -> bool:
+        """Return whether Playwright reports that a page is closed."""
+        is_closed = getattr(page, "is_closed", None)
+        return bool(is_closed()) if callable(is_closed) else False
+
+    def _context_id_for(self, context: Any) -> str:
+        """Return the stable opaque ID for one live BrowserContext identity."""
+        for context_id, known_context in self._context_records.items():
+            if known_context is context:
+                return context_id
+        self._context_sequence += 1
+        context_id = f"context-{self._context_sequence}"
+        self._context_records[context_id] = context
+        return context_id
+
+    def _tab_id_for(self, context: Any, page: Any, context_id: str) -> str:
+        """Return the stable opaque ID for one live Page identity."""
+        for tab_id, (known_context, known_page, _) in self._tab_records.items():
+            if known_context is context and known_page is page:
+                return tab_id
+        self._tab_sequence += 1
+        tab_id = f"tab-{self._tab_sequence}"
+        self._tab_records[tab_id] = (context, page, context_id)
+        return tab_id
+
+    def _remember_invalid_tab(self, tab_id: str, reason: str) -> None:
+        """Retain a bounded tombstone so bind can distinguish expired identities."""
+        self._invalid_tab_ids[tab_id] = reason
+        while len(self._invalid_tab_ids) > 1024:
+            self._invalid_tab_ids.pop(next(iter(self._invalid_tab_ids)))
+
+    def _invalidate_tab_identities(self, reason: str) -> None:
+        """Invalidate every current tab ID without allowing it to be reused."""
+        for tab_id in self._tab_records:
+            self._remember_invalid_tab(tab_id, reason)
+        self._tab_records.clear()
+        self._context_records.clear()
+
+    def _on_browser_disconnected(self, *_: Any) -> None:
+        """Fence selected resources immediately when the browser transport disconnects."""
+        self._invalidate_tab_identities("disconnected")
+        self._context = None
+        self._page = None
 
     # ── Navigation ───────────────────────────────────────────────
 

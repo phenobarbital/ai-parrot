@@ -1,7 +1,7 @@
 # TASK-6152: Documentation — `wiki/outputs/a2ui-system-a-and-interactions.md`
 
-**Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
-**Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
+**Feature**: FEAT-977 — A2UI catalog — the legacy-report author fidelity round 3 (catalog vocabulary)
+**Spec**: `sdd/specs/a2ui-catalog-report-fidelity.spec.md`
 **Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
@@ -17,7 +17,7 @@ already documents FEAT-950; this task adds the 1.5.0 vocabulary.
 
 ## Scope
 
-- Add a section "Catalog 1.5.0 (FEAT-977, Carlos fidelity)" covering, briefly, with one JSON snippet each:
+- Add a section "Catalog 1.5.0 (FEAT-977, the legacy-report author fidelity)" covering, briefly, with one JSON snippet each:
   `nested-grouping` open (4 levels); ratio measures and the closed `ratio-subtotals` gate; `notation`/`signDisplay`
   with the fixed compact rule (M 2 decimals, K 1 decimal, below whole; percent never compacted) and Chart `valueFormat`;
   `pointLabels`/`seriesStyles`/`colorBy`; `InfoCard` `banner`; Map `sizeField`/`colorField`; `formats.indicator` and
@@ -74,14 +74,14 @@ already documents FEAT-950; this task adds the 1.5.0 vocabulary.
 - [ ] Every snippet copied from a real fixture in `guide_examples.EXAMPLES`.
 
 ## Acceptance Criteria
-- [ ] `parrot sdd techwiki check --spec sdd/specs/a2ui-catalog-carlos-fidelity.spec.md --root .` passes.
+- [ ] `parrot sdd techwiki check --spec sdd/specs/a2ui-catalog-report-fidelity.spec.md --root .` passes.
 
 ## Validation Commands
 - `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py -q`
 
 ## Agent Instructions
-Close with `parrot sdd task close TASK-6152 a2ui-catalog-carlos-fidelity verified`.
+Close with `parrot sdd task close TASK-6152 a2ui-catalog-report-fidelity verified`.
 
 ## Completion Note
 
-Done. Added 'Catalog 1.5.0 (FEAT-977, Carlos fidelity)' to wiki/outputs/a2ui-system-a-and-interactions.md (frontmatter kept): nested-grouping open (merge ec82a7801), ratio measures + closed ratio-subtotals, notation/signDisplay + fixed compact rule + Chart valueFormat, pointLabels/seriesStyles/colorBy, InfoCard banner, Map sizeField/colorField, indicator + grouped rowClick behind closed grouped-interactions with the /$event/row contract, fixture-only examples and the guide-budget reason; one snippet each, copied from EXAMPLES. Gate table updated (nested-grouping open; ratio-subtotals and grouped-interactions closed) and the page's gate paragraph now lists the three-flag set at 1.5.0. techwiki check: 'Docs: required — ok'. test_guide + test_filterbar_gate pass. No code changed.
+Done. Added 'Catalog 1.5.0 (FEAT-977, the legacy-report author fidelity)' to wiki/outputs/a2ui-system-a-and-interactions.md (frontmatter kept): nested-grouping open (merge ec82a7801), ratio measures + closed ratio-subtotals, notation/signDisplay + fixed compact rule + Chart valueFormat, pointLabels/seriesStyles/colorBy, InfoCard banner, Map sizeField/colorField, indicator + grouped rowClick behind closed grouped-interactions with the /$event/row contract, fixture-only examples and the guide-budget reason; one snippet each, copied from EXAMPLES. Gate table updated (nested-grouping open; ratio-subtotals and grouped-interactions closed) and the page's gate paragraph now lists the three-flag set at 1.5.0. techwiki check: 'Docs: required — ok'. test_guide + test_filterbar_gate pass. No code changed.

@@ -41,6 +41,9 @@ verify work, but modifies state only on `base_branch`.
   required evidence aborts the whole command. `--force` bypasses per-task
   partial/missing evidence (Step 6) and ledger merge blockers (Step 9) —
   it never bypasses a required E2E gate (spec AC9).
+- **Acceptance (FEAT-1093):** on an index with `acceptance_contract: "required"`, this host command alone
+  first stamps the feature `completed_at`, and only after Steps 5.1 and 6.1 are clear. `--force` never
+  clears an acceptance blocker.
 
 > **CRITICAL — `/sdd-done` NEVER pushes to the `hotfix_base` and NEVER merges into it (FEAT-145, FEAT-698).**
 > It opens the PR itself in every flow, against the flow's `base_branch` — the `hotfix_base` for a
@@ -122,8 +125,8 @@ gets its own lane instead of conditionals threaded through the feature lane.
    `sdd/briefs/<slug>.index.json`. This works from inside the worktree and from the
    main repo **on any branch** — the brief lane never checks out `BASE_BRANCH` and
    never runs `git checkout` in the shared checkout.
-2. Read `base_branch` and `ledger_issue` from `sdd/briefs/<slug>.brief.md`
-   frontmatter. Set `BASE_BRANCH` accordingly and `BRANCH` to the worktree's branch.
+2. Read `base_branch` and `ledger_issue` from the frontmatter of the document the index header names in `spec`
+   (`sdd/briefs/<slug>.brief.md`, or `<slug>.plan.md` for a `/sdd-brief --plan` run). Set `BASE_BRANCH` accordingly and `BRANCH` to the worktree's branch.
 3. Verify every task in the per-brief index is `done`, then run the brief's
    `## Validation Commands` from the worktree root. Any failure aborts.
    Apply the host reconciliation and environment-error rules in Step 4.7 before verifying a required check. When `test_command` is set, run it once from the worktree root too. An outstanding or failed required check stops the brief as in Step 6.
@@ -228,7 +231,7 @@ GATE_EXIT=$?
 ```
 
 The gate reads the spec's `e2e.policy`, resolves the worktree-scoped plan at
-`sdd/state/<FEAT-ID>/e2e-plan.md`, and runs the same read-only validator the
+`sdd/tasks/e2e/<feature-slug>.md`, and runs the same read-only validator the
 Codex twin (`.agents/skills/sdd-done/SKILL.md`) consumes. Its stdout is one
 JSON object: `policy`, `status`, `gate_satisfied`, `reason_codes`, `allowed`.
 
@@ -242,7 +245,7 @@ JSON object: `policy`, `status`, `gate_satisfied`, `reason_codes`, `allowed`.
   ```
   ⚠️  Required E2E evidence is <status> for FEAT-<ID> (reason: <reason_codes>).
      /sdd-done cannot stamp, push, open a PR, merge or clean up this feature
-     until `parrot e2e verify --plan sdd/state/<FEAT-ID>/e2e-plan.md` reports
+     until `parrot e2e verify --plan sdd/tasks/e2e/<feature-slug>.md` reports
      PASS with gate_satisfied: true.
      This is NOT bypassed by --force: --force only overrides per-task
      partial/missing evidence (Step 6) and ledger merge blockers (Step 9),
@@ -401,6 +404,151 @@ Tests: <passed>/<tests> (<failed> failed) — re-run: done
      Files: src/lib/utils/export.ts ❌
 ```
 
+#### 5.1. Acceptance Check (FEAT-1093)
+
+Feature flows only: **never call `converge` for briefs or hotfixes**. Run it after the host checks
+(§4.7) and the existing gates (§4.6, §4.8), with the Step 5 classifications in hand and before any
+acceptance mutation or confirmation. It adds a gate and replaces none of the existing ones.
+
+The index header sets the policy. `acceptance_contract: "required"` **enforces** the result. Without
+the key the feature is **legacy**: print the rows and diagnostics as warnings, never apply, never
+block on any exit code, and close as before. Any other value is invalid and blocks.
+
+**Build the host input** (schema 1) from this run, outside the worktree's tracked files:
+
+```bash
+ACCEPT_DIR="${SDD_HOOKS_ARTIFACT_ROOT:-/tmp/claude-$(id -u)/sdd-hooks}/$FEAT_ID"; mkdir -p "$ACCEPT_DIR"
+INDEX="sdd/tasks/index/${FEATURE_SLUG}.json"
+# Digest used for index_sha (the parsed index) and command_sha (the argument vector).
+digest_index() { jq -cjS . "$1" | sha256sum | cut -d' ' -f1; }
+digest_command() { printf '%s\n' "$@" | jq -cjRn '[inputs]' | sha256sum | cut -d' ' -f1; }
+digest_index "$WORKTREE_PATH/$INDEX"      # index_sha, computed before any host edit
+digest_command pytest <test path> -q      # the words of one backticked Validation Command of a task
+git -C "$WORKTREE_PATH" rev-parse HEAD    # head_sha
+```
+
+Write `$ACCEPT_DIR/verification.json` with exactly these keys (arrays are explicit, even when empty):
+
+```json
+{"schema_version": 1, "feature_id": "FEAT-<ID>", "head_sha": "<full HEAD>", "index_sha": "<digest>",
+ "tasks": [{"task_id": "TASK-<NNN>", "verification": "verified", "commits": ["<full sha>"],
+            "files": ["<declared path>"],
+            "required_checks": [{"check_id": "<test id, suite or command_sha>", "outcome": "passed"}],
+            "runs": [{"task_id": "TASK-<NNN>", "head_sha": "<revision run>", "command_sha": "<digest>",
+                      "outcome": "passed", "passed": 3, "failed": 0, "errors": 0, "skipped": 0,
+                      "source": "host", "check_ids": []}]}]}
+```
+
+- One verdict for **every** task in the index, including pending ones.
+- `verification`: `verified` (✅), `partial` (a required check is outstanding or failed), `forced`, or
+  `missing` (no evidence, or declared files absent). `partial` without a `required_checks[]` entry
+  makes the input invalid.
+- `commits[]` are full local commit IDs; `files[]` are exactly the paths of the task's "Files to
+  Create / Modify".
+- `required_checks[]` come from the task's `host_deferred` lines and Validation Commands. A
+  `check_id` is the test ID or suite a `host_deferred` line names, or a command's `command_sha`.
+  `outcome` is `passed`, `failed` or `pending`.
+- Every `runs[]` entry must use a declared Validation Command of that task; any other `command_sha`
+  makes the **whole input** invalid. `outcome` is `passed`, `failed`, `timed_out` or `unavailable`;
+  `source` is `host` or `task`; counts come from the actual output. To prove a deferred test or suite,
+  run the declared command with per-test output and list the `check_id` in that run's `check_ids[]`
+  only when the output shows it ran and passed.
+- Never attribute the feature-tier re-run or a configured `test_command` result to a task. A repair
+  alone does not clear an original failure: run the original task's declared commands at HEAD too.
+- No raw output, environment or secrets.
+
+**Finish an interrupted publication first (required feature, never under `--dry-run`).** A crash between
+writing and committing leaves tracked files dirty, so `check` would only answer stale:
+
+```bash
+JOURNAL="$(git -C "$WORKTREE_PATH" rev-parse --path-format=absolute --git-common-dir)/parrot-acceptance/$FEAT_ID.json"
+jq -e '.files' "$JOURNAL" >/dev/null 2>&1 && jq -r .report_id "$JOURNAL"
+```
+
+When it prints a report ID, run the `apply` call below with that ID and `"packets": []` before `check`.
+It republishes the journaled files and pauses; show the result and stop.
+
+**Check** (read-only):
+
+```bash
+parrot sdd converge check --feature "$FEAT_ID" --worktree "$WORKTREE_PATH" --json \
+    < "$ACCEPT_DIR/verification.json" > "$ACCEPT_DIR/report.json"
+ACCEPT_EXIT=$?
+```
+
+**Present the table before any write**: every row of `rows[]` with its state, all covering tasks,
+reasons and the proposed `actions[]`, followed by `diagnostics[]`, `head_sha` and `report_id`:
+
+```
+| Criterion | State       | Tasks              | Reasons                      | Action |
+|-----------|-------------|--------------------|------------------------------|--------|
+| AC1       | evidenced   | TASK-096           | passed validation <sha>      | none   |
+| AC2       | unevidenced | TASK-097           | lacks attributable evidence  | warn   |
+| AC3       | uncovered   | —                  | No task owns this criterion. | plan_owner |
+| AC4       | failed      | TASK-098, TASK-099 | unsuccessful validation      | repair |
+```
+
+`evidenced` means the listed owners have attributable passing checks, not that the mapping is right:
+review the criterion text against the task IDs. Also write these rows, the warnings, the evaluated
+HEAD, the `report_id` and the evidence references as a `## Acceptance` section to
+`$ACCEPT_DIR/acceptance.md`. **`--dry-run` ends here**: no apply, IDs, issues or round counting.
+
+| `ACCEPT_EXIT` (required feature) | Meaning | Action |
+|---|---|---|
+| `0` | clear, possibly with `unevidenced` warnings | record a passed recheck (below), continue to Step 6; recheck in 6.1 |
+| `1` | actionable gaps | apply (below), then stop |
+| `2` | invalid input or mapping | no writes; report the diagnostics, stop, correct and rerun |
+| `3` | stale HEAD, index, spec mapping or dirty tracked files | no writes; rebuild the input from a fresh verification |
+
+**Exits 1, 2 and 3 block the release, even with `--force`.** A blocked run never pushes the feature,
+opens a PR, stamps completion or removes the worktree. Before stopping, run the `on_failure` hooks
+(non-blocking, exit code ignored): `write_hook_context "acceptance check blocked"; parrot sdd closeout run --event on_failure --context "$HOOKS_DIR/context.json" --root "$WORKTREE_PATH" || true`
+
+**Record a passed recheck (exit 0, required feature, never under `--dry-run`).** `check` writes nothing,
+so a repaired failure stays open in `acceptance_rounds` until `apply` records it:
+
+```bash
+jq '[.acceptance_rounds // [] | group_by(.obligation_key)[] | last | select(.outcome != "passed")] | length' \
+    "$WORKTREE_PATH/$INDEX"
+```
+
+On a nonzero count with `completed_at` unset, run the `apply` call below with `"packets": []` and this
+report ID. It commits only the recheck events (`paused`, no `task_ids`). That commit moves HEAD, so run
+the declared commands again, rebuild the input and check once more before continuing. If `apply` answers
+`No blocked plan to apply.`, nothing could be recorded: keep it as a warning and continue.
+
+**Apply (exit 1, never under `--dry-run`)** needs no confirmation. Write
+`$ACCEPT_DIR/apply.json` as `{"verification": <the same input>, "packets": [...]}`, then:
+
+```bash
+REPORT_ID=$(jq -r '.report_id' "$ACCEPT_DIR/report.json")
+parrot sdd converge apply --feature "$FEAT_ID" --worktree "$WORKTREE_PATH" \
+    --base-checkout "$MAIN_ROOT" --report-id "$REPORT_ID" --json < "$ACCEPT_DIR/apply.json"
+```
+
+- `--base-checkout` is a clean checkout of the index's `base_branch`, not the feature worktree; ID
+  reservation runs there. If it is dirty or on another branch, report that and stop.
+- A packet is `{"obligation_key", "title", "task_markdown", "depends_on": []}`, one per obligation
+  that needs a **new** task (the writer reuses open work by itself). Send `packets: []` first when
+  unsure: a `missing` list names the keys to supply, with nothing reserved. Send that second call
+  with the same report ID.
+- Build packets only from approved sources, following the `/sdd-task` rules. `task_markdown` starts
+  with a `# ` title line and has nonempty `## Files to Create / Modify`,
+  `## Implementation Blueprint`, `## Acceptance Criteria` (one `Covers:` line) and
+  `## Validation Commands`. Paths come from the spec or the original task; commands are the original
+  task's or a `pytest` call scoped to the spec's test operands. Never derive a command from criterion
+  prose, and never name a protected path. If the sources cannot support a complete task, name the
+  missing scope and stop.
+
+Show the JSON result and stop, whatever it says:
+
+| `disposition` | What to show |
+|---|---|
+| `paused` | `task_ids` (created and reused); implement them with `/sdd-start <TASK-ID>` in the feature worktree, then rerun `/sdd-done FEAT-<ID>` |
+| `escalated` | two unsuccessful rounds: the `escalated` keys and `task_ids`; a human decides, no further tasks |
+| `routed` | the feature was already completed and is unchanged: `issue_ids`; hand off with `/sdd-fix <issue-id>` |
+| `stale`, `invalid`, `failed` | the `message`, plus `journal` / `task_ids` / `missing` for reconciliation; never retry an uncertain reservation or filing |
+
 ### 6. Confirm
 If all tasks are ✅ VERIFIED:
 ```
@@ -418,7 +566,23 @@ If any tasks are ⚠️ PARTIAL or ❌ NO EVIDENCE:
 **Outstanding or failed required checks.** A task closed `partial` for a deferred check stays so until the host run of that check passes; then stamp it `verified`. While one is outstanding or failed, stop before closing anything. `--force` overrides the stop but stamps those tasks `forced`, never `verified`, lists the checks in the PR body and is refused together with `--merge`.
 
 If `--dry-run`, show the report and STOP.
-If `--force`, close all tasks regardless.
+If `--force`, close all tasks regardless — except that it never passes a blocked acceptance check (Step 5.1).
+
+#### 6.1. Acceptance Recheck (FEAT-1093)
+
+Required features only. After confirmation and **immediately before Step 7 changes anything**, run the
+check again on the identical input and compare the report IDs:
+
+```bash
+parrot sdd converge check --feature "$FEAT_ID" --worktree "$WORKTREE_PATH" --json \
+    < "$ACCEPT_DIR/verification.json" > "$ACCEPT_DIR/recheck.json"
+RECHECK_EXIT=$?
+[[ $RECHECK_EXIT -eq 0 && "$(jq -r .report_id "$ACCEPT_DIR/recheck.json")" == "$(jq -r .report_id "$ACCEPT_DIR/report.json")" ]] \
+    || { echo "⚠️  Acceptance changed after confirmation (exit $RECHECK_EXIT). Nothing was stamped."; exit 1; }
+```
+
+A nonzero exit or a different ID voids the confirmation: stop and start again from verification.
+Any implementation change after the evaluated HEAD needs a new check.
 
 ### 7. Close & Stamp Verification (on feature branch)
 
@@ -472,9 +636,15 @@ done
 # --merge: the PR flow previously had no sweep at all.
 (cd "$WORKTREE_PATH" && parrot sdd task heal "$FEATURE_SLUG")
 
-# Stamp feature-level completed_at if all tasks are done.
+# Required acceptance only (after a clear 6.1): a task the accepted report took as `verified` is done.
+jq '
+  if .acceptance_contract == "required"
+  then (.tasks[] | select(.verification == "verified") | .status) = "done" else . end
+' "$WORKTREE_PATH/$INDEX" > tmp && mv tmp "$WORKTREE_PATH/$INDEX"
+
+# Stamp feature-level completed_at if all tasks are done; an earlier timestamp is preserved.
 jq --arg now "$NOW" '
-  if all(.tasks[]; .status == "done") then .completed_at = $now else . end
+  if all(.tasks[]; .status == "done") then .completed_at //= $now else . end
 ' "$WORKTREE_PATH/$INDEX" > tmp && mv tmp "$WORKTREE_PATH/$INDEX"
 
 # Sync is advisory. Export runs in the feature worktree and returns one newly-created shared definition path.
@@ -637,6 +807,11 @@ Pending delivery does NOT undo the code PR; it blocks Step 11 cleanup only.
 push (Step 8). The PR flow below opens the PR against `$HOTFIX_BASE` itself; merging it is the
 human act, and a sync-down automation (if you run one) propagates it afterwards (`--sync-down` is the fallback).
 
+**Acceptance (FEAT-1093):** the PR body carries `acceptance.md` from Step 5.1 (criterion table, warnings,
+evaluated HEAD). Commits after that HEAD may only be closeout metadata under `sdd/`: if
+`git -C <worktree-path> diff --name-only <evaluated-head> HEAD` lists anything else, stop and run
+`/sdd-done` again. State in the PR that later commits are closeout metadata.
+
 **Both lanes — default: open a PR against `$BASE_BRANCH`:**
 
 Unless `--merge` is passed, push the feature branch and open a PR against
@@ -661,6 +836,7 @@ gh pr create \
 <N>/<total> tasks verified.
 
 $(cat "$TEST_REPORT_MD" 2>/dev/null)
+$(cat "$ACCEPT_DIR/acceptance.md" 2>/dev/null)
 ${EVIDENCE_MD:+$EVIDENCE_MD}
 
 ---
@@ -677,6 +853,9 @@ If `gh` is missing, unauthenticated, or fails, fail closed: keep the worktree an
     # --body-file only when the rendered report is present (it may be unset in a fresh shell)
     BODY=(--body "_Closed by /sdd-done_")
     [ -s "$TEST_REPORT_MD" ] && BODY=(--body-file "$TEST_REPORT_MD")
+    # Keep the acceptance section: join both files into one body.
+    ACCEPT_MD="${SDD_HOOKS_ARTIFACT_ROOT:-/tmp/claude-$(id -u)/sdd-hooks}/FEAT-<ID>/acceptance.md"
+    if [ -s "$ACCEPT_MD" ]; then cat "$TEST_REPORT_MD" "$ACCEPT_MD" > "$ACCEPT_MD.body" 2>/dev/null; BODY=(--body-file "$ACCEPT_MD.body"); fi
     gh pr create --base "$BASE_BRANCH" --head "$BRANCH" \
       --title "feat(<feature-slug>): FEAT-<ID> — <title>" "${BODY[@]}"
 ```
@@ -906,6 +1085,10 @@ else
     if git -C "$WT" status --porcelain | grep -q '^[^?]'; then
         echo "⚠️  Worktree has uncommitted changes to tracked files — not removing it."
     else
+        # FEAT closeouts only, while execution journals are still available. Report kept branches and reasons.
+        if [[ "$FEAT_ID" =~ ^FEAT-[0-9]+$ ]]; then
+            parrot sdd closeout prune-branches "$FEAT_ID" --root "$WT" --apply || echo "⚠️  Coder branch cleanup pending"
+        fi
         LEFTOVERS="${SDD_HOOKS_ARTIFACT_ROOT:-/tmp/claude-$(id -u)/sdd-hooks}/$FEAT_ID/worktree-leftovers"
         git -C "$WT" ls-files --others --exclude-standard -z | while IFS= read -r -d '' f; do
             mkdir -p "$LEFTOVERS/$(dirname "$f")" && mv "$WT/$f" "$LEFTOVERS/$f"
@@ -915,6 +1098,8 @@ else
     fi
 fi
 ```
+The helper checks verified task tips against the pushed feature and base refs. Report its counts and reasons
+in Step 12. Never force-delete retained branches or run the helper on a brief or during `--dry-run`.
 The removal runs ONLY inside the `else` above, i.e. when both delivery passes exited 0 and nothing is pending.
 This also works with `IN_WORKTREE=1` (git allows removing the current
 worktree, and the sandbox binds `$WORKTREES_DIR` writable), but the shell's
@@ -951,6 +1136,7 @@ Index updated and committed.
 Branch pushed: feat-<ID>-<slug>
 PR opened: feat-<ID>-<slug> → <BASE_BRANCH>  <PR-URL>
 E2E: <policy> — <status>
+Acceptance: <evidenced>/<total> evidenced, <n> warnings at <HEAD> (or: legacy, advisory)
 Hooks: pre_pr <n pass / m fail>, post_pr <n pass / m fail, or skipped (--dry-run)>
 Hook evidence: <absolute artifact paths from §4.8 evidence_md, or none>
 Worktree removed: .parrot/worktrees/feat-<ID>-<slug>
@@ -969,6 +1155,7 @@ Index updated and committed.
 Branch pushed: feat-<ID>-<slug>
 Merged into <BASE_BRANCH>: feat-<ID>-<slug> ✅
 E2E: <policy> — <status>
+Acceptance: <evidenced>/<total> evidenced, <n> warnings at <HEAD> (or: legacy, advisory)
 Hooks: pre_pr <n pass / m fail>, post_pr <n pass / m fail, or skipped (--dry-run)>
 Hook evidence: <absolute artifact paths from §4.8 evidence_md, or none>
 Worktree removed: .parrot/worktrees/feat-<ID>-<slug>
@@ -996,6 +1183,6 @@ Worktree cleaned up. Feature branch deleted.
 - Completed tasks: `sdd/tasks/completed/` (on `<base_branch>`)
 - Frontmatter parser: `parrot.sdd.scripts.sdd_meta`
 - SDD methodology: `sdd/WORKFLOW.md`
-- E2E plan (FEAT-581): `sdd/state/<FEAT-ID>/e2e-plan.md` (in the worktree);
+- E2E plan (FEAT-581): `sdd/tasks/e2e/<feature-slug>.md` (in the worktree);
   validator: `parrot e2e verify --plan <path>` (`ai-parrot-server`, optional
   install)

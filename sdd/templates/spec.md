@@ -12,7 +12,7 @@ projects: []
 tags: []
 # e2e: optional deterministic-E2E-gate policy metadata (FEAT-581). Absent
 #   entirely (the default for every spec written before this feature) means
-#   the generated e2e-plan.md's policy defaults to `optional` when loaded.
+#   the generated E2E plan's policy defaults to `optional` when loaded.
 #   `policy` MUST be exactly `required`, `optional` or `none` — an
 #   unrecognized value fails plan loading closed, it is never coerced to a
 #   default. `scenario_ids` are the plan's stable `ScenarioSpec.id` values,
@@ -215,7 +215,7 @@ markers: none
 >     - kind: cargo
 >       crate: <crate dir or package>
 >     - kind: parrot-e2e
->       plan: sdd/state/FEAT-<NNN>/e2e-plan.md   # merge/feature tiers only — never task
+>       plan: sdd/tasks/e2e/<feature-slug>.md   # merge/feature tiers only — never task
 
 ### Test Data / Fixtures
 ```python
@@ -247,7 +247,7 @@ def sample_config():
   a real provider under explicit `PARROT_TEST_REAL_LLM=1` opt-in and a
   request budget; exploratory scenarios declare no node IDs and can never
   be `required`.
-- **Generated plan**: the complete `e2e-plan.md` frontmatter
+- **Generated plan**: the complete `sdd/tasks/e2e/<feature-slug>.md` frontmatter
   (`schema_version`, `feature_id`, `spec_path`, `policy`, `targets`,
   `scenarios`, `budget`, `run_timeout_s`) is produced during task
   decomposition once node IDs are frozen — do not fabricate concrete node
@@ -262,24 +262,26 @@ def sample_config():
 Validation commands (exact node IDs supplied by the generated plan):
 ```bash
 pytest <package>/tests/unit/e2e/ -q
-PARROT_TEST_E2E=1 parrot e2e run --plan <path-to-generated>/e2e-plan.md
-parrot e2e verify --plan <path-to-generated>/e2e-plan.md
+PARROT_TEST_E2E=1 parrot e2e run --plan sdd/tasks/e2e/<feature-slug>.md
+parrot e2e verify --plan sdd/tasks/e2e/<feature-slug>.md
 ```
 
 ---
 
 ## 5. Acceptance Criteria
 
-> This feature is complete when ALL of the following are true:
+> This feature is complete when ALL of the following are true.
+> Number every criterion (`AC1`, `AC2`, ...) and write one observable statement each. The ID sits in bold
+> before the statement, outside the checkbox brackets. IDs are stable: keep them when you revise or reorder,
+> never reuse a removed one. Task `Covers:` lines refer to these IDs. Replace the three examples `AC1`-`AC3` and keep `AC4`.
+> Where they apply, add numbered criteria for passing tests, the §10 documentation pages
+> (`parrot sdd techwiki check`), no breaking change to existing public API and performance thresholds.
 
-- [ ] All unit tests pass (`pytest tests/unit/ -v`)
-- [ ] All integration tests pass (`pytest tests/integration/ -v`)
-- [ ] Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`)
-- [ ] No breaking changes to existing public API
-- [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
-      and §7 External Dependencies (the §3 Necessity Ladder holds)
-- [ ] Performance benchmark: <metric> within <threshold>
-- [ ] Criterion N
+- [ ] **AC1** Exporting an empty selection emits one CSV header row.
+- [ ] **AC2** Exporting one selected record emits the header and exactly one data row.
+- [ ] **AC3** An unreadable source reports an error and leaves the destination unchanged.
+- [ ] **AC4** No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
+      and §7 External Dependencies (the §3 Necessity Ladder holds).
 
 ---
 

@@ -29,7 +29,7 @@ from ..core.schema import (
 from ..core.snippets import SnippetBundle
 from ..core.style import StyleSchema
 from ..core.types import FieldType, LocalizedString
-from .base import AbstractFormRenderer, FallbackRenderer, FieldRenderer
+from .base import AbstractFormRenderer, FallbackRenderer, FieldRenderer, ensure_repeat_supported
 from .fields.audio import AudioFieldRenderer
 from .worker_bridge import render_worker_boot_block
 
@@ -426,6 +426,7 @@ class HTML5Renderer(AbstractFormRenderer):
             (SELECT/MULTI_SELECT/ARRAY), byte-identical to the same field
             without ``relation``. Only ``JsonSchemaRenderer`` surfaces it.
         """
+        ensure_repeat_supported(form, "HTML")
         style = style or StyleSchema()
         prefilled = prefilled or {}
         errors = errors or {}

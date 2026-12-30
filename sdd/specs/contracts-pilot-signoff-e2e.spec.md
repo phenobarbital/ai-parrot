@@ -187,7 +187,7 @@ recording dispositions.
 The E2E plan and synthetic contract fixtures for deterministic testing.
 
 **Files:**
-- CREATE `sdd/state/FEAT-815/e2e-plan.md` — E2E plan with three scenarios
+- CREATE `sdd/tasks/e2e/contracts-pilot-signoff-e2e.md` — E2E plan with three scenarios
 - CREATE `packages/ai-parrot/tests/e2e/contracts/conftest.py`
   — synthetic catalog fixtures (no real contract text)
 - CREATE `packages/ai-parrot/tests/e2e/contracts/__init__.py`
@@ -287,7 +287,7 @@ markers: none
   produces graph nodes from synthetic contract.
 - [ ] AC7: E2E scenario `contracts-card-lookup` passes: lookup returns
   correct citation for a published synthetic contract.
-- [ ] AC8: `parrot e2e verify --plan sdd/state/FEAT-815/e2e-plan.md` reports
+- [ ] AC8: `parrot e2e verify --plan sdd/tasks/e2e/contracts-pilot-signoff-e2e.md` reports
   `gate_satisfied: true` with all three scenarios passing.
 - [ ] AC9: `wiki/knowledge/contracts-pilot-acceptance.md` updated with
   signoff results (or placeholder noting pending).
@@ -338,7 +338,7 @@ from parrot.e2e.runner import run_plan  # packages/ai-parrot-server/src/parrot/e
 |---|---|---|---|
 | `packages/ai-parrot/src/parrot/knowledge/contracts/pilot.py` | CREATE | — | — |
 | `packages/ai-parrot/src/parrot/sdd/scripts/contracts_pilot.py` | CREATE | — | — |
-| `sdd/state/FEAT-815/e2e-plan.md` | CREATE | — | — |
+| `sdd/tasks/e2e/contracts-pilot-signoff-e2e.md` | CREATE | — | — |
 | `sdd/state/FEAT-815/case_matrix_template.yaml` | CREATE | — | — |
 | `packages/ai-parrot/tests/e2e/contracts/conftest.py` | CREATE | — | — |
 | `packages/ai-parrot/tests/e2e/contracts/test_catalog_roundtrip.py` | CREATE | — | — |

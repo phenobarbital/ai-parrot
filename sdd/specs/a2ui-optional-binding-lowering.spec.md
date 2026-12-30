@@ -10,7 +10,7 @@ base_branch: dev
 
 **Feature ID**: FEAT-499
 **Date**: 2026-09-02
-**Author**: Jesus Lara (with Claude)
+**Author**: the maintainers (with Claude)
 **Status**: approved
 **Target version**: next minor
 
@@ -466,13 +466,13 @@ None. No new packages.
 
 - [x] Should lowering propagate the **whole** `metadata.extensions` from
       parent to lowered children, or only the `parrot_optional` key?
-      — *Resolved by Jesus Lara*: "yes" — propagate the **whole**
+      — *Resolved by the maintainers*: "yes" — propagate the **whole**
       `metadata.extensions` mapping (the first alternative, and the one
       described as simpler and more future-proof for other `parrot_*`
       hints). Child's own key wins on a collision. Routed into §2
       Overview, §3 Module 1, §5 and §7.
 - [x] What status code should a failed HTML render return — `422` or
-      `500`? — *Resolved by Jesus Lara*: "let's use a 4xx error instead
+      `500`? — *Resolved by the maintainers*: "let's use a 4xx error instead
       5xx error" ⇒ **422**, the only 4xx candidate on the table and the one
       `_refresh` already uses for every non-`data` stage. Routed into §2
       Overview, §3 Module 2 and §5.
@@ -486,4 +486,4 @@ None. No new packages.
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-09-02 | Jesus Lara + Claude | Initial draft from the FinanceReporter/A2UI compatibility review |
+| 0.1 | 2026-09-02 | the maintainers + Claude | Initial draft from the FinanceReporter/A2UI compatibility review |

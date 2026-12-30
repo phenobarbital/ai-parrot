@@ -166,7 +166,7 @@ def unwrap_legacy_envelope(
         ValueError: If the envelope is missing, unsupported, or its context
             does not match the row.
     """
-    import orjson  # local import: only the migrator needs it
+    import meteorjson as orjson  # local import: only the migrator needs it
 
     payload = orjson.loads(plaintext)
     if (

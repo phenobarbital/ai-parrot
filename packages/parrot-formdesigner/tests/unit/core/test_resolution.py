@@ -14,7 +14,9 @@ from parrot_formdesigner.core.constraints import (
     FieldCondition,
     PostDependency,
 )
+from parrot_formdesigner.core.repeat import RepeatConfig
 from parrot_formdesigner.core.resolution import (
+    find_count_field,
     find_field_by_uid,
     resolve_answer,
     resolve_rule_references,
@@ -316,3 +318,54 @@ def test_a_context_condition_in_a_group_needs_no_field_reference():
     resolve_rule_references(form)   # must not raise
 
     assert form.sections[0].fields[0].depends_on.groups[0].conditions[0].field_uid is None
+
+
+def _loop_form(repeat: RepeatConfig) -> FormSchema:
+    """A number question followed by the Loop it drives."""
+    item = _field("item")
+    template = _field("sale", field_type=FieldType.GROUP, children=[item])
+    loop = _field("sales", field_type=FieldType.ARRAY, item_template=template, repeat=repeat)
+    count = _field("sales_count", field_type=FieldType.INTEGER)
+    return _form([FormSection(section_id="s", fields=[count, loop])])
+
+
+def test_count_field_resolved_and_idempotent():
+    form = _loop_form(RepeatConfig(mode="number", count_field_id="sales_count"))
+    count, loop = form.sections[0].fields
+    resolve_rule_references(form)
+    assert loop.repeat.count_field_uid == count.field_uid
+    first = form.model_dump()
+    resolve_rule_references(form)
+    assert form.model_dump() == first
+
+
+@pytest.mark.parametrize("repeat", [{"count_field_id": "nope"}, {"count_field_uid": uuid.uuid4()}])
+def test_count_field_unknown_reference_raises(repeat: dict):
+    form = _loop_form(RepeatConfig(mode="number", **repeat))
+    with pytest.raises(ValueError, match="'sales': repeat count field"):
+        resolve_rule_references(form)
+
+
+def test_count_field_survives_rename():
+    form = _loop_form(RepeatConfig(mode="number", count_field_id="sales_count"))
+    count, loop = form.sections[0].fields
+    resolve_rule_references(form)
+    count.field_id = "how_many"
+    resolve_rule_references(form)
+    assert find_count_field(form, loop) is count
+
+
+def test_find_count_field_unresolved_form():
+    form = _loop_form(RepeatConfig(mode="number", count_field_id="sales_count"))
+    count, loop = form.sections[0].fields
+    assert loop.repeat.count_field_uid is None
+    assert find_count_field(form, loop) is count
+
+
+def test_find_count_field_absent():
+    form = _loop_form(RepeatConfig(mode="number", count_field_id="nope"))
+    count, loop = form.sections[0].fields
+    assert find_count_field(form, loop) is None
+    loop.repeat = RepeatConfig()
+    assert find_count_field(form, loop) is None
+    assert find_count_field(form, count) is None

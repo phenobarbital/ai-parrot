@@ -23,7 +23,20 @@
           "packages/ai-parrot/tests/knowledge/wiki/test_guarded_issue_resolution.py",
           "packages/ai-parrot/tests/knowledge/wiki/test_ledger_outbox_integration.py",
           "packages/ai-parrot/tests/sdd/test_scripts_closeout_helpers.py",
-          "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py"
+          "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py",
+          "tests/sdd_scripts/test_sdd_done_brief_contract.py",
+          "tests/sdd_scripts/test_sdd_brief_command_contract.py",
+          "tests/sdd/test_ledger_workflow_twins.py",
+          "packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py",
+          "packages/ai-parrot/tests/sdd/test_acceptance_workflow.py",
+          "tests/sdd/test_sdd_fix_docs.py",
+          "tests/sdd/test_codex_sdd_sync.py",
+          "tests/sdd_scripts/test_sdd_brief_twin_contract.py",
+          "tests/sdd_scripts/test_sdd_worker_brief_contract.py",
+          "tests/sdd_scripts/test_e2e_closeout_contract.py",
+          "tests/sdd_scripts/test_check_asset_sync.py",
+          "packages/ai-parrot/tests/sdd/test_worktree_signing.py",
+          "tests/sdd_scripts/test_worktree_push_protection.py"
         ],
         "settings": {
           "markers": ""
@@ -34,8 +47,10 @@
         ]
       }
     ],
-    "digest": "sha256:9d64c9c0ae5e838866c29128a0d2f47d80c76182c7b78079dcf22dda4fc01785"
+    "digest": "sha256:a7d0059042a1efff550e17177870ebc17aed83b889a6910683a89b7f576cac2b"
   },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "32d11753866ebfdc77fe75740acfaf48266f250464fb827b3eb3ca186870c97a",
   "tasks": [
     {
       "id": "TASK-6467",
@@ -53,7 +68,10 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6467-ledger-closure-models.md"
+      "file": "sdd/tasks/active/TASK-6467-ledger-closure-models.md",
+      "acceptance_criteria": [
+        "AC6"
+      ]
     },
     {
       "id": "TASK-6468",
@@ -73,7 +91,14 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6468-ledger-resolution-planning.md"
+      "file": "sdd/tasks/active/TASK-6468-ledger-resolution-planning.md",
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC4",
+        "AC12"
+      ]
     },
     {
       "id": "TASK-6469",
@@ -93,7 +118,12 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6469-ledger-closure-storage.md"
+      "file": "sdd/tasks/active/TASK-6469-ledger-closure-storage.md",
+      "acceptance_criteria": [
+        "AC5",
+        "AC6",
+        "AC7"
+      ]
     },
     {
       "id": "TASK-6470",
@@ -113,7 +143,13 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6470-ledger-guarded-transitions.md"
+      "file": "sdd/tasks/active/TASK-6470-ledger-guarded-transitions.md",
+      "acceptance_criteria": [
+        "AC8",
+        "AC9",
+        "AC10",
+        "AC11"
+      ]
     },
     {
       "id": "TASK-6471",
@@ -135,7 +171,18 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6471-ledger-closure-coordinator.md"
+      "file": "sdd/tasks/active/TASK-6471-ledger-closure-coordinator.md",
+      "acceptance_criteria": [
+        "AC3",
+        "AC4",
+        "AC5",
+        "AC12",
+        "AC13",
+        "AC14",
+        "AC15",
+        "AC16",
+        "AC23"
+      ]
     },
     {
       "id": "TASK-6472",
@@ -155,7 +202,10 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6472-ledger-closure-cli.md"
+      "file": "sdd/tasks/active/TASK-6472-ledger-closure-cli.md",
+      "acceptance_criteria": [
+        "AC17"
+      ]
     },
     {
       "id": "TASK-6473",
@@ -175,7 +225,14 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6473-ledger-claim-recovery.md"
+      "file": "sdd/tasks/active/TASK-6473-ledger-claim-recovery.md",
+      "acceptance_criteria": [
+        "AC17",
+        "AC18",
+        "AC19",
+        "AC20",
+        "AC21"
+      ]
     },
     {
       "id": "TASK-6474",
@@ -191,11 +248,22 @@
         "TASK-6473"
       ],
       "parallel": true,
-      "parallelism_notes": "Consumes the complete nine-action CLI from TASK-6473 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and its dependency APIs; owns only the 22 workflow/worker documents and packaged twins.",
+      "parallelism_notes": "Consumes the complete nine-action CLI from TASK-6473 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and its dependency APIs; owns only the 22 workflow/worker documents and packaged twins (four of them host-applied from a host session) and the four document-contract tests that pin their text.",
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6474-ledger-closure-workflow-wiring.md"
+      "file": "sdd/tasks/active/TASK-6474-ledger-closure-workflow-wiring.md",
+      "acceptance_criteria": [
+        "AC12",
+        "AC13",
+        "AC14",
+        "AC18",
+        "AC19",
+        "AC20",
+        "AC21",
+        "AC22",
+        "AC23"
+      ]
     },
     {
       "id": "TASK-6475",
@@ -215,7 +283,20 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6475-ledger-closure-workflow-regressions.md"
+      "file": "sdd/tasks/active/TASK-6475-ledger-closure-workflow-regressions.md",
+      "acceptance_criteria": [
+        "AC2",
+        "AC4",
+        "AC12",
+        "AC13",
+        "AC14",
+        "AC19",
+        "AC20",
+        "AC21",
+        "AC22",
+        "AC23",
+        "AC24"
+      ]
     },
     {
       "id": "TASK-6476",
@@ -243,7 +324,11 @@
       "assigned_to": null,
       "started_at": null,
       "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6476-ledger-closure-documentation.md"
+      "file": "sdd/tasks/active/TASK-6476-ledger-closure-documentation.md",
+      "acceptance_criteria": [
+        "AC17",
+        "AC24"
+      ]
     }
   ]
 }

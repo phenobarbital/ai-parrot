@@ -12,6 +12,8 @@
 
 Implement the bounded deliverable for spec §2–§4, modules M6. The incident involved claims remaining assigned after work completed; correctness requires explicit evidence, integration proof and safe ownership transitions.
 
+**Host-applied files.** `.claude/commands/sdd-done.md`, `.claude/commands/sdd-fix.md`, `.claude/commands/sdd-brief.md` and `.claude/agents/sdd-worker.md` are protected (`packages/ai-parrot/src/parrot/flows/dev_loop/protected_paths.py`), so they are not in the table below: a coder may not change them. The twins and packaged copies must match them and the tests compare them, so do the whole task from one host session (`/sdd-start TASK-6474`), not from a dispatched coder. A worker implementing the feature stops before this task and reports it as pending host work. Verification of the host edits: this task's Validation Commands.
+
 ## Scope
 
 **Ladder**: R2 · reuses Existing fix/done/brief/worker workflows; verified: `.claude/commands/sdd-done.md:6` and §6 edit sites · serves G6, AC22–AC24 · est. 100 LOC for M6 (shared across its subtasks).
@@ -20,18 +22,18 @@ Implement the bounded deliverable for spec §2–§4, modules M6. The incident i
 - Use revision-bound bindings, explicit assertions, prepare/confirm/retry and guarded release consistently.
 - Remove automatic force/pre-push closes and old actor-only release recipes from automatic paths; preserve explicit manual guidance where applicable.
 - Keep required review/E2E/hotfix/outbox/cleanup policies and host-only publishing intact.
+- Preserve the FEAT-1093 acceptance steps of `/sdd-done` (Steps 5.1, 6.1 and the Step 7 stamps): plan and prepare run after a clear acceptance check on the final HEAD, and never stamp or bypass acceptance.
+- Apply the binding, assertion and closure rules to the FEAT-1092 plan lane (`/sdd-brief --plan`, delegated and inline), including voluntary withdrawal on *Cancel*.
+- Update the four existing document-contract tests that pin the replaced text; keep their coverage and every unrelated assertion.
 
-**NOT in scope**: any file outside the table, undeclared public APIs, dependencies, scheduler/TTL services, automatic source merges, or live ledger reconciliation.
+**NOT in scope**: any file outside the table and the four host-applied files, undeclared public APIs, dependencies, scheduler/TTL services, automatic source merges, or live ledger reconciliation.
 
 ## Files to Create / Modify
 
 | File | Action | Description |
 |---|---|---|
-| `.claude/commands/sdd-done.md` | MODIFY | Scoped update described in its blueprint |
 | `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md` | MODIFY | Scoped update described in its blueprint |
-| `.claude/commands/sdd-fix.md` | MODIFY | Scoped update described in its blueprint |
 | `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md` | MODIFY | Scoped update described in its blueprint |
-| `.claude/commands/sdd-brief.md` | MODIFY | Scoped update described in its blueprint |
 | `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-brief.md` | MODIFY | Scoped update described in its blueprint |
 | `.agent/workflows/sdd-done.md` | MODIFY | Scoped update described in its blueprint |
 | `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md` | MODIFY | Scoped update described in its blueprint |
@@ -45,14 +47,17 @@ Implement the bounded deliverable for spec §2–§4, modules M6. The incident i
 | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md` | MODIFY | Scoped update described in its blueprint |
 | `.agents/skills/sdd-brief/SKILL.md` | MODIFY | Scoped update described in its blueprint |
 | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-brief/SKILL.md` | MODIFY | Scoped update described in its blueprint |
-| `.claude/agents/sdd-worker.md` | MODIFY | Scoped update described in its blueprint |
 | `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md` | MODIFY | Scoped update described in its blueprint |
 | `.codex/agents/sdd-worker.toml` | MODIFY | Scoped update described in its blueprint |
 | `packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml` | MODIFY | Scoped update described in its blueprint |
+| `tests/sdd_scripts/test_sdd_done_brief_contract.py` | MODIFY | Pins the `--dry-run`, "Before any push", `ledger unclaim` and `--resolved-by` close text of /sdd-done |
+| `tests/sdd_scripts/test_sdd_brief_command_contract.py` | MODIFY | Pins `claim_actor: agent:sdd-brief` |
+| `tests/sdd/test_ledger_workflow_twins.py` | MODIFY | Pins `ledger close`, `--resolved-by`, "two keys" and `ledger unclaim` in every /sdd-fix twin |
+| `packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py` | MODIFY | Pins the two-key and `ledger unclaim <issue-id>` rules of /sdd-fix |
 
 ## Codebase Contract (Anti-Hallucination)
 
-Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`; signatures, anchors and their line numbers re-verified on 2026-12-30 at `adab4527eb746ffc4eca9d1e5302fbd7941a8245`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
 
 ### Verified Imports
 
@@ -78,23 +83,11 @@ No runtime symbols are imported. Existing document anchors and template usage ar
   "schema_version": 1,
   "targets": [
     {
-      "path": ".claude/commands/sdd-done.md",
-      "action": "MODIFY"
-    },
-    {
       "path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md",
       "action": "MODIFY"
     },
     {
-      "path": ".claude/commands/sdd-fix.md",
-      "action": "MODIFY"
-    },
-    {
       "path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md",
-      "action": "MODIFY"
-    },
-    {
-      "path": ".claude/commands/sdd-brief.md",
       "action": "MODIFY"
     },
     {
@@ -150,10 +143,6 @@ No runtime symbols are imported. Existing document anchors and template usage ar
       "action": "MODIFY"
     },
     {
-      "path": ".claude/agents/sdd-worker.md",
-      "action": "MODIFY"
-    },
-    {
       "path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md",
       "action": "MODIFY"
     },
@@ -164,6 +153,22 @@ No runtime symbols are imported. Existing document anchors and template usage ar
     {
       "path": "packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml",
       "action": "MODIFY"
+    },
+    {
+      "path": "tests/sdd_scripts/test_sdd_done_brief_contract.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/sdd_scripts/test_sdd_brief_command_contract.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/sdd/test_ledger_workflow_twins.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": []
@@ -172,7 +177,27 @@ No runtime symbols are imported. Existing document anchors and template usage ar
 
 ## Implementation Notes
 
-Consumes the complete nine-action CLI from TASK-6473 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and its dependency APIs; owns only the 22 workflow/worker documents and packaged twins.
+**Required ordering for every source and installed copy (§2).**
+
+- For an inline fast fix, choose a fresh UUID before binding, with execution key `inline:<run_id>`.
+  Exclusively create the ignored worktree file `sdd/state/.brief/<run_id>/closure.index.json` under
+  real directories with `type: inline`, `feature_id: inline:<run_id>`, `base_branch`, `claim_actor`,
+  the exact claimed `ledger_issues`, `tasks: []` and `issue_resolutions: {}`. Never stage it.
+  Pass the same path to record-resolution, plan and prepare. Run review and validation on the final
+  implementation. A PR alone leaves the operation pending. Brief and plan lanes keep their own indexes.
+- At the existing authorized pre-push step, compare HEAD around push-protection disable
+  (`worktree_push_protection.py:157`, `worktree_signing.py:225`). Stop on signing failure or unresolved
+  marker. If HEAD changed, require explicit re-attestation in the signed range, commit tracked assertion
+  updates and refresh review, validation and applicable gates including acceptance checks on that HEAD.
+  Preserve Step 7 stamps. Never rewrite an existing receipt. Prepare before pushing and compare HEAD again
+  immediately before push. Stop on drift. Restore a previously enabled guard if handing an unpushed tree
+  back to a worker. Dry runs skip mutation, including the entry retry.
+- On Cancel or pre-delegation abort, the verified running supervisor requests voluntary withdrawal for
+  each issue with the original binding. Preserve the staged plan. On refusal report the claim and blocker.
+  Never fall back to unclaim, force or reviewed-orphan. Other recovery continues through audit and
+  inactive-owner release. Do not release during launch, after handoff or over a pending closure.
+
+Consumes the complete nine-action CLI from TASK-6473 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and its dependency APIs; owns only the 22 workflow/worker documents and packaged twins (four of them host-applied) and the four document-contract tests that pin their text.
 
 Validate this task with the existing installed-helper smoke suite and a focused review of the declared command snippets. The next task adds executable source/asset and wheel regression coverage; do not modify that future test here.
 
@@ -187,14 +212,15 @@ Use the shared activated environment and `PYTHONPATH=packages/ai-parrot/src` in 
 3. Preserve host-specific frontmatter and TOML quoting — semantic parity does not require byte-identical host syntax.
 4. Review every automatic close/release and cleanup location — remove unsafe fallbacks without weakening unrelated gates.
 
-### `.claude/commands/sdd-done.md` (MODIFY)
+### `.claude/commands/sdd-done.md` (host-applied)
 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# /sdd-done — Verify, Check Blockers, Snapshot, Push, and Cleanup a Feature` (verified: .claude/commands/sdd-done.md:6)
-At host entry, run one bounded retry pass for already prepared operations:
+At host entry, skip mutation on dry-run. Otherwise retry already prepared operations once:
 parrot sdd closeout resolve-issues --action retry --root <root>
-After existing validation/review/E2E gates, plan and prepare immutable evidence:
+After existing gates and authorized signing, re-attest and revalidate any rewritten history.
+Plan and prepare the final HEAD. Check it again before push and stop on drift.
 parrot sdd closeout resolve-issues --action plan --worktree <worktree> --index <index> --base <base>
 parrot sdd closeout resolve-issues --action prepare --worktree <worktree> --index <index> --base <base> --validation-file <validation.json>
 Only after integration is observed:
@@ -213,9 +239,10 @@ Preserve advisory Jira behavior and required event-outbox/cleanup authorization 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# /sdd-done — Verify, Check Blockers, Snapshot, Push, and Cleanup a Feature` (verified: packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md:6)
-At host entry, run one bounded retry pass for already prepared operations:
+At host entry, skip mutation on dry-run. Otherwise retry already prepared operations once:
 parrot sdd closeout resolve-issues --action retry --root <root>
-After existing validation/review/E2E gates, plan and prepare immutable evidence:
+After existing gates and authorized signing, re-attest and revalidate any rewritten history.
+Plan and prepare the final HEAD. Check it again before push and stop on drift.
 parrot sdd closeout resolve-issues --action plan --worktree <worktree> --index <index> --base <base>
 parrot sdd closeout resolve-issues --action prepare --worktree <worktree> --index <index> --base <base> --validation-file <validation.json>
 Only after integration is observed:
@@ -229,18 +256,21 @@ Preserve advisory Jira behavior and required event-outbox/cleanup authorization 
 
 **Why**: Apply the same coordinator contract to this host and its packaged counterpart; retain its existing frontmatter, permissions and adaptation syntax.
 
-### `.claude/commands/sdd-fix.md` (MODIFY)
+### `.claude/commands/sdd-fix.md` (host-applied)
 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# /sdd-fix — Ledger-Driven Fix Lane` (verified: .claude/commands/sdd-fix.md:1)
+For fast inline work use the ignored closure.index.json and inline:<run_id> key specified above.
 Use a session-specific actor for claims and immediately persist its execution binding:
 parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <binding.json>
 Before delegation, persist launch_pending; after successful launch, bind the child for the same lifecycle.
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -254,13 +284,16 @@ Never automatically supply --reviewed-orphan, release across a live handoff, or 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# /sdd-fix — Ledger-Driven Fix Lane` (verified: packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md:1)
+For fast inline work use the ignored closure.index.json and inline:<run_id> key specified above.
 Use a session-specific actor for claims and immediately persist its execution binding:
 parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <binding.json>
 Before delegation, persist launch_pending; after successful launch, bind the child for the same lifecycle.
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -269,7 +302,7 @@ Never automatically supply --reviewed-orphan, release across a live handoff, or 
 
 **Why**: Apply the same coordinator contract to this host and its packaged counterpart; retain its existing frontmatter, permissions and adaptation syntax.
 
-### `.claude/commands/sdd-brief.md` (MODIFY)
+### `.claude/commands/sdd-brief.md` (host-applied)
 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
@@ -280,7 +313,9 @@ Before delegation, persist launch_pending; after successful launch, bind the chi
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -300,7 +335,9 @@ Before delegation, persist launch_pending; after successful launch, bind the chi
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -314,9 +351,10 @@ Never automatically supply --reviewed-orphan, release across a live handoff, or 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# /sdd-done — Verify, Check Blockers, Snapshot, Push, and Cleanup a Feature` (verified: .agent/workflows/sdd-done.md:5)
-At host entry, run one bounded retry pass for already prepared operations:
+At host entry, skip mutation on dry-run. Otherwise retry already prepared operations once:
 parrot sdd closeout resolve-issues --action retry --root <root>
-After existing validation/review/E2E gates, plan and prepare immutable evidence:
+After existing gates and authorized signing, re-attest and revalidate any rewritten history.
+Plan and prepare the final HEAD. Check it again before push and stop on drift.
 parrot sdd closeout resolve-issues --action plan --worktree <worktree> --index <index> --base <base>
 parrot sdd closeout resolve-issues --action prepare --worktree <worktree> --index <index> --base <base> --validation-file <validation.json>
 Only after integration is observed:
@@ -335,9 +373,10 @@ Preserve advisory Jira behavior and required event-outbox/cleanup authorization 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# /sdd-done — Verify, Check Blockers, Snapshot, Push, and Cleanup a Feature` (verified: packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md:5)
-At host entry, run one bounded retry pass for already prepared operations:
+At host entry, skip mutation on dry-run. Otherwise retry already prepared operations once:
 parrot sdd closeout resolve-issues --action retry --root <root>
-After existing validation/review/E2E gates, plan and prepare immutable evidence:
+After existing gates and authorized signing, re-attest and revalidate any rewritten history.
+Plan and prepare the final HEAD. Check it again before push and stop on drift.
 parrot sdd closeout resolve-issues --action plan --worktree <worktree> --index <index> --base <base>
 parrot sdd closeout resolve-issues --action prepare --worktree <worktree> --index <index> --base <base> --validation-file <validation.json>
 Only after integration is observed:
@@ -356,13 +395,16 @@ Preserve advisory Jira behavior and required event-outbox/cleanup authorization 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# /sdd-fix — Ledger-Driven Fix Lane` (verified: .agent/workflows/sdd-fix.md:5)
+For fast inline work use the ignored closure.index.json and inline:<run_id> key specified above.
 Use a session-specific actor for claims and immediately persist its execution binding:
 parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <binding.json>
 Before delegation, persist launch_pending; after successful launch, bind the child for the same lifecycle.
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -376,13 +418,16 @@ Never automatically supply --reviewed-orphan, release across a live handoff, or 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# /sdd-fix — Ledger-Driven Fix Lane` (verified: packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md:5)
+For fast inline work use the ignored closure.index.json and inline:<run_id> key specified above.
 Use a session-specific actor for claims and immediately persist its execution binding:
 parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <binding.json>
 Before delegation, persist launch_pending; after successful launch, bind the child for the same lifecycle.
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -402,7 +447,9 @@ Before delegation, persist launch_pending; after successful launch, bind the chi
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -422,7 +469,9 @@ Before delegation, persist launch_pending; after successful launch, bind the chi
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -436,9 +485,10 @@ Never automatically supply --reviewed-orphan, release across a live handoff, or 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# SDD Done` (verified: .agents/skills/sdd-done/SKILL.md:6)
-At host entry, run one bounded retry pass for already prepared operations:
+At host entry, skip mutation on dry-run. Otherwise retry already prepared operations once:
 parrot sdd closeout resolve-issues --action retry --root <root>
-After existing validation/review/E2E gates, plan and prepare immutable evidence:
+After existing gates and authorized signing, re-attest and revalidate any rewritten history.
+Plan and prepare the final HEAD. Check it again before push and stop on drift.
 parrot sdd closeout resolve-issues --action plan --worktree <worktree> --index <index> --base <base>
 parrot sdd closeout resolve-issues --action prepare --worktree <worktree> --index <index> --base <base> --validation-file <validation.json>
 Only after integration is observed:
@@ -457,9 +507,10 @@ Preserve advisory Jira behavior and required event-outbox/cleanup authorization 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# SDD Done` (verified: packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-done/SKILL.md:6)
-At host entry, run one bounded retry pass for already prepared operations:
+At host entry, skip mutation on dry-run. Otherwise retry already prepared operations once:
 parrot sdd closeout resolve-issues --action retry --root <root>
-After existing validation/review/E2E gates, plan and prepare immutable evidence:
+After existing gates and authorized signing, re-attest and revalidate any rewritten history.
+Plan and prepare the final HEAD. Check it again before push and stop on drift.
 parrot sdd closeout resolve-issues --action plan --worktree <worktree> --index <index> --base <base>
 parrot sdd closeout resolve-issues --action prepare --worktree <worktree> --index <index> --base <base> --validation-file <validation.json>
 Only after integration is observed:
@@ -478,13 +529,16 @@ Preserve advisory Jira behavior and required event-outbox/cleanup authorization 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# SDD Fix` (verified: .agents/skills/sdd-fix/SKILL.md:6)
+For fast inline work use the ignored closure.index.json and inline:<run_id> key specified above.
 Use a session-specific actor for claims and immediately persist its execution binding:
 parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <binding.json>
 Before delegation, persist launch_pending; after successful launch, bind the child for the same lifecycle.
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -498,13 +552,16 @@ Never automatically supply --reviewed-orphan, release across a live handoff, or 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
 # MODIFY at `# SDD Fix` (verified: packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md:6)
+For fast inline work use the ignored closure.index.json and inline:<run_id> key specified above.
 Use a session-specific actor for claims and immediately persist its execution binding:
 parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <binding.json>
 Before delegation, persist launch_pending; after successful launch, bind the child for the same lifecycle.
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -524,7 +581,9 @@ Before delegation, persist launch_pending; after successful launch, bind the chi
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -544,7 +603,9 @@ Before delegation, persist launch_pending; after successful launch, bind the chi
 Record one explicit assertion per issue, including partial/deferred outcomes:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
 Use the common prepare/confirm path for both inline and delegated work; an opened PR never closes an issue.
-For aborted/incomplete work, audit the exact ownership and use guarded explicit release only when eligible:
+For Cancel or abort before delegation, only the verified running supervisor may withdraw:
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason> --owner-binding <binding.json>
+On refusal retain the claim and report the blocker. For separate recovery, any active match blocks release:
 parrot sdd closeout resolve-issues --action audit-claims --root <root>
 parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue> --expected-revision <event> --reason <reason>
 Never automatically supply --reviewed-orphan, release across a live handoff, or bypass active-owner checks.
@@ -553,14 +614,14 @@ Never automatically supply --reviewed-orphan, release across a live handoff, or 
 
 **Why**: Apply the same coordinator contract to this host and its packaged counterpart; retain its existing frontmatter, permissions and adaptation syntax.
 
-### `.claude/agents/sdd-worker.md` (MODIFY)
+### `.claude/agents/sdd-worker.md` (host-applied)
 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
-# MODIFY at `## Completion` (verified: .claude/agents/sdd-worker.md:666)
+# MODIFY at `## Completion` (verified: .claude/agents/sdd-worker.md:790)
 Record one explicit resolved/partial/deferred assertion per owned issue using:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
-Bind the assertion to implementing commits/files and the checked review/test evidence.
+Bind the assertion to checked commits/files and evidence. Flag deferred signing for host re-attestation.
 Report required host binding, prepare, confirm and retry actions with the exact IDs.
 Never confirm a merge or publish ledger events from the worker sandbox.
 Keep task completion evidence/finalization and index ownership rules intact.
@@ -573,10 +634,10 @@ Keep task completion evidence/finalization and index ownership rules intact.
 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
-# MODIFY at `## Completion` (verified: packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md:666)
+# MODIFY at `## Completion` (verified: packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md:790)
 Record one explicit resolved/partial/deferred assertion per owned issue using:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
-Bind the assertion to implementing commits/files and the checked review/test evidence.
+Bind the assertion to checked commits/files and evidence. Flag deferred signing for host re-attestation.
 Report required host binding, prepare, confirm and retry actions with the exact IDs.
 Never confirm a merge or publish ledger events from the worker sandbox.
 Keep task completion evidence/finalization and index ownership rules intact.
@@ -589,10 +650,10 @@ Keep task completion evidence/finalization and index ownership rules intact.
 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
-# MODIFY at `## Deterministic task inspection and closure (FEAT-584)` (verified: .codex/agents/sdd-worker.toml:125)
+# MODIFY at `## Deterministic task inspection and closure (FEAT-584)` (verified: .codex/agents/sdd-worker.toml:208)
 Record one explicit resolved/partial/deferred assertion per owned issue using:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
-Bind the assertion to implementing commits/files and the checked review/test evidence.
+Bind the assertion to checked commits/files and evidence. Flag deferred signing for host re-attestation.
 Report required host binding, prepare, confirm and retry actions with the exact IDs.
 Never confirm a merge or publish ledger events from the worker sandbox.
 Keep task completion evidence/finalization and index ownership rules intact.
@@ -605,10 +666,10 @@ Keep task completion evidence/finalization and index ownership rules intact.
 
 ```text
 # occurrences: 1 (verified with grep -Fxc, full-line match)
-# MODIFY at `## Deterministic task inspection and closure (FEAT-584)` (verified: packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml:125)
+# MODIFY at `## Deterministic task inspection and closure (FEAT-584)` (verified: packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml:208)
 Record one explicit resolved/partial/deferred assertion per owned issue using:
 parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
-Bind the assertion to implementing commits/files and the checked review/test evidence.
+Bind the assertion to checked commits/files and evidence. Flag deferred signing for host re-attestation.
 Report required host binding, prepare, confirm and retry actions with the exact IDs.
 Never confirm a merge or publish ledger events from the worker sandbox.
 Keep task completion evidence/finalization and index ownership rules intact.
@@ -616,6 +677,50 @@ Keep task completion evidence/finalization and index ownership rules intact.
 ```
 
 **Why**: Apply the same coordinator contract to this host and its packaged counterpart; retain its existing frontmatter, permissions and adaptation syntax.
+
+### `tests/sdd_scripts/test_sdd_done_brief_contract.py` (MODIFY)
+
+```python
+# occurrences: 1 (verified with grep -Fxc, full-line match)
+# MODIFY at `def test_fix_group_brief_closes_with_claim_actor() -> None:` (verified: tests/sdd_scripts/test_sdd_done_brief_contract.py:74)
+# FILL IN: replace only the assertions on superseded closing/claiming text with the prepare/confirm,
+# assertion, binding and guarded-release contract; keep every other assertion, AC12, AC22–AC23.
+```
+
+**Why**: Pins the `--dry-run`, "Before any push", `ledger unclaim` and `--resolved-by` close text of /sdd-done; the assertion must follow the new contract instead of blocking it.
+
+### `tests/sdd_scripts/test_sdd_brief_command_contract.py` (MODIFY)
+
+```python
+# occurrences: 1 (verified with grep -Fxc, full-line match)
+# MODIFY at `def test_hand_off_launches_worker_by_default() -> None:` (verified: tests/sdd_scripts/test_sdd_brief_command_contract.py:48)
+# FILL IN: replace only the assertions on superseded closing/claiming text with the prepare/confirm,
+# assertion, binding and guarded-release contract; keep every other assertion, AC12, AC22–AC23.
+```
+
+**Why**: Pins `claim_actor: agent:sdd-brief`; the assertion must follow the new contract instead of blocking it.
+
+### `tests/sdd/test_ledger_workflow_twins.py` (MODIFY)
+
+```python
+# occurrences: 1 (verified with grep -Fxc, full-line match)
+# MODIFY at `class TestFixTwins:` (verified: tests/sdd/test_ledger_workflow_twins.py:219)
+# FILL IN: replace only the assertions on superseded closing/claiming text with the prepare/confirm,
+# assertion, binding and guarded-release contract; keep every other assertion, AC12, AC22–AC23.
+```
+
+**Why**: Pins `ledger close`, `--resolved-by`, "two keys" and `ledger unclaim` in every /sdd-fix twin; the assertion must follow the new contract instead of blocking it.
+
+### `packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py` (MODIFY)
+
+```python
+# occurrences: 1 (verified with grep -Fxc, full-line match)
+# MODIFY at `LIFECYCLE_RULES = (` (verified: packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py:40)
+# FILL IN: replace only the assertions on superseded closing/claiming text with the prepare/confirm,
+# assertion, binding and guarded-release contract; keep every other assertion, AC12, AC22–AC23.
+```
+
+**Why**: Pins the two-key and `ledger unclaim <issue-id>` rules of /sdd-fix; the assertion must follow the new contract instead of blocking it.
 
 ### FILL IN checklist
 
@@ -641,19 +746,29 @@ Keep task completion evidence/finalization and index ownership rules intact.
 - [ ] `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 - [ ] `.codex/agents/sdd-worker.toml` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
 - [ ] `packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
+- [ ] `tests/sdd_scripts/test_sdd_done_brief_contract.py` — update only the superseded assertions; verify the fresh anchor before editing.
+- [ ] `tests/sdd_scripts/test_sdd_brief_command_contract.py` — update only the superseded assertions; verify the fresh anchor before editing.
+- [ ] `tests/sdd/test_ledger_workflow_twins.py` — update only the superseded assertions; verify the fresh anchor before editing.
+- [ ] `packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py` — update only the superseded assertions; verify the fresh anchor before editing.
 
 ## Acceptance Criteria
 
-- [ ] AC22: all 22 documents use the nine-action contract appropriate to their lane; packaged/source pairs remain consistent.
+Covers: AC12, AC13, AC14, AC18, AC19, AC20, AC21, AC22, AC23
+
+- [ ] AC22: all 22 documents (18 declared, 4 host-applied) use the nine-action contract appropriate to their lane; packaged/source pairs remain consistent.
 - [ ] Workers record assertions and host handoffs without confirming integration or delivering events inside sandboxes.
 - [ ] Features, briefs and inline fixes prepare before cleanup and confirm only after observed integration.
 - [ ] AC23: existing review/E2E/hotfix/outbox gates remain intact; no generic force flag bypasses proof or ownership.
+- [ ] The acceptance steps of `/sdd-done` and the plan lane of `/sdd-brief` keep their behaviour; the four document-contract tests assert the new contract without losing coverage.
 - [ ] All modified Markdown/TOML remains parseable; import/help compatibility smoke checks pass.
+- [ ] Each host documents final signing before prepare, the ignored inline index, and voluntary Cancel with refusal handling.
 - [ ] Targeted validation passes; modified Python meets black/ruff project gates and no out-of-scope change remains.
 
 ## Validation Commands
 
-- `PYTHONPATH=packages/ai-parrot/src pytest packages/ai-parrot/tests/sdd/test_scripts_closeout_helpers.py -q`
+- `PYTHONPATH=packages/ai-parrot/src pytest packages/ai-parrot/tests/sdd/test_scripts_closeout_helpers.py packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py packages/ai-parrot/tests/sdd/test_acceptance_workflow.py -q`
+- `PYTHONPATH=packages/ai-parrot/src pytest tests/sdd/test_ledger_workflow_twins.py tests/sdd/test_sdd_fix_docs.py tests/sdd/test_codex_sdd_sync.py -q`
+- `PYTHONPATH=packages/ai-parrot/src pytest tests/sdd_scripts/test_sdd_done_brief_contract.py tests/sdd_scripts/test_sdd_brief_command_contract.py tests/sdd_scripts/test_sdd_brief_twin_contract.py tests/sdd_scripts/test_sdd_worker_brief_contract.py tests/sdd_scripts/test_e2e_closeout_contract.py tests/sdd_scripts/test_check_asset_sync.py -q`
 
 ## Test Specification
 
@@ -664,7 +779,7 @@ Run the declared existing checker/smoke suite and verify each changed document a
 1. Provision/reuse the feature worktree with `parrot sdd worktree ensure --slug ledger-issue-closure-reliability --feature-id FEAT-1031`; implement there.
 2. Read the spec and verify dependencies are done in `sdd/tasks/index/ledger-issue-closure-reliability.json`.
 3. Recheck the contract and attachment anchors before edits; stop on drift rather than inventing an API.
-4. Implement only declared files, complete the bounded blueprint gaps, and run the Validation Commands.
+4. Implement only declared files and the four host-applied files, complete the bounded blueprint gaps, and run the Validation Commands.
 5. Commit scoped implementation and finalize with `parrot sdd task finalize`, real TaskCompletionEvidence and the exact implementation HEAD. The finalizer owns the Completion Note and active-to-completed move; never manually stamp done or move this file.
 6. Report pending host actions; no worker-side ledger publication or merge confirmation.
 

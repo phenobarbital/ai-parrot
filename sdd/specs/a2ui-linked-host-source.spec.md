@@ -16,7 +16,7 @@ docs:
 
 **Feature ID**: FEAT-972
 **Date**: 2026-12-04
-**Author**: Jesus Lara
+**Author**: the maintainers
 **Status**: approved
 **Target version**: 2.3.0
 
@@ -1296,40 +1296,40 @@ Coverage:
 
 ## 8. Open Questions
 
-- [x] **Q1** — Pinning a surface with a host source. **Resolved 2026-12-04 (Jesus Lara): allowed as a
+- [x] **Q1** — Pinning a surface with a host source. **Resolved 2026-12-04 (the maintainers): allowed as a
   static snapshot the server never refreshes; refused with 422 when the host source carries no
   snapshot rows.**
-- [x] **Q2** — Parameters sent to the host. **Resolved 2026-12-04 (Jesus Lara): only the viewer's
+- [x] **Q2** — Parameters sent to the host. **Resolved 2026-12-04 (the maintainers): only the viewer's
   overrides; the host applies defaults and locked values.**
-- [x] **Q3** — Several hosts. **Resolved 2026-12-04 (Jesus Lara): yes, by identifier (`host`),
+- [x] **Q3** — Several hosts. **Resolved 2026-12-04 (the maintainers): yes, by identifier (`host`),
   resolved by the renderer's own configuration.**
 - [x] **Q4** — What happens to a recipe-backed surface (`recipe_name` set) whose envelope contains a
   host source? Its `/refresh` runs the recipe and replaces the whole stored envelope
   (`ui_surfaces.py:663`→`:702`), bypassing the static-snapshot rule. Recommended: refuse at pin with 422
   `HOST_SOURCE_RECIPE_BACKED` (applied in this revision) because no recipe produces host sources today,
   and adapting the recipe lane to merge stored static snapshots into a freshly generated envelope is a
-  second refresh path to keep correct for no current consumer. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+  second refresh path to keep correct for no current consumer. — *Owner: the maintainers* **Resolved 2026-12-04 (the maintainers): recommendation accepted.**
 - [x] **Q5** — May a host source that uses `transform.ref` have `derived` children? Recommended: no —
   keep the existing rule that a derived parent may not use a renderer-side `ref`
   (`catalog/__init__.py:692`, applied in this revision) because the same rule already binds slug
   parents, a host can apply that transform server-side and return final rows, and lifting it only for
-  hosts would split the rule by kind. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+  hosts would split the rule by kind. — *Owner: the maintainers* **Resolved 2026-12-04 (the maintainers): recommendation accepted.**
 - [x] **Q6** — How does the bundled renderer receive the trusted `hosts` configuration? Recommended: an
   optional `hosts` prop on `A2UISurface`, set only by the embedding application (applied in this
   revision) because it keeps the credential decision with the code that owns the credentials, adds no
   global/env registry an envelope could steer, and leaves the in-repo callers (`ChatBubble`,
   `InfographicCanvas`) on snapshots until someone decides they should call a host. Alternative
   considered: a `config.a2uiHosts` map from `PUBLIC_*` env (one registry per deployment). —
-  *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+  *Owner: the maintainers* **Resolved 2026-12-04 (the maintainers): recommendation accepted.**
 - [x] **Q7** — Should `editable: false` be enforced? §2 already said "declared, editable"; the lanes
   never read `editable`. Recommended: enforce it for host sources only — in the renderer's `setParam`,
   in the request body, and as `FILTER_PARAM_UNDECLARED` in FilterBar validation (applied in this
   revision) — because it is the documented contract for the new kind, while enforcing it for slug
-  sources would change existing surfaces (G5) and deserves its own decision. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+  sources would change existing surfaces (G5) and deserves its own decision. — *Owner: the maintainers* **Resolved 2026-12-04 (the maintainers): recommendation accepted.**
 - [x] **Q8** — Redirect policy for host requests. Recommended: `redirect: 'error'` plus a final-URL
   origin check (applied in this revision) because a data POST has no legitimate reason to redirect and
   a followed redirect is the remaining path for credentials to leave the configured origin; a host
-  that needs to move its endpoint changes its own `baseUrl`. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+  that needs to move its endpoint changes its own `baseUrl`. — *Owner: the maintainers* **Resolved 2026-12-04 (the maintainers): recommendation accepted.**
 - [x] **Q9** — Should a malformed KPICard binding (`{"path": 123}`, extra keys) be rejected at
   validation time? Recommended: no new validator — publish the exact `{"path": <string>}` schema and
   rely on the safe degrade, made real by two consumer guards (round 3: `_is_path_expr` requires a
@@ -1337,13 +1337,13 @@ Coverage:
   it through, `lower()` and `A2UINode` drop it; pinned by tests
   (applied in this revision) because `validate_envelope` type-checks no prop today (a literal
   `comparisonPeriod: 5` passes), so a KPICard-only check would be an inconsistent one-off; a general
-  schema-type pass for catalog props is its own feature. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+  schema-type pass for catalog props is its own feature. — *Owner: the maintainers* **Resolved 2026-12-04 (the maintainers): recommendation accepted.**
 - [x] **Q10** — Should this feature make `examples/a2ui/static/linked.js` (and, by extension, other
   pre-existing renderers) degrade a host source to its snapshot? Recommended: no — state it as a
   compatibility limitation and require producers to emit host sources only to renderers that implement
   this spec (applied in this revision) because the example is a demo lane outside the product, the
   external renderers are not in this repository, and a generic unknown-kind guard there would be a
-  second implementation of the snapshot-only rule to keep in sync. — *Owner: Juan / Jesus Lara* **Resolved 2026-12-04 (Juan): recommendation accepted.**
+  second implementation of the snapshot-only rule to keep in sync. — *Owner: the maintainers* **Resolved 2026-12-04 (the maintainers): recommendation accepted.**
 
 ---
 
@@ -1426,8 +1426,8 @@ accepted Q6 outcome. Q4–Q10 resolved by the owner (recommendations accepted).
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-12-04 | Jesus Lara | Initial draft from a direct request (FEAT-36 proposal in navigator-report-builder) |
-| 0.2 | 2026-12-04 | Jesus Lara | Open questions resolved: pin as static snapshot (422 without rows), overrides only, several hosts by identifier |
-| 0.3 | 2026-12-04 | Juan (Claude) | Codex review findings addressed + KPICard trend/comparisonPeriod bindable for RB FEAT-37 Q5 |
-| 0.4 | 2026-12-04 | Juan (Claude) | Codex round-2 findings addressed: recipe refusal on all three persistence paths, snapshot-only exclusion from executable cascades, catalog version bump via `PARROT_CATALOG_VERSION`, exact path-binding schema, renderer compatibility limitation; Q9–Q10 added |
-| 0.5 | 2026-12-04 | Juan (Claude) | Codex round 3 addressed; Q4–Q10 resolved (recommendations accepted); approved |
+| 0.1 | 2026-12-04 | the maintainers | Initial draft from a direct request (FEAT-36 proposal in navigator-report-builder) |
+| 0.2 | 2026-12-04 | the maintainers | Open questions resolved: pin as static snapshot (422 without rows), overrides only, several hosts by identifier |
+| 0.3 | 2026-12-04 | the maintainers (Claude) | Codex review findings addressed + KPICard trend/comparisonPeriod bindable for RB FEAT-37 Q5 |
+| 0.4 | 2026-12-04 | the maintainers (Claude) | Codex round-2 findings addressed: recipe refusal on all three persistence paths, snapshot-only exclusion from executable cascades, catalog version bump via `PARROT_CATALOG_VERSION`, exact path-binding schema, renderer compatibility limitation; Q9–Q10 added |
+| 0.5 | 2026-12-04 | the maintainers (Claude) | Codex round 3 addressed; Q4–Q10 resolved (recommendations accepted); approved |

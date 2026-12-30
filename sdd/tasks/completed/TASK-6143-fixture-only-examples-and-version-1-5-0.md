@@ -1,7 +1,7 @@
 # TASK-6143: Fixture-only guide examples and catalog version 1.5.0
 
-**Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
-**Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
+**Feature**: FEAT-977 — A2UI catalog — the legacy-report author fidelity round 3 (catalog vocabulary)
+**Spec**: `sdd/specs/a2ui-catalog-report-fidelity.spec.md`
 **Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
@@ -140,7 +140,7 @@ def test_fixture_only_example_never_printed(monkeypatch):
 - `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py -q`
 
 ## Agent Instructions
-Mutation-check every new assertion. Close with `parrot sdd task close TASK-6143 a2ui-catalog-carlos-fidelity verified`.
+Mutation-check every new assertion. Close with `parrot sdd task close TASK-6143 a2ui-catalog-report-fidelity verified`.
 
 ## Completion Note
 

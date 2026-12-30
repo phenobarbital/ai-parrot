@@ -21,7 +21,7 @@ and the guide line / fixture example TASK-6162 adds, so it runs last.
 ## Scope
 
 - Add a `### Photo gallery (\`PhotoGallery\`)` subsection after `### Map bubbles (\`sizeField\`, \`colorField\`)` and before
-  `### Indicator format and grouped \`rowClick\``. Content: purpose (3 Carlos dashboards: Epson compliance gallery, Excell
+  `### Indicator format and grouped \`rowClick\``. Content: purpose (3 the legacy-report author dashboards: the client compliance gallery, a client
   marketing 360, field execution report); the props table from spec §2.1; absolute `http(s)` urls only in v1 (D6, proxy is a
   follow-up); lazy `viewport` vs `sequential` + `concurrency` (renderer hints, D4); lightbox + `zoom` rendered by
   navigator-svelte FEAT-1092 (existing `Lightbox` with `zoomable`); Basic Catalog lowering (`Column` of `Image` + caption,
@@ -82,7 +82,7 @@ None (docs only).
 ## Implementation Notes
 
 - Parallel features tonight (FEAT-980/982/983/984) also add subsections to this page: insert yours as one self-contained block
-  at the anchor below; Juan resolves ordering conflicts tomorrow.
+  at the anchor below; the maintainers resolves ordering conflicts tomorrow.
 
 ---
 

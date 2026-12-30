@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 
-import orjson
+import meteorjson as orjson
 import pytest
 from navigator_session.vault import KeyRing, VaultIntegrityError, open_sealed
 from navigator_session.vault.registry import ProtectedTarget, VaultRow

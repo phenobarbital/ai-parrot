@@ -584,7 +584,7 @@ under `artifacts/logs/`; exact node IDs are supplied by the generated plan):
 ```bash
 pytest packages/ai-parrot-server/tests/unit/e2e/ -q
 PARROT_TEST_E2E=1 parrot e2e run --plan packages/ai-parrot-server/tests/e2e/plans/deterministic.md
-parrot e2e verify --plan sdd/state/FEAT-581/e2e-plan.md
+parrot e2e verify --plan sdd/tasks/e2e/agentic-e2e-testing.md
 ```
 
 The canonical feature plan is generated during task decomposition after node IDs

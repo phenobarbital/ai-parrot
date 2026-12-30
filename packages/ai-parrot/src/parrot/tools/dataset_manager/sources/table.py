@@ -20,6 +20,7 @@ import pandas as pd
 
 from .base import DataSource
 from parrot._imports import lazy_import
+from parrot.interfaces.database import driver_query
 
 logger = logging.getLogger(__name__)
 
@@ -543,7 +544,7 @@ class TableSource(DataSource):
 
         async with await db.connection() as conn:
             conn.output_format("pandas")
-            result, errors = await conn.query(sql)
+            result, errors = await driver_query(conn, self.driver, sql)
 
             if errors:
                 raise RuntimeError(f"TableSource query failed on '{self.table}': {errors}")

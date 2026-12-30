@@ -12,6 +12,7 @@ import logging
 import time
 from typing import Any
 
+from parrot.interfaces.database import postgres_execute
 from parrot.tools.databasequery.base import (
     AbstractDatabaseSource,
     ColumnMeta,
@@ -141,7 +142,7 @@ class PostgresSource(AbstractDatabaseSource):
             """
             # Set a session-level statement timeout to prevent long-running
             # metadata queries from hanging (e.g. on large catalogues).
-            await conn.execute("SET LOCAL statement_timeout = '30s'")
+            await postgres_execute(conn, "SET LOCAL statement_timeout = '30s'")
             rows = await conn.fetch_all(sql, *filter_args)
 
         # Group by table

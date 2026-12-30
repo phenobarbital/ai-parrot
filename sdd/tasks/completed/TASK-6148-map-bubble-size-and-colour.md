@@ -1,7 +1,7 @@
 # TASK-6148: Map layer `sizeField` and `colorField` (M6)
 
-**Feature**: FEAT-977 — A2UI catalog — Carlos fidelity round 3 (catalog vocabulary)
-**Spec**: `sdd/specs/a2ui-catalog-carlos-fidelity.spec.md`
+**Feature**: FEAT-977 — A2UI catalog — the legacy-report author fidelity round 3 (catalog vocabulary)
+**Spec**: `sdd/specs/a2ui-catalog-report-fidelity.spec.md`
 **Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
@@ -137,7 +137,7 @@ def _check_map_layers(comp: dict[str, Any], findings: list[_Finding]) -> None:
 - `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py -q`
 
 ## Agent Instructions
-Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6148 a2ui-catalog-carlos-fidelity verified`.
+Never hand-edit the artifact or lock. Close with `parrot sdd task close TASK-6148 a2ui-catalog-report-fidelity verified`.
 
 ## Completion Note
 

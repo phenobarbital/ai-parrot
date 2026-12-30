@@ -21,6 +21,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 
+from ...core.repeat import RepeatNotSupportedError
 from ...services.registry import FormRegistry
 from ...services.validators import FormValidator
 from .models import (
@@ -111,7 +112,11 @@ class TelegramFormRouter(Router):
             await bot.send_message(chat_id, f"Form '{form_id}' not found.")
             return
 
-        result = await self.renderer.render(form, mode=mode)
+        try:
+            result = await self.renderer.render(form, mode=mode)
+        except RepeatNotSupportedError as exc:
+            await bot.send_message(chat_id, str(exc))
+            return
         payload: TelegramFormPayload = result.content
 
         if payload.mode == TelegramRenderMode.WEBAPP:

@@ -2,7 +2,7 @@
 type: feature
 base_branch: dev
 projects: [ai-parrot]
-tags: [a2ui, catalog, map, choropleth, phase-gate, carlos-dashboards]
+tags: [a2ui, catalog, map, choropleth, phase-gate, legacy-dashboards]
 docs:
   policy: required
   pages: [wiki/outputs/a2ui-system-a-and-interactions.md]
@@ -13,8 +13,8 @@ docs:
 
 **Feature ID**: FEAT-982 (label `a2ui-map-regions-catalog`)
 **Date**: 2026-12-06 (rev 0.2)
-**Author**: Claude (for Juan; draft from the 2026-12-06 A2UI re-audit, "group 2, maps")
-**Status**: approved (Juan, 2026-12-06)
+**Author**: Claude (for the maintainers; draft from the 2026-12-06 A2UI re-audit, "group 2, maps")
+**Status**: approved (the maintainers, 2026-12-06)
 **Target version**: the next `parrot-catalog` minor at implementation time (it is `1.7.0` on `origin/dev` `0d736659c6`
 at approval). It is not pinned here.
 **Counterpart**: navigator-svelte FEAT-1091 (`sdd/specs/a2ui-map-encodings-regions.spec.md`). It renders these props
@@ -23,10 +23,10 @@ and also wires the already-shipped `sizeField`, `colorField` and `query`. The or
    so no catalog version is cut for this step;
 2. svelte ships the renderer (FEAT-1091), implemented against props set directly in its tests;
 3. one gate task here opens `map-regions`, and that opening is what changes the artifact: it bumps the minor, exports,
-   and re-vendors. It is `blocked-external` (catalog version sequencing, decided by Juan after the parallel build).
+   and re-vendors. It is `blocked-external` (catalog version sequencing, decided by the maintainers after the parallel build).
 
 That is the FEAT-950/FEAT-1083 "gate opens after svelte" pattern (`_interactions.py:36-38`).
-**Input**: fieldsync `artifacts/carlos-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`, rows `us-choropleth`
+**Input**: fieldsync `artifacts/legacy-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`, rows `us-choropleth`
 (9 dashboards) and `canada-map` (3).
 
 ---
@@ -40,7 +40,7 @@ them (svelte FEAT-1091):
 - `radius-proximity`: `MapQuery` point/radius/unit (`outputs.py:870-884`), described at `map.py:40`.
 
 The other two cannot be expressed at all today:
-- **`us-choropleth`.** Nine dashboards fill US states by a value. Carlos uses `heatColor` in
+- **`us-choropleth`.** Nine dashboards fill US states by a value. the legacy-report author uses `heatColor` in
   `hr__workers-compensation-claims-reports__2661a486.html:1051` and a navy alpha in `hr__hr-metrics__941bbf1b.html:6527`.
   Coverage maps fill states by a category (`REGION_COLORS` in `epson__epson-dashboard-coverage__14a0a633.html`).
 - **`canada-map`.** Three dashboards fill Canadian provinces (`CANADA_PROVINCE_PATHS`, 14a0a633:1030).
@@ -74,7 +74,7 @@ catalog names a **renderer-provided geometry**, and the rows carry only a region
 ### Non-Goals
 - Shipping geometry from Python. The renderer owns the geometry (svelte FEAT-1091 D4).
 - More region kinds (counties, ZIP, DMA, Mexican states). Each is a later enum value plus a renderer asset.
-- Custom colour stops, or diverging and quantile scales. There are two presets only, which is what Carlos uses.
+- Custom colour stops, or diverging and quantile scales. There are two presets only, which is what the legacy-report author uses.
 - A legend prop. `colorField` already promises "the renderer adds a legend" (`outputs.py:843`).
 - Any change to `sizeField`, `colorField` or `MapQuery`.
 
@@ -123,7 +123,7 @@ catalog names a **renderer-provided geometry**, and the rows carry only a region
     navigator-svelte and report-builder with `scripts/a2ui/revendor.py`.
 - **D8 — Gate open task.** A task in this feature adds `"map-regions"` to `ENABLED_FEATURES` (`_interactions.py:39`),
   flips the gate tests, and carries D7's version, artifact and re-vendor work. It is `blocked-external` ("catalog version
-  sequencing — decided by Juan after the parallel build") and runs only after svelte FEAT-1091 has merged to
+  sequencing — decided by the maintainers after the parallel build") and runs only after svelte FEAT-1091 has merged to
   navigator-svelte `dev`.
 
 ## 4. Module Breakdown
@@ -273,25 +273,25 @@ markers: none
 - Map in `STRIP_COMPONENTS`. Unknown Map props are therefore not stripped generically (`_conformance.py:549-551`
   comment), which is why D4 drops the gated props explicitly.
 
-## 8. Open Questions (for Juan; each has a recommendation)
+## 8. Open Questions (for the maintainers; each has a recommendation)
 
 - [x] **Q1 — Should region kinds be an enum or a free string?**
   - **Recommendation: an enum** (`"us-states"`, `"ca-provinces"`). The LLM cannot invent a geometry the renderer lacks,
     and a new kind is an explicit catalog minor plus a renderer asset.
-  - **Accepted by Juan, 2026-12-06** — the recommendation is the decision.
+  - **Accepted by the maintainers, 2026-12-06** — the recommendation is the decision.
 - [x] **Q2 — Should colour presets be an enum (`blues`, `heat`) or explicit stops?**
-  - **Recommendation: an enum.** Stops invite arbitrary palettes that break System A's look, and Carlos uses exactly
+  - **Recommendation: an enum.** Stops invite arbitrary palettes that break System A's look, and the legacy-report author uses exactly
     these two.
-  - **Accepted by Juan, 2026-12-06** — the recommendation is the decision.
+  - **Accepted by the maintainers, 2026-12-06** — the recommendation is the decision.
 - [x] **Q3 — When both `valueField` and `colorField` are set, should `colorField` be dropped, or kept for the
   tooltip/legend?**
   - **Recommendation: drop it with a finding (D1).** One encoding per layer. A second layer can carry the other
     encoding.
-  - **Accepted by Juan, 2026-12-06** — the recommendation is the decision.
+  - **Accepted by the maintainers, 2026-12-06** — the recommendation is the decision.
 - [x] **Q4 — One feature or two for the gate opening?**
   - **Recommendation: an M6 task inside this feature, marked blocked** on navigator-svelte FEAT-1091. That matches how
     `overlays` opened (`_interactions.py:36-38`).
-  - **Accepted by Juan, 2026-12-06** — the recommendation is the decision.
+  - **Accepted by the maintainers, 2026-12-06** — the recommendation is the decision.
 
 ## Design Compliance (ARCHITECTURE.md, applied to ai-parrot's catalog)
 - [x] **R1 Library-first.** Reuses `derive_schema`, the existing gate machinery (`ENABLED_FEATURES`, `offered_schema`,
@@ -318,4 +318,4 @@ markers: none
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-06 | Claude | Draft from the 2026-12-06 A2UI re-audit, group 2 (maps) |
-| 0.2 | 2026-12-06 | Claude | Approved by Juan. Q1-Q4 accepted as recommended: closed region enum, closed scale enum, `colorField` dropped when `valueField` is set, gate opening as a task in this feature (blocked-external). Task-time corrections: with the gate closed the artifact is byte-identical (`export.py:310` uses `offered_schema`), so the version bump, export and re-vendor move into the gate-open task (D7, D8); the `MapLayer` docstring is exported, so its Attributes entries move there too; the example is fixture-only (`guide: False`), so `GUIDE_MAX_CHARS` is untouched (G4). Catalog is `1.7.0` at approval. |
+| 0.2 | 2026-12-06 | Claude | Approved by the maintainers. Q1-Q4 accepted as recommended: closed region enum, closed scale enum, `colorField` dropped when `valueField` is set, gate opening as a task in this feature (blocked-external). Task-time corrections: with the gate closed the artifact is byte-identical (`export.py:310` uses `offered_schema`), so the version bump, export and re-vendor move into the gate-open task (D7, D8); the `MapLayer` docstring is exported, so its Attributes entries move there too; the example is fixture-only (`guide: False`), so `GUIDE_MAX_CHARS` is untouched (G4). Catalog is `1.7.0` at approval. |

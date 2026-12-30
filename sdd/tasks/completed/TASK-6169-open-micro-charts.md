@@ -8,8 +8,8 @@
 **Depends-on**: TASK-6168
 **Assigned-to**: unassigned
 
-> **BLOCKED (external)** — catalog version sequencing, decided by Juan after the parallel build. Opening a gate changes
-> the OFFERED schema, so the committed artifact must be re-exported under a new catalog version (TASK-6170); Juan
+> **BLOCKED (external)** — catalog version sequencing, decided by the maintainers after the parallel build. Opening a gate changes
+> the OFFERED schema, so the committed artifact must be re-exported under a new catalog version (TASK-6170); the maintainers
 > decides tomorrow which gates open in which version. Additionally waits for navigator-svelte FEAT-1093 to merge.
 
 ---
@@ -33,7 +33,7 @@ Spec D3 / M4c. TASK-6165/6166 added the Chart variants and pivot props behind th
 
 **NOT in scope**: the version bump, `export --write` and the artifact presence assertions in `test_export_artifact.py`
 (all TASK-6170). Until TASK-6170 runs, `test_committed_artifact_is_fresh` is expected to be red — run this task and
-TASK-6170 back to back in the sequence Juan decides.
+TASK-6170 back to back in the sequence the maintainers decides.
 
 ---
 
@@ -150,7 +150,7 @@ Only the production-state flip above; the open/closed behaviour tests already ex
 
 ## Agent Instructions
 
-Do not start while the index status is `blocked-external`. When Juan unblocks it: work in the feature worktree,
+Do not start while the index status is `blocked-external`. When the maintainers unblocks it: work in the feature worktree,
 implement from the blueprint, run the Validation Commands, commit only the listed files, then
 `parrot sdd task close TASK-6169 a2ui-catalog-micro-charts verified`.
 
@@ -160,6 +160,6 @@ implement from the blueprint, run the Validation Commands, commit only the liste
 
 **Completed by**: Claude (a2ui-catalog 1.8.0 release)
 **Date**: 2026-12-06
-**Notes**: Opened the `micro-charts` gate in `ENABLED_FEATURES` as part of the single parrot-catalog 1.8.0 release (one export, all gates open). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by Juan, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
+**Notes**: Opened the `micro-charts` gate in `ENABLED_FEATURES` as part of the single parrot-catalog 1.8.0 release (one export, all gates open). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by the maintainers, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
 
 **Deviations from spec**: none

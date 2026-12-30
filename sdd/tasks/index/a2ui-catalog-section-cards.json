@@ -1,0 +1,242 @@
+{
+  "feature": "a2ui-catalog-section-cards",
+  "feature_id": "FEAT-1095",
+  "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-29T20:00:09+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_head_props.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_section_cards.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_ledger_share_total.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_split_click.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_category_tiles.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_chart_guide_segments.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_catalog_parity.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_catalog.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_dashboard_parity_gate.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:634f5facdd3ef2c00e7170ae6bfa07405b6686e98be38453e30833f9c2e7199a"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6880",
+      "slug": "head-props-schema-and-gates",
+      "title": "Head props `icon`/`meta`: shared schema, gates and wiring on Chart/DataTable/InfoCard",
+      "feature_id": "FEAT-1095",
+      "feature": "a2ui-catalog-section-cards",
+      "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "first wave: creates _head.py (HEAD_ICON_SCHEMA, HEAD_META_SCHEMA, head_props_schema) and the head-icon/head-meta gates other tasks import",
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC4",
+        "AC14"
+      ],
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6880-head-props-schema-and-gates.md"
+    },
+    {
+      "id": "TASK-6881",
+      "slug": "head-props-conformance",
+      "title": "Head props conformance: icon names, meta placeholders and source",
+      "feature_id": "FEAT-1095",
+      "feature": "a2ui-catalog-section-cards",
+      "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6880"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports HEAD_PLACEHOLDERS/HEAD_PROP_COMPONENTS/HEAD_ICON/HEAD_META from TASK-6880 (_head.py, _interactions.py) and extends its test_head_props.py",
+      "acceptance_criteria": [
+        "AC2",
+        "AC3"
+      ],
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6881-head-props-conformance.md"
+    },
+    {
+      "id": "TASK-6882",
+      "slug": "section-component",
+      "title": "`Section` component: schema, lowering by reference, gate, strip",
+      "feature_id": "FEAT-1095",
+      "feature": "a2ui-catalog-section-cards",
+      "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6880",
+        "TASK-6881"
+      ],
+      "parallel": true,
+      "parallelism_notes": "uses head_props_schema from TASK-6880 (_head.py); _interactions.py shared with TASK-6880 and _conformance.py shared with TASK-6881 (serialized)",
+      "acceptance_criteria": [
+        "AC5",
+        "AC6",
+        "AC7",
+        "AC8"
+      ],
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6882-section-component.md"
+    },
+    {
+      "id": "TASK-6883",
+      "slug": "ledger-share-total",
+      "title": "Ledger `totalLabel` and `TableColumn.shareOf` behind `ledger-share-total`",
+      "feature_id": "FEAT-1095",
+      "feature": "a2ui-catalog-section-cards",
+      "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6882"
+      ],
+      "parallel": true,
+      "parallelism_notes": "_interactions.py and _conformance.py also modified by TASK-6882 (serialized after it); datatable.py also modified by TASK-6880 (transitive)",
+      "acceptance_criteria": [
+        "AC9",
+        "AC10"
+      ],
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6883-ledger-share-total.md"
+    },
+    {
+      "id": "TASK-6884",
+      "slug": "split-click",
+      "title": "`pointClick` on Chart `variant: \"split\"` behind `split-click`",
+      "feature_id": "FEAT-1095",
+      "feature": "a2ui-catalog-section-cards",
+      "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6883"
+      ],
+      "parallel": true,
+      "parallelism_notes": "_interactions.py and _conformance.py also modified by TASK-6883 (serialized after it)",
+      "acceptance_criteria": [
+        "AC11"
+      ],
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6884-split-click.md"
+    },
+    {
+      "id": "TASK-6885",
+      "slug": "guide-segments",
+      "title": "Guide prose for the five FEAT-1095 gates",
+      "feature_id": "FEAT-1095",
+      "feature": "a2ui-catalog-section-cards",
+      "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6882",
+        "TASK-6883",
+        "TASK-6884"
+      ],
+      "parallel": true,
+      "parallelism_notes": "edits section.py created by TASK-6882, datatable.py (TASK-6883), chart.py split wording after TASK-6884's semantics",
+      "acceptance_criteria": [
+        "AC10",
+        "AC13"
+      ],
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6885-guide-segments.md"
+    },
+    {
+      "id": "TASK-6886",
+      "slug": "release-1-10-0",
+      "title": "Release catalog 1.10.0: open the five gates and regenerate the artifact",
+      "feature_id": "FEAT-1095",
+      "feature": "a2ui-catalog-section-cards",
+      "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6885"
+      ],
+      "parallel": false,
+      "parallelism_notes": "exclusive: regenerates the shared generated artifact spec/parrot_catalog.json + version.lock; depends on TASK-6885 (all FEAT-1095 code, transitively)",
+      "acceptance_criteria": [
+        "AC12",
+        "AC13",
+        "AC16"
+      ],
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6886-release-1-10-0.md"
+    },
+    {
+      "id": "TASK-6887",
+      "slug": "docs-wiki",
+      "title": "Documentation \u2014 wiki/outputs/a2ui-system-a-and-interactions.md",
+      "feature_id": "FEAT-1095",
+      "feature": "a2ui-catalog-section-cards",
+      "spec": "sdd/specs/a2ui-catalog-section-cards.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6882",
+        "TASK-6883",
+        "TASK-6884"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents Section (TASK-6882), shareOf/totalLabel (TASK-6883) and split-click (TASK-6884); head props come transitively from TASK-6880",
+      "acceptance_criteria": [
+        "AC15"
+      ],
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6887-docs-wiki.md"
+    }
+  ]
+}

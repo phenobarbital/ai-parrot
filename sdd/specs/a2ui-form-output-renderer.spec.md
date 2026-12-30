@@ -10,7 +10,7 @@ base_branch: dev
 
 **Feature ID**: FEAT-544
 **Date**: 2026-09-10
-**Author**: Jesus Lara
+**Author**: the maintainers
 **Status**: approved
 **Target version**: parrot-formdesigner 1.1.0 / ai-parrot 1.x
 **Proposal**: `sdd/proposals/a2ui-form-output-renderer.proposal.md` (research state `sdd/state/FEAT-544/`)
@@ -699,9 +699,9 @@ No new third-party packages.
 - [x] **U2 — What should the endpoint answer after an A2UI submit?** — *Resolved in proposal*: a) Full A2UI cycle — 422 → `error` envelopes with surfaceId+path per invalid field (plus `updateDataModel`); 200 → confirmation via `updateComponents`/`createSurface`; plain JSON stays for non-A2UI callers (content negotiation). → §2 Data Models (wire shapes), Module 4, AC 9. *Spec refinement*: confirmation uses `updateComponents` on the always-present `root-status` Text (not a new `createSurface`) so the surface id is stable.
 - [x] **U3 — How should FieldTypes with no Basic primitive be handled in v1?** — *Resolved in proposal*: c) Hybrid — native where Basic can express it (NPS/LIKERT/RANKING→Slider, MULTI_SELECT/TAGS→multi ChoicePicker, HIDDEN→dataModel only, EMAIL/URL/PHONE→TextField+email/regex checks); degrade the rest with `parrot_role: notice` + `RenderedForm.warnings`; Parrot-catalog form components in a follow-up. → §7 mapping table, Module 2, AC 6.
 - [x] **U4 — Which parts of the cycle beyond render → validate → submit → response are in scope?** — *Resolved in proposal*: a) Core cycle only — partial saves, `depends_on` conditional visibility and the lifecycle-event bridge are explicit non-goals for v1. → §1 Non-Goals.
-- [x] **Exact `parrot_*` extension keys and whether `build_form()` is widened** — *Resolved in spec*: keys fixed in §2 Overview (`parrot_variant`, `parrot_form_uid`, `parrot_form_id`, `parrot_form_version`, `parrot_tenant`, `parrot_submit_url`, `parrot_field_id`, `parrot_field_uid`, `parrot_field_type`, `parrot_section_id`, `parrot_subsection_id`, `parrot_role`, `parrot_state`, `parrot_anchor_labels`); `build_form()` is **not** widened or called — its 6-kind `FormField` is a tool-facing API; the FormDesigner lowering lives in `renderers/a2ui.py`. — *Owner: Jesus Lara*
-- [x] **Confirmation content and error code** — *Resolved in spec*: 200 → `updateDataModel(/submission)` echoing `submission_id`/`forwarded`/`forward_status` + `updateComponents` replacing `root-status` with "Form submitted." (`parrot_state: "submitted"`); 422 → `ErrorMessage(code="VALIDATION_FAILED", surfaceId, path=/answers/<field_id>)` built directly (no `A2UIErrorCode` change). — *Owner: Jesus Lara*
-- [x] **How `prefilled`/`errors` reach the renderer** — *Resolved in spec*: v1 exposes them only through the Python API (`A2UIFormRenderer.render(prefilled=…, errors=…)`); `handle_render` keeps passing `locale` only (no query-param widening). A later feature may add `?session_id=` partial-aware prefill. — *Owner: Jesus Lara*
+- [x] **Exact `parrot_*` extension keys and whether `build_form()` is widened** — *Resolved in spec*: keys fixed in §2 Overview (`parrot_variant`, `parrot_form_uid`, `parrot_form_id`, `parrot_form_version`, `parrot_tenant`, `parrot_submit_url`, `parrot_field_id`, `parrot_field_uid`, `parrot_field_type`, `parrot_section_id`, `parrot_subsection_id`, `parrot_role`, `parrot_state`, `parrot_anchor_labels`); `build_form()` is **not** widened or called — its 6-kind `FormField` is a tool-facing API; the FormDesigner lowering lives in `renderers/a2ui.py`. — *Owner: the maintainers*
+- [x] **Confirmation content and error code** — *Resolved in spec*: 200 → `updateDataModel(/submission)` echoing `submission_id`/`forwarded`/`forward_status` + `updateComponents` replacing `root-status` with "Form submitted." (`parrot_state: "submitted"`); 422 → `ErrorMessage(code="VALIDATION_FAILED", surfaceId, path=/answers/<field_id>)` built directly (no `A2UIErrorCode` change). — *Owner: the maintainers*
+- [x] **How `prefilled`/`errors` reach the renderer** — *Resolved in spec*: v1 exposes them only through the Python API (`A2UIFormRenderer.render(prefilled=…, errors=…)`); `handle_render` keeps passing `locale` only (no query-param widening). A later feature may add `?session_id=` partial-aware prefill. — *Owner: the maintainers*
 - [ ] **Default `regex` for URL/PHONE when the field has no `pattern` constraint** — pick conservative RFC-ish patterns during Module 2 and document them; not blocking. — *Owner: implementer*
 - [ ] **Confirmation message localisation** — "Form submitted." is English-only in v1; decide whether to source it from `StyleSchema` (new field) or `form.submit.confirm_message` during Module 4. — *Owner: implementer*
 
@@ -711,4 +711,4 @@ No new third-party packages.
 
 | Version | Date | Author | Change |
 |---|---|---|---|
-| 0.1 | 2026-09-10 | Jesus Lara | Initial draft from proposal FEAT-544 (research state `sdd/state/FEAT-544/`); id reserved via `reserve_ids.py` after the provisional FEAT-563 collided with the concurrent LanceDB proposal |
+| 0.1 | 2026-09-10 | the maintainers | Initial draft from proposal FEAT-544 (research state `sdd/state/FEAT-544/`); id reserved via `reserve_ids.py` after the provisional FEAT-563 collided with the concurrent LanceDB proposal |

@@ -21,8 +21,10 @@ from typing import Optional
 from asyncdb.models import Model
 from datamodel import Field
 from parrot.conf import PARROT_SCHEMA
+from parrot.models.asyncdb import isolate_row_state
 
 
+@isolate_row_state
 class NotificationBatchRecipient(Model):
     """One tracked recipient row within a CommCenter send batch.
 

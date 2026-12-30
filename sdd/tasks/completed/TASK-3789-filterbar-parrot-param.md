@@ -209,7 +209,7 @@ def _filterbar() -> Component:
         id="fb",
         component="FilterBar",
         filters=[
-            {"column": "program", "label": "Program", "options": [{"label": "Epson", "value": "epson"}],
+            {"column": "program", "label": "Program", "options": [{"label": "the client", "value": "client"}],
              "param": {"source": "activity", "name": "program"}},
             {"column": "store", "label": "Store", "options": []},
         ],

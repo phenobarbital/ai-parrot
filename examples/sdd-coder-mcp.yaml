@@ -39,8 +39,15 @@
 #     - `google-compat` (Gemini via Google's OpenAI-compatible endpoint):
 #       GEMINI_API_KEY or GOOGLE_API_KEY (navconfig env/.env) — NOT
 #       os.environ; these load from env/.env.
-#     - `codex`         (GPT-5.6 models): the `codex` CLI's own login;
-#       the probe only checks the binary is on PATH.
+#     - `codex` uses the CLI's own login. Each runtime probe reads
+#       `codex debug models` once and checks primary and fallback IDs against
+#       models[].slug. If the catalog cannot be read, Codex seats are unavailable
+#       until the next probe. Other backends are checked independently.
+#       Run `parrot codex install` to refresh an existing roster. For missing
+#       versioned GPT IDs it selects the newest visible successor in the same
+#       family, keeping available IDs pinned and updating matching policy entries.
+#       Finish active executions first because a roster change invalidates their
+#       stored configuration fingerprints.
 #     - `google_antigravity` (Antigravity managed agent, remote sandbox): GEMINI_API_KEY or
 #       GOOGLE_API_KEY (navconfig env/.env).
 #     - `haiku`         (native seat): no credentials — a Claude Code
@@ -52,7 +59,7 @@ toolkits:
     kwargs:
       # Optional per-seat reasoning effort (commented; shipped behaviour is unchanged).
       #   Add `effort: <v>` to a roster seat or to a complexity.strong_models entry, e.g.
-      #     - {label: gpt-5.6-sol, kind: mcp, backend: codex, model: gpt-5.6-sol, effort: medium}
+      #     - {label: gpt-6.2-sol, kind: mcp, backend: codex, model: gpt-6.2-sol, effort: medium}
       #   Vocabulary: none | minimal | low | medium | high | xhigh | max. A typo fails at start-up.
       #   Precedence per attempt: the matching strong_models[].effort (only for complex/unknown
       #   tasks), then the seat's `effort`, then the backend default (env / ~/.codex/config.toml).
@@ -65,8 +72,8 @@ toolkits:
       # Optional per-seat scheduling weight (commented; shipped behaviour is unchanged).
       #   `weight: <n>` is a non-negative integer, default 1: the seat's relative share of admitted
       #   attempts inside its ring (strong seats and plain seats rotate separately). To give the
-      #   expensive kimi-k3 one strong attempt for every three of gpt-5.6-sol:
-      #     - {label: gpt-5.6-sol, kind: mcp, backend: codex, model: gpt-5.6-sol, weight: 3}
+      #   expensive kimi-k3 one strong attempt for every three of gpt-6.2-sol:
+      #     - {label: gpt-6.2-sol, kind: mcp, backend: codex, model: gpt-6.2-sol, weight: 3}
       #     - {label: kimi-k3,     kind: mcp, backend: nova,  model: us.moonshotai.kimi-k3, weight: 1}
       #   (every other strong seat has its own weight too, 1 when omitted).
       #   `weight: 0` keeps the seat as a last resort: it serves only when no healthy eligible seat
@@ -79,14 +86,14 @@ toolkits:
         - {label: ergo,        kind: mcp,    backend: nova,          model: us.amazon.ergo-1.0}
         - {label: minimax,     kind: mcp,    backend: nova,          model: minimax.minimax-m2.5}
         - {label: gemini,      kind: mcp,    backend: google-compat, model: gemini-3.5-flash}
-        - {label: gpt-5.6-terra, kind: mcp,  backend: codex,         model: gpt-5.6-terra}
+        - {label: gpt-6.1-terra, kind: mcp,  backend: codex,         model: gpt-6.1-terra}
         - {label: sonnet-5,    kind: native, model: sonnet-5}
         - {label: haiku,       kind: native, model: haiku}
         # FEAT-987 strong seats serve complex/unknown tasks and nothing else because
         # their exact (backend, model) is listed under complexity.strong_models.
         # Every seat above is plain and serves only standard tasks.
         - {label: antigravity, kind: mcp,    backend: google_antigravity, model: gemini-4-neon}
-        - {label: gpt-5.6-sol,  kind: mcp,   backend: codex,         model: gpt-5.6-sol}
+        - {label: gpt-6.2-sol,  kind: mcp,   backend: codex,         model: gpt-6.2-sol}
         - {label: kimi-k3,      kind: mcp,   backend: nova,          model: us.moonshotai.kimi-k3}
         - {label: opus,         kind: native, model: opus}
       # FEAT-987 — exclusive strong-seat list. A matching seat serves complex/unknown
@@ -102,14 +109,14 @@ toolkits:
       # kwarg, so that block was inert config with no reader. Superseded by the
       # `complexity:` block below -- do not reintroduce it.
       complexity:
-        # Measure before raising this strict ceiling. Preserve all strong identities.
-        cheap_max_points: 0
+        # One point admits narrow documentation/scaffolding tasks. Measure before raising it further. Preserve all strong identities.
+        cheap_max_points: 1
         cheap_models:
           - {canonical_model: qwen, backend: nova, model: qwen.qwen3-coder-next}
           - {canonical_model: minimax, backend: nova, model: minimax.minimax-m2.5}
           - {canonical_model: haiku, backend: native, model: haiku}
         strong_models:
-          - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
+          - {canonical_model: gpt-6.2-sol, backend: codex, model: gpt-6.2-sol}
           - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
           - {canonical_model: gemini-4-neon, backend: google_antigravity, model: gemini-4-neon}
           - {canonical_model: opus-4, backend: native, model: opus}

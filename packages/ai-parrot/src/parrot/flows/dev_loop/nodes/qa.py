@@ -355,7 +355,6 @@ class QANode(DevLoopNode):
         e2e_result = await run_e2e_stage(
             worktree=Path(research.worktree_path),
             spec_path=Path(research.spec_path),
-            feature_id=research.feat_id,
         )
         shared["e2e_result"] = e2e_result
         e2e_required_passed = not e2e_result["required"] or e2e_result["gate_satisfied"]

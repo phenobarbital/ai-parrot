@@ -44,6 +44,7 @@ class CheckId(str, Enum):
     FIELD_ASYNC_VALIDATOR = "field.async_validator"
     FIELD_REMOTE_RESPONSE = "field.remote_response"
     FIELD_REST = "field.rest"
+    FIELD_ENTRIES = "field.entries"
     CONSTRAINT_MIN_LENGTH = "constraint.min_length"
     CONSTRAINT_MAX_LENGTH = "constraint.max_length"
     CONSTRAINT_MIN_VALUE = "constraint.min_value"

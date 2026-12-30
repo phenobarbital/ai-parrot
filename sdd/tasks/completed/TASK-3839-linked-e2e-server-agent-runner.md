@@ -1,4 +1,4 @@
-# TASK-3839: Linked E2E example server, Epson agent, HTTP runner and offline/staging tests
+# TASK-3839: Linked E2E example server, the client agent, HTTP runner and offline/staging tests
 
 **Feature**: FEAT-611 — A2UI Linked Surfaces E2E (parallel track)
 **Spec**: `sdd/specs/a2ui-linked-e2e-parallel.spec.md`
@@ -26,7 +26,7 @@ kept strictly separate (§9 S9):
 Why each dependency:
 - **TASK-3831**: the QS 5.1.2 pin, so the staging gate can assert `installed_version() >= 5.1.2`.
 - **TASK-3832**: `examples/agents/a2ui/linked_e2e/seed_staging.py` provides `MQ_SLUG = "epson_activity_vs_targets_mq"`,
-  and `policies/source-epson.yaml` is the policy dir the server mounts.
+  and `policies/source-client.yaml` is the policy dir the server mounts.
 - **TASK-3834**: the fixed guard-call count in `test_linked_surfaces_e2e.py`, whose harness classes this task
   imports, and FilterBar validation on publish.
 - **TASK-3835**: the dict-result envelope lift in `bots/base.py`, needed by the runner's `--via-agent` path.
@@ -289,7 +289,7 @@ async def configure(self, app=None) -> None                           # agent.py
 
 ### `examples/agents/a2ui/linked_e2e/agent.py` (CREATE)
 ```python
-"""EpsonLinkedAgent — FEAT-611 M9 example agent: QuerysourceToolkit + Epson dashboard TOOL + publish_surface."""
+"""EpsonLinkedAgent — FEAT-611 M9 example agent: QuerysourceToolkit + the client dashboard TOOL + publish_surface."""
 from __future__ import annotations
 
 import importlib.util
@@ -316,7 +316,7 @@ def _load_dashboard_tool():
 
 
 class EpsonLinkedAgent(InfographicAuthoringMixin, Agent):
-    """Emits Epson linked surfaces (qs_build_linked_surface / build_epson_activity_dashboard) and publishes them."""
+    """Emits the client linked surfaces (qs_build_linked_surface / build_epson_activity_dashboard) and publishes them."""
 
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("name", AGENT_NAME)
@@ -333,7 +333,7 @@ class EpsonLinkedAgent(InfographicAuthoringMixin, Agent):
             firstdate: str = "FDOM", lastdate: str = "TODAY",
             programs: list[str] | None = None, snapshot: bool = True,
         ) -> dict:
-            """Compose the Epson activity dashboard (KPIs, visits-by-day bar, attainment table, date + program filters)."""
+            """Compose the the client activity dashboard (KPIs, visits-by-day bar, attainment table, date + program filters)."""
             pctx = _pctx_var.get()
             # FILL IN: when pctx is None and agent._dataplane_guard is set, resolve the caller's pctx from the
             #   current request/user context the bot exposes, or leave None so the TOOL fails closed
@@ -676,8 +676,8 @@ pytestmark = pytest.mark.asyncio
 REPO = Path(__file__).resolve().parents[4]
 EXAMPLE = REPO / "examples/agents/a2ui/linked_e2e"
 ACTIVITY = pd.DataFrame({"day": ["2026-09-01", "2026-09-02"], "visits": [10, 20],
-                         "program": ["epson", "pokemon"], "store_id": [1, 2]})
-TARGETS = pd.DataFrame({"program": ["epson", "pokemon"], "target": [100, 50]})
+                         "program": ["client", "pokemon"], "store_id": [1, 2]})
+TARGETS = pd.DataFrame({"program": ["client", "pokemon"], "target": [100, 50]})
 
 
 def _load(name: str):

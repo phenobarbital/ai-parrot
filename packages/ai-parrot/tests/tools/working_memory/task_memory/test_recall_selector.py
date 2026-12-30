@@ -17,7 +17,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
-import orjson
+import meteorjson as orjson
 import pytest
 from parrot.memory.compaction.tokens import HeuristicCounter
 from parrot.tools.working_memory.task_memory.models import (

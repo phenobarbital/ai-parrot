@@ -663,7 +663,7 @@ absent `e2e` key defaults the later-generated plan's policy to `optional`
   ones and never describe them as "deterministic" — live scenarios need
   explicit `PARROT_TEST_REAL_LLM=1` opt-in and a request budget;
   exploratory scenarios carry no node IDs and can never be `required`.
-- The complete `e2e-plan.md` frontmatter (`schema_version`, `feature_id`,
+- The complete plan, `sdd/tasks/e2e/<feature-slug>.md` (`schema_version`, `feature_id`,
   `spec_path`, `policy`, `targets`, `scenarios`, `budget`, `run_timeout_s`)
   is generated later, during task decomposition, once pytest node IDs are
   frozen — the spec declares policy/scenario intent only, never fabricated
@@ -729,6 +729,26 @@ Exit codes: `0` pass or skipped · `1` conflict · `2` invalid · `3` incomplete
 generated sections. **Refuse `**Status**: approved` on any non-zero exit** and report the findings;
 `skipped` (repository not configured) proceeds normally. Never hand-edit `## Governing Decisions` or
 `## Consequences` — re-run `--render` instead.
+
+### 5c. Acceptance Criteria Gate (FEAT-1093)
+
+Run on every new feature spec before approval (read-only):
+
+```bash
+parrot sdd spec criteria sdd/specs/<feature-name>.spec.md --json
+```
+
+Exit codes: `0` valid · `1` §5 findings · `2` the spec cannot be read. Show every finding (line,
+code, message) before asking for approval. On exit 1 fix §5; on exit 2 correct the input (path or
+encoding). **Refuse `**Status**: approved` on any non-zero exit.** This gate is in addition to the
+ladder (§5a), the consequence gate (§5b) and publication (§6), which stay as they are.
+
+Number the §5 criteria `AC1`, `AC2`, ... Keep each ID when its statement is revised or reordered.
+Retire a removed ID; never reuse it for another criterion. Changed statement text changes the §5
+digest, so an index that already stores one needs the reviewed remap in `/sdd-task`.
+
+A legacy spec (its per-spec index exists without `acceptance_contract`) stays advisory: report the
+findings, but do not renumber it or block on them unless the user asks to migrate it.
 
 ### 6. Commit the Spec
 

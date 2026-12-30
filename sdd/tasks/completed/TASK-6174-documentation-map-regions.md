@@ -54,7 +54,7 @@ blocked gate-open task, which updates the gate status line when it opens).
 ```text
 wiki/outputs/a2ui-system-a-and-interactions.md
   :29  ### Vocabulary and phases
-  :194 ## Catalog 1.5.0 (FEAT-977, Carlos fidelity)
+  :194 ## Catalog 1.5.0 (FEAT-977, the legacy-report author fidelity)
   :267 ### Map bubbles (`sizeField`, `colorField`)
   :279 ### Indicator format and grouped `rowClick` (`grouped-interactions`, closed)   <- insert the new subsection before this
   :296 ### Fixture-only examples   <- add `map_regions_choropleth` to its list

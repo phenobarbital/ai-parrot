@@ -9,7 +9,7 @@ abstraction layer.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime
 from enum import Enum
 from typing import Any, Literal, Union
@@ -17,11 +17,12 @@ from typing import Any, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .auth import AuthConfig
-from .constraints import DependencyRule, FieldConstraints, PostDependency
+from .constraints import DependencyOperation, DependencyRule, FieldCondition, FieldConstraints, PostDependency
 from .events import FormEventsConfig
 from .options import FieldOption, OptionsSource
 from .persistence import FormPersistenceConfig
 from .relations import RelationSpec
+from .repeat import RepeatConfig
 from .types import FieldType, LocalizedString
 from .llm_validation import LLMValidationConfig
 from .audit_trail import AuditTrailConfig
@@ -128,6 +129,9 @@ class FormField(BaseModel):
             Many2many reference, or a One2many embedded-rows relation.
             ``None`` (default) means the field carries no relational
             meaning; existing renderers and consumers are unaffected.
+        repeat: Makes an ``ARRAY`` of ``GROUP`` a Loop (FEAT-1083): a group
+            of questions answered once per entry. ``None`` (default) leaves
+            the field as it was.
         meta: Arbitrary metadata for renderer-specific extensions.
         content_type: Optional MIME type hint for the expected answer (e.g.
             "text/markdown", "text/yaml", "application/json"). ``None`` means
@@ -179,6 +183,7 @@ class FormField(BaseModel):
     hint: LocalizedString | None = None
     # FEAT-649 — LLM plausibility opt-in; None inherits FormSchema.llm_validation.enabled.
     llm_validation: bool | None = None
+    repeat: RepeatConfig | None = None
 
     @property
     def is_relational(self) -> bool:
@@ -223,6 +228,23 @@ class FormField(BaseModel):
             if self.item_template is None:
                 raise ValueError(f"Field '{self.field_id}': relation mode='embed' requires " "item_template to be set")
 
+        return self
+
+    @model_validator(mode="after")
+    def _validate_repeat(self) -> FormField:
+        """Accept ``repeat`` only on an ``ARRAY`` of ``GROUP`` that a client can repeat (FEAT-1083)."""
+        if self.repeat is None:
+            return self
+        prefix = f"Field '{self.field_id}': repeat"
+        if self.field_type != FieldType.ARRAY:
+            raise ValueError(f"{prefix} requires field_type=ARRAY (got {self.field_type.value!r})")
+        if self.relation is not None:
+            raise ValueError(f"{prefix} cannot be combined with relation")
+        template = self.item_template
+        if template is None or template.field_type != FieldType.GROUP or not template.children:
+            raise ValueError(f"{prefix} requires item_template to be a GROUP with at least one child")
+        if any(child.field_type == FieldType.ARRAY for child in walk_fields([template])):
+            raise ValueError(f"{prefix} does not allow an ARRAY inside an entry")
         return self
 
 
@@ -711,7 +733,9 @@ def derive_stable_identities(schema: FormSchema, form_uid: uuid.UUID) -> None:
       every child, so no two forms can share one;
     * **deterministic** — the same (form_uid, local id) pair always produces
       the same uid, so the operation is idempotent and reproducible;
-    * **structure-preserving** — nothing but the uids changes.
+    * **structure-preserving** — nothing but the uids changes;
+    * **reference-preserving** — every rule and Loop reference to an old
+      ``field_uid`` follows it to the new one (FEAT-1083).
 
     Args:
         schema: The schema to rewrite. Mutated in place.
@@ -724,8 +748,58 @@ def derive_stable_identities(schema: FormSchema, form_uid: uuid.UUID) -> None:
         for item in section.fields:
             if isinstance(item, FormSubsection):
                 item.subsection_uid = uuid.uuid5(form_uid, f"subsection:{item.subsection_id}")
+    uids: dict[str, uuid.UUID] = {}
     for field in schema.iter_fields_recursive():
-        field.field_uid = uuid.uuid5(form_uid, f"field:{field.field_id}")
+        new_uid = uuid.uuid5(form_uid, f"field:{field.field_id}")
+        uids[str(field.field_uid)] = new_uid
+        field.field_uid = new_uid
+    _remap_references(schema, uids)
+
+
+def _remap_references(schema: FormSchema, uids: Mapping[str, uuid.UUID]) -> None:
+    """Make every ``field_uid`` reference follow its field, in place (FEAT-1083).
+
+    A reference that is not in ``uids`` is left as it is, so ``check_schema`` still reports it.
+
+    Args:
+        schema: The schema whose references are rewritten.
+        uids: New ``field_uid`` for each old one, keyed by the old uid as a string.
+    """
+
+    def _conditions(conditions: Iterable[FieldCondition] | None) -> None:
+        for cond in conditions or []:
+            if cond.field_uid is not None:
+                cond.field_uid = uids.get(str(cond.field_uid), cond.field_uid)
+
+    def _operation(operation: DependencyOperation) -> None:
+        operation.operands = [str(uids.get(ref, ref)) for ref in operation.operands]
+        operation.target = str(uids.get(operation.target, operation.target))
+
+    def _rule(rule: DependencyRule | None) -> None:
+        if rule is None:
+            return
+        _conditions(rule.conditions)
+        for group in rule.groups or []:
+            _conditions(group.conditions)
+        for operation in rule.operations or []:
+            _operation(operation)
+
+    for section in schema.sections:
+        _rule(section.depends_on)
+        for item in section.fields:
+            if isinstance(item, FormSubsection):
+                _rule(item.depends_on)
+
+    for field in schema.iter_fields_recursive():
+        _rule(field.depends_on)
+        for post in field.post_depends or []:
+            post.target = str(uids.get(post.target, post.target))
+            _conditions(post.conditions)
+            if post.operation:
+                _operation(post.operation)
+        if field.repeat is not None and field.repeat.count_field_uid is not None:
+            old_uid = field.repeat.count_field_uid
+            field.repeat.count_field_uid = uids.get(str(old_uid), old_uid)
 
 
 class RenderWarning(BaseModel):

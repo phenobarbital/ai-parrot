@@ -34,7 +34,7 @@ from ..core.schema import (
 )
 from ..core.style import StyleSchema
 from ..core.types import FieldType, LocalizedString
-from .base import AbstractFormRenderer
+from .base import AbstractFormRenderer, ensure_repeat_supported
 
 logger = logging.getLogger(__name__)
 
@@ -349,6 +349,7 @@ class A2UIFormRenderer(AbstractFormRenderer):
             ``createSurface`` envelope (``content_type ==
             "application/a2ui+json"``).
         """
+        ensure_repeat_supported(form, "A2UI")
         m = _a2ui_ns()
         self._m = m
         try:

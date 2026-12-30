@@ -8,7 +8,7 @@ e2e:
   scenario_ids: [s1-server-lane, s2-join-dsl-filterbar, s3-multiquery, s5-tenant-route, s4-admin-chat]
 ---
 
-# Feature Specification: A2UI Linked Surfaces E2E — parallel track (Epson, staging, querysource 5.1.2)
+# Feature Specification: A2UI Linked Surfaces E2E — parallel track (the client, staging, querysource 5.1.2)
 
 **Feature ID**: FEAT-611
 **Date**: 2026-09-28
@@ -16,7 +16,7 @@ e2e:
 **Status**: approved
 **Target version**: next dev minor
 **Proposal**: `sdd/proposals/a2ui-linked-e2e-parallel.proposal.md` (accepted) · research `sdd/state/FEAT-611/`
-**Sibling**: FEAT-610 `a2ui-linked-e2e-test` (Jesús Lara), which covers the browser lane over `polestar_graduates_directory`
+**Sibling**: FEAT-610 `a2ui-linked-e2e-test` (the maintainers), which covers the browser lane over `polestar_graduates_directory`
 
 ---
 
@@ -34,7 +34,7 @@ FEAT-598 (A2UI Linked Surfaces) is merged into `dev`, but nobody has tested it e
 The proposal research also found that the Svelte linked lane **cannot be reached from a real agent chat**. There are five chained blockers (F014), and there is silent drift between the TS and Python lanes (F015). The one existing E2E test fakes every external dependency, and the vitest suites have never run. On top of that, the venv had querysource 4.5.11; the user asked for this to be validated on the **latest querysource, 5.1.2**.
 
 ### Goals
-- G1: Runnable, asserting E2E scenarios S1, S2, S3 and S5 over the Epson slugs, run against **staging** with **querysource 5.1.2**.
+- G1: Runnable, asserting E2E scenarios S1, S2, S3 and S5 over the the client slugs, run against **staging** with **querysource 5.1.2**.
 - G2: S4. A real BotManager agent emits a linked surface that renders and refreshes in the admin UI's `A2UISurface` (Svelte), with the FilterBar active.
 - G3: Python↔TS parity. For the same descriptor and params, `execute_sources` and `LinkedLane` produce identical conditions and identical rows.
 - G4: Fix the minimal set of core defects that block G1–G3 (§3 M3–M7), with regression tests.
@@ -56,7 +56,7 @@ The work has two halves.
 
 **(a) Example and harness.** This lives under `examples/agents/a2ui/linked_e2e/`, which the `.gitignore:31` whitelist already covers.
 - An aiohttp app mounts QuerySource, AuthHandler, BotManager and the dataplane guard, following the `app.py` mount order.
-- An Epson agent uses `QuerysourceToolkit` plus an example TOOL, `build_epson_activity_dashboard`. That TOOL composes a multi-widget, multi-source surface through `builders.build_linked_surface`, which is the only composer able to emit a FilterBar and a join (F011).
+- An the client agent uses `QuerysourceToolkit` plus an example TOOL, `build_epson_activity_dashboard`. That TOOL composes a multi-widget, multi-source surface through `builders.build_linked_surface`, which is the only composer able to emit a FilterBar and a join (F011).
 - An idempotent staging seed creates the multiquery slug and a demo PBAC policy in an **example-local** policy directory.
 - An asserting HTTP runner, `run_e2e.py`, executes S1/S2/S3/S5 and exits non-zero on the first failed assertion.
 - The same scenarios run as pytest integration tests marked `staging`, skipped unless `ENV=staging`, plus an offline tier that reuses the FakeQS pattern from `test_linked_surfaces_e2e.py`.
@@ -168,7 +168,7 @@ async def build_epson_activity_dashboard(firstdate: str = "FDOM", lastdate: str 
 - **Interface Skeleton**: none (config only).
 
 ### Module 2: Staging verification and idempotent seed
-- **Path**: `examples/agents/a2ui/linked_e2e/seed_staging.py` (new), `examples/agents/a2ui/linked_e2e/policies/source-epson.yaml` (new), `sdd/state/FEAT-611/findings/F020-staging-slug-definitions.md` (new, evidence)
+- **Path**: `examples/agents/a2ui/linked_e2e/seed_staging.py` (new), `examples/agents/a2ui/linked_e2e/policies/source-client.yaml` (new), `sdd/state/FEAT-611/findings/F020-staging-slug-definitions.md` (new, evidence)
 - **Responsibility**:
   1. With `ENV=staging`, read-only, call `qs_describe_slug` for `epson_field_activity` and `epson_program_targets` and record their SQL, columns and placeholders.
   2. Seed `epson_activity_vs_targets_mq`, a multiquery that joins the two slugs on `program` and has two output frames, `result` and `targets`. It goes through `QuerysourceToolkit(allow_write=True).save_multiquery(..., overwrite=True)`.
@@ -188,7 +188,7 @@ async def build_epson_activity_dashboard(firstdate: str = "FDOM", lastdate: str 
       """Upsert MQ_SLUG via QuerysourceToolkit.save_multiquery (verified: toolkit.py:605); idempotent."""
   ```
   ```yaml
-  # policies/source-epson.yaml — resource string inferred (no ResourceType.SOURCE; fallback raw string, NA resources.py:97-110)
+  # policies/source-client.yaml — resource string inferred (no ResourceType.SOURCE; fallback raw string, NA resources.py:97-110)
   version: "1.0"
   policies:
     - name: demo_allow_epson_linked_sources
@@ -289,7 +289,7 @@ async def build_epson_activity_dashboard(firstdate: str = "FDOM", lastdate: str 
       """linked_service > LinkedSurfaceService(guard) > bot._dataplane_guard > LinkedSurfaceService(guard=None)."""
   ```
 
-### Module 8: Epson dashboard TOOL, golden and parity harness
+### Module 8: the client dashboard TOOL, golden and parity harness
 - **Path**: `examples/agents/a2ui/linked_e2e/dashboard_tool.py` (new), `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_epson_dashboard.json` (new golden), `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/parity/epson_dashboard_params.json` (new), `packages/ai-parrot/tests/outputs/a2ui/linked/test_epson_dashboard_golden.py` (new), `packages/ai-parrot-server/ui/src/lib/components/agents/canvas/a2ui/linked/parity.test.ts` (new) + `packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_parity.py` (new wrapper)
 - **Responsibility**:
   - Compose S2 with `build_linked_surface`. Sources: `activity` (epson_field_activity, params firstdate/lastdate) and `targets` (epson_program_targets). A derived `attainment` source joins `targets` and applies `group_by program → derive attainment=visits/target → sort`.
@@ -570,7 +570,7 @@ Verified against: `ad49b248b`
 | `packages/ai-parrot-server/ui/src/lib/types/agent.ts` | MODIFY | `a2ui_envelope?` | :51 | (re-grep at task time) |
 | `pytest.ini` | MODIFY | `markers =` block | :1-12 | (re-grep at task time) |
 | `.gitignore` | MODIFY (only if an `.html` is added) | `examples/**/*.html` | :37 | 1 |
-| `examples/agents/a2ui/linked_e2e/{server,agent,dashboard_tool,seed_staging,run_e2e}.py`, `policies/source-epson.yaml`, `README.md` | CREATE | — | — | — |
+| `examples/agents/a2ui/linked_e2e/{server,agent,dashboard_tool,seed_staging,run_e2e}.py`, `policies/source-client.yaml`, `README.md` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_epson_dashboard.json`, `…/fixtures/parity/epson_dashboard_params.json` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/outputs/a2ui/linked/test_epson_dashboard_golden.py`, `packages/ai-parrot-server/tests/integration/test_linked_e2e_{offline,staging}.py`, `packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_parity.py`, `C/a2ui/linked/parity.test.ts` | CREATE | — | — | — |
 
@@ -581,7 +581,7 @@ Verified against: `ad49b248b`
 ### Patterns to Follow
 - The mount order from `app.py`, as reused by FEAT-610: QuerySource(lazy=False) → PBAC → BotManager → AuthHandler.
 - FakeQS / fake guard / fake QueryModel from `test_linked_surfaces_e2e.py:203-308` for the offline tier.
-- Epson envelopes `linked_dashboard_join.json` / `linked_multiquery_public.json` as the shape references.
+- the client envelopes `linked_dashboard_join.json` / `linked_multiquery_public.json` as the shape references.
 - Svelte 5 runes only; tests next to the code; `pnpm` only.
 - An example TOOL output carries the same `{"a2ui_envelope", "artifacts":[{"type":"a2ui_linked_surface"}]}` shape as the toolkit, so M5's lift covers both.
 
@@ -608,13 +608,13 @@ Verified against: `ad49b248b`
 ## 8. Open Questions
 
 - [x] Coverage scope. *Resolved in proposal*: all four (server lane + share + PBAC, join + DSL + FilterBar, multiquery, admin chat). S5 was added after querysource 5.1.2 fixed the tenant routes.
-- [x] Dataset. *Resolved in proposal*: Epson (`epson_field_activity` + `epson_program_targets`).
+- [x] Dataset. *Resolved in proposal*: the client (`epson_field_activity` + `epson_program_targets`).
 - [x] Environment. *Resolved in proposal*: staging (`env/staging`); no production writes.
 - [x] querysource version. *Resolved in proposal (2026-09-28, Javier)*: test on **5.1.2**. The venv is upgraded, and the pins and lock are bumped by M1.
 - [ ] Q1: The real definitions of the `epson_*` slugs in staging, and staging credentials for the E2E user. *Owner: Javier (M2)*
-- [ ] Q2: Should `QuerySlugSource` map `DataNotFound` to empty rows for linked lanes? This changes dataset_manager semantics, so it is out of scope unless approved. *Owner: Javier / Jesús*
-- [ ] Q3: Merge order with FEAT-610, for the pin and for `linked/index.ts`. *Owner: Javier + Jesús*
-- [ ] Q4: Should the core `QuerysourceToolkit.build_linked_surface` also execute under the caller's pctx and the dataplane guard? Today it uses `pctx=None, guard=None` (toolkit.py:386). This spec only hardens the example TOOL, because the core change alters behaviour for every agent. *Owner: Javier / Jesús* (escalated from §9 S4)
+- [ ] Q2: Should `QuerySlugSource` map `DataNotFound` to empty rows for linked lanes? This changes dataset_manager semantics, so it is out of scope unless approved. *Owner: Javier / the maintainers*
+- [ ] Q3: Merge order with FEAT-610, for the pin and for `linked/index.ts`. *Owner: Javier + the maintainers*
+- [ ] Q4: Should the core `QuerysourceToolkit.build_linked_surface` also execute under the caller's pctx and the dataplane guard? Today it uses `pctx=None, guard=None` (toolkit.py:386). This spec only hardens the example TOOL, because the core change alters behaviour for every agent. *Owner: Javier / the maintainers* (escalated from §9 S4)
 
 ---
 
@@ -633,7 +633,7 @@ Verified against: `ad49b248b`
 | S7 | Identical multiquery frame selection across lanes (api) | CONFIRM | Verified divergence: Python raises (query_slug.py:238), TS falls back to `result`/`[]` (fetch.ts:22-40) | §3 M3, §4 |
 | S8 | Validate FilterBar bindings at envelope validation (api) | CONFIRM | Already M4; locked names are an explicit issue code | §3 M4 |
 | S9 | Separate the fake tier from the gated staging verdict (testing) | CONFIRM | Already M9 (offline + `-m staging`); the staging suite refuses non-staging targets | §3 M9 |
-| S10 | Keep the Epson TOOL thin and example-scoped (alternative) | CONFIRM | Consistent with the M8 design | §3 M8 |
+| S10 | Keep the the client TOOL thin and example-scoped (alternative) | CONFIRM | Consistent with the M8 design | §3 M8 |
 
 Summary: **10** confirmed (1 also escalated) · **0** rejected · **1** escalated.
 
