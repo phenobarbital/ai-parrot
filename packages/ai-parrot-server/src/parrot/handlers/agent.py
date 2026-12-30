@@ -1928,7 +1928,11 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             user_id = resolve_user_id(self.request, request_session)
         else:
             user_id = next(
-                (getattr(request_session, attr) for attr in ("user_id", "id", "username") if hasattr(request_session, attr)),
+                (
+                    getattr(request_session, attr)
+                    for attr in ("user_id", "id", "username")
+                    if hasattr(request_session, attr)
+                ),
                 None,
             )
 

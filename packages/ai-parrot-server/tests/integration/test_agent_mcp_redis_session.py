@@ -134,9 +134,7 @@ class Harness:
         self.clients.append(client)
         return client
 
-    async def handler(
-        self, method: str, body: dict[str, Any], session: SessionData | str
-    ) -> AgentTalk:
+    async def handler(self, method: str, body: dict[str, Any], session: SessionData | str) -> AgentTalk:
         """Resolve a saved Navigator session from Redis or supply an already loaded one."""
         route = {"agent_id": "bot"}
         if method == "GET":

@@ -181,8 +181,10 @@ async def save_changes(request: Any, session: Any, changes: dict[str, Any]) -> N
 def session_manager(base: ToolManager, shared: ToolManager | None, *, clone: bool = False) -> ToolManager:
     """Drop stale caller proxies copied by ToolManager.clone without closing inherited clients."""
     stale = [
-        name for name in base.list_tools()
-        if isinstance(tool := base.get_tool(name), MCPToolProxy) and (shared is None or tool is not shared.get_tool(name))
+        name
+        for name in base.list_tools()
+        if isinstance(tool := base.get_tool(name), MCPToolProxy)
+        and (shared is None or tool is not shared.get_tool(name))
     ]
     if clone or stale or base is shared or base.list_mcp_servers():
         base = base.clone()
