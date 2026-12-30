@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6888
@@ -111,4 +111,15 @@ Inspect --bind pairs for primary, linked and redirected fixtures. Confirm no sha
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6889
+- Feature: private-sdd-research
+- Implementation SHA: a9f8abe0405757f7e327ce3d6300480094ab36ac
+- Closed at (UTC): 2026-12-30T01:37:02+00:00
+- Fix commits: c73f89a49b13fd9c5b551d9992ca7ed270d0286f
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| scope_note | test file added to the task list at review, owner-approved |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 88s · Tokens: n/a |

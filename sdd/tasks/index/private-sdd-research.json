@@ -76,7 +76,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -90,8 +90,9 @@
       "parallelism_notes": "TASK-6888 adds research_dirs in the same worktree_environment.py file.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6889-bind-shared-research.md"
+      "completed_at": "2026-12-30T01:37:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6889-bind-shared-research.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6890",
