@@ -37,6 +37,7 @@ El test de FEAT-1089 usa un dict en una sola petición. El servicio persistente 
 - Mantener la duración de la sesión. Guardar solo descriptores permitidos o referencias a configuración de servidor, vinculados a tenant, usuario, agente y sesión autenticados. Sin caché global de gestores ni migración al almacén de preferencias.
 - Aplicar las políticas al guardar y volver a comprobarlas antes de conectar y usar las herramientas. Rechazar configuraciones que requieran persistir secretos sin referencia segura. Evitar éxitos ficticios al fallar la conexión o la escritura.
 - Cubrir las dos formas de PATCH, sesiones frías y calientes, cancelación, revocación y sustitución. Mantener el comportamiento de las herramientas ajenas a MCP y la restauración de preferencias explícitamente guardadas. No modificar el transporte WebSocket.
+- Excepción para HOTFIX-b49f3bc27d06-6 (2026-12-30). El propietario aprobó corregir el acceso a red interna de POST; para ello el orquestador permite un único cambio en el transporte WebSocket: usar la sesión protegida cuando el destino lo eligió el usuario. El propietario no aprobó este punto de forma expresa; se le informa al cerrar. Los destinos de operador no cambian.
 
 ## Fix plan
 
