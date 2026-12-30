@@ -83,6 +83,14 @@ end
 return 1
 """
 
+# pcall: a key that is not a string is an index of some tenant, so it never matches.
+_DELETE_IF_UNCHANGED_SCRIPT = """
+if redis.pcall('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
 
 class CrewRedis:
     """Redis-based persistence for AgentsCrew definitions."""
@@ -188,6 +196,18 @@ class CrewRedis:
             return None
         return raw
 
+    async def _delete_if_unchanged(self, key: str, expected: str) -> int:
+        """Atomically delete a legacy key that still holds the expected value.
+
+        Args:
+            key: Legacy key, which a tenant may own or take over at any time.
+            expected: Value that proves the key is the default tenant's.
+
+        Returns:
+            The number of keys deleted.
+        """
+        return int(await self.redis.eval(_DELETE_IF_UNCHANGED_SCRIPT, 1, key, expected))
+
     def _get_legacy_list_key(self) -> str:
         return f"{self.key_prefix}:list"
 
@@ -270,12 +290,16 @@ class CrewRedis:
         normalized_tenant = self._normalize_tenant(tenant)
         namespaced_raw = await self.redis.get(self._get_key(name, normalized_tenant))
         legacy_raw = None
+        legacy_foreign = False
         if normalized_tenant == "global":
-            legacy_raw = await self.redis.get(self._get_legacy_key(name))
+            try:
+                legacy_raw = await self.redis.get(self._get_legacy_key(name))
+            except ResponseError:  # another tenant's index
+                legacy_foreign = True
 
         # An unreadable legacy value is not proven foreign: it stays a conflict or a parse failure.
         legacy_owner = self._legacy_owner(legacy_raw) if legacy_raw is not None else None
-        legacy_foreign = legacy_owner is not None and legacy_owner != (name, "global")
+        legacy_foreign = legacy_foreign or (legacy_owner is not None and legacy_owner != (name, "global"))
         if legacy_foreign:
             if namespaced_raw is None:
                 raise ValueError(f"The legacy Redis key for {normalized_tenant}/{name} holds another crew")
@@ -506,8 +530,7 @@ class CrewRedis:
             # First, get the crew to extract the ID
             crew = await self.load_crew(name, tenant)
             # Checked before the first delete, so an outage cannot leave a half-deleted crew.
-            # shortcut: check and delete are two commands, revisit if legacy keys are ever written again.
-            owns_legacy_key = tenant == "global" and await self._get_owned_legacy(name) is not None
+            legacy_raw = await self._get_owned_legacy(name) if tenant == "global" else None
 
             key = self._get_key(name, tenant)
             result = await self.redis.delete(key)
@@ -516,8 +539,8 @@ class CrewRedis:
             await self.redis.srem(self._get_list_key(tenant), name)
 
             if tenant == "global":
-                if owns_legacy_key:
-                    legacy_result = await self.redis.delete(self._get_legacy_key(name))
+                if legacy_raw is not None:
+                    legacy_result = await self._delete_if_unchanged(self._get_legacy_key(name), legacy_raw)
                     result = result or legacy_result
                 await self.redis.srem(self._get_legacy_list_key(), name)
 
@@ -526,8 +549,8 @@ class CrewRedis:
                 id_key = self._get_id_mapping_key(crew.crew_id, tenant)
                 await self.redis.delete(id_key)
                 if tenant == "global":
-                    legacy_id_key = self._get_legacy_id_mapping_key(crew.crew_id)
-                    await self.redis.delete(legacy_id_key)
+                    # crew_id is caller-supplied, so this key may be a crew or index of a tenant called "id".
+                    await self._delete_if_unchanged(self._get_legacy_id_mapping_key(crew.crew_id), name)
 
             if await self.redis.scard(self._get_list_key(tenant)) == 0:
                 await self.redis.srem(self._get_tenants_key(), tenant)

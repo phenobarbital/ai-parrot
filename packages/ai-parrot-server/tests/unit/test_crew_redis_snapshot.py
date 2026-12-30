@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ class FakeRedis:
         self.raise_on_smembers = False
         self.failing_smembers: set[str] = set()
         self.eval_calls = 0
+        self.before_compare: Callable[[], None] | None = None
 
     async def get(self, key: str) -> str | None:
         if key in self.sets:
@@ -49,6 +51,13 @@ class FakeRedis:
         self.eval_calls += 1
         keys = arguments[:numkeys]
         args = arguments[numkeys:]
+        if numkeys == 1:  # compare-and-delete of one string key
+            if self.before_compare is not None:
+                self.before_compare()
+            if self.values.get(keys[0]) != args[0]:
+                return 0
+            del self.values[keys[0]]
+            return 1
         namespaced_key, legacy_key, namespaced_list, legacy_list, tenants_key = keys[:5]
         namespaced_present, namespaced_raw, has_legacy, legacy_present, legacy_raw = args[:5]
         name, mapping_start, mapping_count, tenant = args[5:]
@@ -284,3 +293,47 @@ async def test_snapshot_cleanup_keeps_foreign_legacy_key(store: CrewRedis) -> No
     assert fake.values[store._get_id_mapping_key("id-1", "acme")] == "sales"
     assert fake.sets[store._get_list_key("acme")] == {"sales"}
     assert fake.sets[store._get_legacy_list_key()] == set()
+
+
+@pytest.mark.asyncio
+async def test_delete_keeps_a_crew_saved_over_the_legacy_key(store: CrewRedis) -> None:
+    """A tenant that saves its crew between the check and the delete does not lose it."""
+    fake: FakeRedis = store.redis
+    key = store._get_legacy_key("acme:sales")
+    fake.values[key] = _payload("acme:sales", "id-1")
+    replacement = _payload("sales", "id-2", "acme")
+    fake.before_compare = lambda: fake.values.update({key: replacement})
+
+    assert await store.delete_crew("acme:sales") is False
+
+    assert fake.values[key] == replacement
+
+
+@pytest.mark.asyncio
+async def test_delete_keeps_a_foreign_key_spelled_by_the_crew_id(store: CrewRedis) -> None:
+    """``crew_id`` is chosen by the caller, so the legacy mapping key can be tenant ``id``'s crew or index."""
+    foreign = _seed(store, "sales", "id-1", "id")
+    fake: FakeRedis = store.redis
+    for crew_id in ("sales", "list"):
+        _seed(store, "own", crew_id, "global")
+        assert await store.delete_crew("own") is True
+        assert store._get_id_mapping_key(crew_id, "global") not in fake.values
+
+    assert fake.values[store._get_key("sales", "id")] == foreign
+    assert fake.sets[store._get_list_key("id")] == {"sales"}
+
+
+@pytest.mark.asyncio
+async def test_snapshot_ignores_a_foreign_index_key(store: CrewRedis) -> None:
+    """A default-tenant crew named like another tenant's index can still be listed."""
+    _seed(store, "sales", "id-1", "acme")
+    with pytest.raises(ValueError, match="another crew"):
+        await store.snapshot_crew("acme:list")
+
+    _seed(store, "acme:list", "id-2", "global")
+    snapshot = await store.snapshot_crew("acme:list")
+
+    assert snapshot is not None and snapshot.legacy_foreign is True
+    assert await store.delete_snapshot(snapshot) is CrewRedisCleanupResult.deleted
+    fake: FakeRedis = store.redis
+    assert fake.sets[store._get_list_key("acme")] == {"sales"}
