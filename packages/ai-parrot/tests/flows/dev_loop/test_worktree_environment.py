@@ -472,6 +472,7 @@ def test_linked_checkout_without_admin_dir_binds_nothing_extra(
         (env.parent / ".git").resolve(),
         (env.parent / "artifacts" / "logs" / "sdd-coder-usage").resolve(),
         (env.parent / ".parrot" / "experience").resolve(),
+        (env.parent / ".parrot" / "research").resolve(),
     ]
 
 
