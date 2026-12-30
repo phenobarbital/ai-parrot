@@ -150,7 +150,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -165,8 +165,9 @@
       "parallelism_notes": "TASK-6888 supplies research_root and the component validation rules. TASK-6891 provides the consolidated .gitignore checked by the intake regression.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6892-prune-shared-intake.md"
+      "completed_at": "2026-12-30T02:07:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6892-prune-shared-intake.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6893",
