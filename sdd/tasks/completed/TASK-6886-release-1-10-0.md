@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1095 — A2UI catalog — section cards, head icon and note, ledger share total, split click
 **Spec**: `sdd/specs/a2ui-catalog-section-cards.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S
 **Depends-on**: TASK-6885
@@ -188,8 +188,8 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: Claude Code (host session)
+**Date**: 2026-12-30
+**Notes**: The renderer shipped first (navigator-svelte FEAT-1176). Five gates added to `ENABLED_FEATURES`, version 1.10.0, artifact regenerated with `export --write` and `--check` clean. The a2ui suite fails the same 69 tests as `dev` (no new failures). ruff is clean.
 
-**Deviations from spec**: none
+**Deviations from spec**: four gate tests that compare the offered schema with the committed artifact (`test_coverage_parity_gate.py`, `test_dashboard_parity_gate.py`, `test_narrative_component.py`, `test_interactions.py`) now use the 1.10.0 release set, as 1.9.0 did for its own release. The wiki's FEAT-1095 section says the gates are open.

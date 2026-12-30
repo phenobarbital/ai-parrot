@@ -60,6 +60,12 @@ ENABLED_FEATURES: frozenset[str] = frozenset(
         "dashboard-parity",
         "thermometer-targets",
         "category-tiles",
+        # parrot-catalog 1.10.0 opens the five FEAT-1095 gates after navigator-svelte renders them.
+        "section-cards",
+        "head-icon",
+        "head-meta",
+        "ledger-share-total",
+        "split-click",
     }
 )
 
