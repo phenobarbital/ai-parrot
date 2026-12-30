@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: in-progress
+**Status**: done-with-issues
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: HOTFIX-b49f3bc27d06-1
@@ -153,6 +153,18 @@ Probar a través de los handlers reales. Sustituir solo las dependencias externa
 Implementar ahora en la rama local de ejecución del brief, que ya incluye FEAT-1089 en 9b774ce9f4. Revalidar contra dev antes de publicar. Revisar dependencias en `sdd/briefs/mcp-redis-session-persistence.index.json`. Verificar rutas y firmas antes de implementar. Usar el entorno compartido con PYTHONPATH del worktree, registrar resultados en `artifacts/logs/` y cerrar con el flujo SDD del repositorio.
 
 ## Completion Note
+
+### Cierre tras la ampliación (done-with-issues, verificación parcial)
+
+Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1. Los pasos 5 a 8 se integraron en `5e5051153f`. `9734147f8b` corrige 10 pruebas de AgentTalk que la primera entrega había roto: un POST sin almacén de sesión configurado volvía a fallar y `session_manager` clonaba gestores sin servidores MCP. Lint sin errores ni residuos.
+
+Comandos de la tarea: 57 éxitos y 4 omisiones, más 10 éxitos y 2 omisiones en `test_mcp_restore_hook.py`. La validación merge final (`bf4b7775:HOTFIX-b49f3bc27d06-2:merge-final`) termina en `failed` con 51 fallos; todos se reproducen en el árbol base `80e15fc899`.
+
+Host deferred: casos Redis reales de `test_agent_mcp_redis_session.py` y `test_mcp_persistence_redis.py` :: command=`pytest packages/ai-parrot-server/tests/integration/test_agent_mcp_redis_session.py packages/ai-parrot-server/tests/unit/test_mcp_persistence_redis.py -q` :: prerequisite=Redis local
+
+La revisión independiente encontró una regresión no resuelta (`issue:411681b74a55`, major): AgentTalk descarta y no cierra los clientes MCP activados con `POST /{agent}/mcp-servers` cuando la sesión conserva el gestor. Afecta a los criterios 2 y 3. Otros hallazgos: `issue:ef0bd477f89f`, `issue:f17dfd98cedf`, `issue:4481d566aac4`, `issue:1353440ccfed`. PATCH ahora rechaza `headers`, `auth_config` y `transport`; requiere nota de versión.
+
+### Primera entrega
 
 Implementación en `509e29ffd9`, formato en `d4e1cc1dca` y guardado único de PATCH mixto en `5eb99e5be49471e96328aac1392870cf15191a0b`.
 
