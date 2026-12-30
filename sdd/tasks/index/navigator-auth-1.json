@@ -456,7 +456,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -468,8 +468,9 @@
       "parallelism_notes": "TASK-6837 aporta arnés HTTP en test_navigator_auth_1.py. TASK-6840 aporta require_mount_grant en las dos rutas. TASK-6841 aporta vinculación de Mcp-Session-Id.",
       "assigned_to": null,
       "started_at": "2026-12-29T17:49:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6842-nav-mcp-contract.md"
+      "completed_at": "2026-12-30T14:29:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6842-nav-mcp-contract.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6843",
