@@ -196,9 +196,11 @@ class NavigatorTenantResolver:
             tenants = frozenset(program for program in programs if program.strip())
             selected = None
             if session is not None:
-                # Authorization and dispatch can resolve the same request independently.
-                # Pin the first decision, but recheck membership on every use.
-                selections = request.setdefault(self._selections, {})
+                # Authorization and dispatch can resolve the same HTTP request independently.
+                # Pin the first decision, but recheck membership on every use. A WebSocket
+                # reuses its handshake request for every turn, so it is never pinned.
+                websocket = request.headers.get("Upgrade", "").lower() == "websocket"
+                selections = {} if websocket else request.setdefault(self._selections, {})
                 key = (user_id, session.session_id)
                 if key not in selections:
                     proposed = await self._selector(*key) if tenants else None

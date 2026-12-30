@@ -82,6 +82,18 @@ async def test_revocation_and_session_input() -> None:
     assert selector.await_count == 2
 
 
+async def test_websocket_turns_read_the_current_selection() -> None:
+    """A handshake request is reused across turns, so no turn keeps an earlier selection."""
+    request = make_mocked_request("GET", "/", headers={"Upgrade": "websocket"})
+    request["NAV_SESSION"] = _request(["A", "B"])["NAV_SESSION"]
+    resolver = NavigatorTenantResolver(AsyncMock(side_effect=["A", "B", None, "Z"]))
+    assert (await resolver.resolve(request)).tenant == "A"
+    assert (await resolver.resolve(request)).tenant == "B"
+    assert (await resolver.resolve(request)).tenant is None
+    with pytest.raises(web.HTTPForbidden):
+        await resolver.resolve(request)
+
+
 async def test_missing_user_skips_selection() -> None:
     """An unidentified user receives no programs or privilege flags."""
     selector = AsyncMock()
