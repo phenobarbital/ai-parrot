@@ -29,6 +29,7 @@ from navigator_auth.decorators import is_authenticated, user_session
 from navigator_session import get_session
 from pydantic import ValidationError
 
+from parrot.auth.session_identity import resolve_user_id
 from parrot.handlers import session_mcp
 from parrot.handlers.mcp_persistence import MCPPersistenceService
 from parrot.handlers.scope import get_scope_resolver
@@ -67,16 +68,12 @@ def _get_user_id_from_handler(handler: BaseView) -> str:
     Raises:
         web.HTTPUnauthorized: If the session or user_id is absent.
     """
-    session = getattr(handler, '_session', None)
-    if not session:
+    if handler.session is None:
         raise web.HTTPUnauthorized(reason="Session not available.")
-    user_id = (
-        session.get('session', {}).get('user_id')
-        or session.get('user_id')
-    )
+    user_id = resolve_user_id(handler.request, handler.session)
     if not user_id:
         raise web.HTTPUnauthorized(reason="User ID not found in session.")
-    return str(user_id)
+    return user_id
 
 
 async def _get_tool_manager(request: web.Request, agent_id: str) -> ToolManager:

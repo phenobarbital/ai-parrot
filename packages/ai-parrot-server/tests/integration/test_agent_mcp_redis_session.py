@@ -911,15 +911,79 @@ def _external_stores(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncM
     return vault, save
 
 
-async def _post_server(harness: Harness, session: SessionData) -> web.Response:
+async def _post_server(harness: Harness, session: SessionData | None, user: Any = None) -> web.Response:
     """Activate the perplexity helper through the real POST handler."""
     request = make_mocked_request("POST", "/chat/bot/mcp-servers", match_info={"agent_id": "bot"}, app=harness.app)
     request._read_bytes = json.dumps({"server": "perplexity", "params": {"api_key": "sk-PRIVATE"}}).encode()
     request["authenticated"] = True
     request[SESSION_OBJECT] = session
+    if session is None:
+        request[SESSION_STORAGE] = SimpleNamespace(load_session=AsyncMock(return_value=None))
+    request.user = user
     view = mcp_helper.MCPHelperHandler(request)
-    view._session = session
     return await view.post()
+
+
+async def _delete_server(harness: Harness, session: SessionData | None, user: Any = None) -> web.Response:
+    """Deactivate the helper through the decorated DELETE handler."""
+    request = make_mocked_request(
+        "DELETE", "/chat/bot/mcp-servers/perplexity",
+        match_info={"agent_id": "bot", "server_name": "perplexity"}, app=harness.app,
+    )
+    request["authenticated"] = True
+    request[SESSION_OBJECT] = session
+    if session is None:
+        request[SESSION_STORAGE] = SimpleNamespace(load_session=AsyncMock(return_value=None))
+    request.user = user
+    return await mcp_helper.MCPServerItemHandler(request).delete()
+
+
+async def test_helper_post_delete_use_authenticated_identity(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both operations use the middleware identity instead of the session's ID."""
+    _http_factory(monkeypatch)
+    vault, save = _external_stores(monkeypatch)
+    remove = AsyncMock(return_value=True)
+    delete_vault = AsyncMock()
+    monkeypatch.setattr(mcp_helper, "MCPPersistenceService", lambda: SimpleNamespace(
+        save_user_mcp_config=save, remove_user_mcp_config=remove,
+    ))
+    monkeypatch.setattr(mcp_helper, "delete_vault_credential", delete_vault)
+    user = SimpleNamespace(id="identity-user")
+    assert (await _post_server(harness, session, user)).status == 200
+    vault.assert_awaited_once_with("identity-user", "mcp_perplexity_bot", {"api_key": "sk-PRIVATE"})
+    assert save.await_args.args[0].user_id == "identity-user"
+    assert (await _delete_server(harness, session, user)).status == 200
+    remove.assert_awaited_once_with("identity-user", "bot", "perplexity")
+    delete_vault.assert_awaited_once_with("identity-user", "mcp_perplexity_bot")
+    harness.clients[0].disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize("missing_session", [False, True])
+async def test_helper_post_delete_without_identity_have_no_effects(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, missing_session: bool
+) -> None:
+    """Unresolvable identities cannot reach clients, Vault or persistence."""
+    session = None if missing_session else SessionData(data={SESSION_ID: uuid4().hex, SESSION_KEY: uuid4().hex})
+    user = SimpleNamespace(id="identity-user") if missing_session else None
+    _http_factory(monkeypatch)
+    vault, save = _external_stores(monkeypatch)
+    remove = AsyncMock()
+    delete_vault = AsyncMock()
+    monkeypatch.setattr(mcp_helper, "MCPPersistenceService", lambda: SimpleNamespace(
+        save_user_mcp_config=save, remove_user_mcp_config=remove,
+    ))
+    monkeypatch.setattr(mcp_helper, "delete_vault_credential", delete_vault)
+    with pytest.raises(web.HTTPUnauthorized):
+        await _post_server(harness, session, user)
+    with pytest.raises(web.HTTPUnauthorized):
+        await _delete_server(harness, session, user)
+    vault.assert_not_awaited()
+    save.assert_not_awaited()
+    remove.assert_not_awaited()
+    delete_vault.assert_not_awaited()
+    assert not harness.clients
 
 
 async def test_post_server_is_bound_to_its_tenant(
