@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,13 +14,42 @@ from scripts.sdd.prune_intake import claim_daily_slot, find_stale, main, prune
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _NOW = datetime(2026, 9, 19, 12, 0, tzinfo=timezone.utc)
+_INTAKE = Path(".parrot/research/.intake")
+_STAMP = Path(".git/sdd-intake-prune.stamp")
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run Git in a synthetic repository."""
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+
+
+def _linked_checkout(primary: Path, linked: Path) -> Path:
+    """Initialize a primary checkout and add a detached linked checkout."""
+    primary.mkdir()
+    _git(primary, "init", "--template=")
+    _git(
+        primary,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "Initial commit",
+    )
+    _git(primary, "worktree", "add", "--detach", str(linked))
+    return linked
 
 
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
-    r = tmp_path / "sdd" / "state" / ".intake"
-    r.mkdir(parents=True)
-    return r
+    """Create the exact primary intake path in a temporary Git repository."""
+    _git(tmp_path, "init", "--template=")
+    intake = tmp_path / _INTAKE
+    intake.mkdir(parents=True)
+    return intake
 
 
 def _run(root: Path, name: str, age_days: float | None) -> Path:
@@ -81,7 +111,9 @@ def test_prune_apply_deletes_only_stale_children(root: Path, tmp_path: Path) -> 
     assert target.exists()
 
 
-def test_prune_rejects_unsafe_root(tmp_path: Path) -> None:
+def test_prune_rejects_unsafe_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _git(tmp_path, "init", "--template=")
+    monkeypatch.chdir(tmp_path)
     unsafe_root = tmp_path / "not-intake"
     unsafe_root.mkdir()
     with pytest.raises(ValueError):
@@ -94,28 +126,136 @@ def test_prune_rejects_unsafe_root(tmp_path: Path) -> None:
 
 
 def test_prune_rejects_correctly_suffixed_root_outside_repo(tmp_path: Path) -> None:
-    """A root with the right ``sdd/state/.intake`` suffix but outside the declared repo boundary
-    must still be rejected — regression for the CRITICAL ``_check_root`` bypass (FEAT-577 review):
-    a root that only checked the last 3 path components let ``--root /anywhere/sdd/state/.intake``
-    pass and get pruned even when it resolved outside any repository.
-    """
-    fake_repo = tmp_path / "repo"
-    fake_repo.mkdir()
-    outside_root = tmp_path / "elsewhere" / "sdd" / "state" / ".intake"
+    """Refuse an intake lookalike outside the caller's repository."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "--template=")
+    outside_root = tmp_path / "elsewhere" / _INTAKE
     outside_root.mkdir(parents=True)
     stale_run = _run(outside_root, "feat-x-RUN1", 20)
 
     with pytest.raises(ValueError):
-        find_stale(outside_root, now=_NOW, repo_root=fake_repo)
+        find_stale(outside_root, now=_NOW, repo_root=repo)
     with pytest.raises(ValueError):
-        prune(outside_root, apply=True, now=_NOW, repo_root=fake_repo)
+        prune(outside_root, apply=True, now=_NOW, repo_root=repo)
     assert stale_run.exists()
 
 
 def test_prune_missing_root_is_noop(tmp_path: Path) -> None:
-    missing_root = tmp_path / "sdd" / "state" / ".intake"
-    assert find_stale(missing_root) == []
-    assert prune(missing_root, apply=True) == []
+    """A valid but absent intake path creates no state or stamp."""
+    _git(tmp_path, "init", "--template=")
+    missing_root = tmp_path / _INTAKE
+    assert find_stale(missing_root, repo_root=tmp_path) == []
+    assert prune(missing_root, apply=True, repo_root=tmp_path) == []
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.chdir(tmp_path)
+        assert main(["--daily", "--apply"]) == 0
+        assert main(["--daily", "--apply", "--root", str(_INTAKE)]) == 0
+    assert not (tmp_path / ".parrot").exists()
+    assert not (tmp_path / _STAMP).exists()
+
+
+def test_prune_from_linked_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both worktrees use one stamp and stale direct children only."""
+    primary = tmp_path / "primary"
+    linked = _linked_checkout(primary, tmp_path / "linked")
+    nested = linked / "subdirectory"
+    nested.mkdir()
+    intake = primary / _INTAKE
+    intake.mkdir(parents=True)
+    sibling = _run(intake.parent, "other-research", None)
+    stale = _run(intake, "stale", None)
+    fresh = _run(intake, "fresh", None)
+    nested_run = _run(fresh, "old-nested", None)
+    symlink = intake / "symlink"
+    symlink.symlink_to(sibling, target_is_directory=True)
+    scratch = linked / "artifacts/private/scratch"
+    scratch.mkdir(parents=True)
+    for path in (stale, nested_run, sibling, scratch):
+        os.utime(path, (1, 1))
+
+    monkeypatch.chdir(nested)
+    assert main([]) == 0
+    assert stale.exists()
+    stamp = primary / _STAMP
+    assert not stamp.exists()
+    assert main(["--daily", "--apply"]) == 0
+    assert not stale.exists()
+    assert stamp.is_file()
+    stamped_at = stamp.stat().st_mtime_ns
+    assert not (linked / _INTAKE).exists()
+    assert symlink.is_symlink()
+    assert all(path.is_dir() for path in (fresh, nested_run, sibling, scratch))
+
+    later_run = _run(intake, "later", None)
+    os.utime(later_run, (1, 1))
+    assert main(["--daily", "--apply"]) == 0
+    monkeypatch.chdir(primary)
+    assert main(["--daily", "--apply", "--root", str(_INTAKE)]) == 0
+    assert later_run.exists()
+    assert stamp.stat().st_mtime_ns == stamped_at
+
+
+def test_prune_requires_exact_primary_intake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No stamp or deletion for an invalid path."""
+    primary = tmp_path / "primary"
+    linked = _linked_checkout(primary, tmp_path / "linked")
+    lookalike = primary / "nested" / _INTAKE
+    linked_intake = linked / _INTAKE
+    unversioned = tmp_path / "unversioned"
+    bogus_intake = unversioned / _INTAKE
+    primary_intake = primary / _INTAKE
+    for path in (lookalike, linked_intake, bogus_intake, primary_intake):
+        path.mkdir(parents=True)
+        staged = _run(path, "old-run", None)
+        os.utime(staged, (1, 1))
+    alias = primary / "intake-alias"
+    alias.symlink_to(primary_intake, target_is_directory=True)
+    stamp = primary / _STAMP
+    monkeypatch.chdir(linked)
+    for path in (lookalike, linked_intake, alias, primary / "missing" / _INTAKE):
+        assert main(["--daily", "--apply", "--root", str(path)]) == 2
+        assert not stamp.exists()
+    assert (lookalike / "old-run").is_dir()
+    assert (linked_intake / "old-run").is_dir()
+    assert (primary_intake / "old-run").is_dir()
+
+    monkeypatch.chdir(unversioned)
+    assert main(["--daily", "--apply"]) == 2
+    (unversioned / ".git").mkdir()
+    assert main(["--daily", "--apply", "--root", str(bogus_intake), "--stamp", str(stamp)]) == 2
+    with pytest.raises(ValueError):
+        prune(bogus_intake, apply=True, now=_NOW, repo_root=unversioned)
+    assert (bogus_intake / "old-run").is_dir()
+    assert not stamp.exists()
+
+
+@pytest.mark.parametrize("component", [".parrot", ".parrot/research", _INTAKE])
+@pytest.mark.parametrize("dangling", [False, True])
+def test_prune_rejects_redirected_intake_components(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, component: str | Path, dangling: bool
+) -> None:
+    """Check every intake component, including dangling links."""
+    _git(tmp_path, "init", "--template=")
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / _INTAKE
+    redirected = tmp_path / component
+    redirected.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "redirect-target"
+    redirected.symlink_to(target, target_is_directory=True)
+    target_intake = target / root.relative_to(redirected)
+    if not dangling:
+        target_intake.mkdir(parents=True)
+        stale = _run(target_intake, "old-run", None)
+        os.utime(stale, (1, 1))
+    assert main(["--daily", "--apply"]) == 2
+    assert main(["--daily", "--apply", "--root", str(root)]) == 2
+    assert not (tmp_path / _STAMP).exists()
+    assert redirected.is_symlink()
+    if dangling:
+        assert not target.exists()
+    else:
+        assert stale.is_dir()
 
 
 def test_daily_gate_skips_within_24h(tmp_path: Path) -> None:
@@ -142,10 +282,13 @@ def test_daily_gate_first_run_creates_stamp(tmp_path: Path) -> None:
 
 
 def test_gitignore_ignores_intake_staging() -> None:
-    lines = (_REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-    # The dedicated staging line is gone: the state-wide rule covers it, and only the Jira intents are re-included.
-    assert "sdd/state/*" in lines
-    assert "!sdd/state/.intake/" not in lines
+    """Git ignores intake staging and checkout-local scratch."""
+    paths = [
+        str(_INTAKE / "sample/intake.json"),
+        "artifacts/private/sample/scratch.txt",
+        "sdd/state/.intake/sample/intake.json",
+    ]
+    assert _git(_REPO_ROOT, "check-ignore", "--no-index", "--", *paths).stdout.splitlines() == paths
 
 
 def test_sdd_status_stays_read_only() -> None:
