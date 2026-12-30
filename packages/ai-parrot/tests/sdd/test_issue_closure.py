@@ -1,0 +1,386 @@
+"""FEAT-1031 regression coverage using temporary state only."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from parrot.knowledge.wiki.ledger.closure_store import ClosureStore
+from parrot.knowledge.wiki.ledger.integration import IntegrationError, LedgerIntegrator
+from parrot.knowledge.wiki.ledger.outbox import LedgerOutbox
+from parrot.knowledge.wiki.ledger.resolution_models import (
+    ClaimBinding,
+    ClosureIntent,
+    ClosureReceipt,
+    ClosureValidation,
+)
+from parrot.knowledge.wiki.ledger.service import LedgerService
+from parrot.sdd.scripts import issue_closure
+from parrot.sdd.scripts.issue_closure import confirm_closure, prepare_closure, retry_closures
+
+_ACTOR = "agent:temporary-test"
+_INLINE = "inline:79a31435-ff81-4129-8501-f11dee04f203"
+
+
+def _git(root: Path, *args: str) -> str:
+    """Run Git against a temporary repository."""
+    return subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True, timeout=30
+    ).stdout.strip()
+
+
+def _write(root: Path, name: str, content: str) -> Path:
+    """Write a fixture file and return its path."""
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _artifact(root: Path, name: str, content: dict, media_type: str = "application/json") -> dict:
+    """Create one content-addressed host evidence artifact."""
+    data = _write(root, name, json.dumps(content)).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    return {"artifact_id": digest, "relative_path": name, "sha256": digest, "size_bytes": len(data),
+            "media_type": media_type}
+
+
+def _validation(worktree: Path, head: str) -> ClosureValidation:
+    """Create passing, executed selector evidence for the implementation and test files."""
+    verdict = {
+        "schema": 1, "status": "passed", "tier": "merge", "failures": [], "cached": [], "notes": [], "evidence": [],
+        "runners": [{"runner": "pytest", "suite": "demo", "tests": 1, "passed": 1, "failed": 0, "errors": 0,
+                     "skipped": 0, "cached": 0, "duration_s": 0.1, "exit_code": 0, "status": "ok"}],
+    }
+    return ClosureValidation.model_validate({
+        "head_sha": head,
+        "checked_files": {"fix.py": _git(worktree, "rev-parse", f"{head}:fix.py"),
+                          "test_fix.py": _git(worktree, "rev-parse", f"{head}:test_fix.py"), "deleted.py": None},
+        "verdict": verdict,
+        "documentation_only": False,
+        "review": _artifact(worktree, "review.json", {"head_sha": head}),
+        "artifacts": [_artifact(worktree, "verdict.json", {"schema_version": 1, "head_sha": head, "verdict": verdict},
+                                "application/vnd.parrot.closure-verdict+json")],
+    })
+
+
+@dataclass
+class _Case:
+    """Synthetic feature worktree, ledger, source and remote revisions."""
+
+    repo: Path
+    worktree: Path
+    remote: Path
+    service: LedgerService
+    issue: str
+    excluded: str
+    base: str
+    head: str
+    index_path: Path
+    validation: ClosureValidation
+
+    @property
+    def store(self) -> ClosureStore:
+        """Open the closure store shared with the temporary ledger."""
+        return ClosureStore(Path(self.service.log.path).parent)
+
+    async def prepare(self) -> ClosureReceipt:
+        """Prepare through the public host coordinator."""
+        return await prepare_closure(worktree=self.worktree, index_path=self.index_path, base="origin/dev",
+                                     validation=self.validation)
+
+    def merge(self, kind: str) -> str:
+        """Integrate the worktree using distinct ancestry or equivalent-tree history."""
+        if kind == "ancestry":
+            _git(self.repo, "merge", "--ff-only", "feature")
+        else:
+            _git(self.repo, "commit", "--allow-empty", "-m", "advance dev")
+            if kind == "merge":
+                _git(self.repo, "merge", "--no-ff", "-m", "merge feature", "feature")
+            elif kind == "squash":
+                _git(self.repo, "merge", "--squash", "feature")
+                _git(self.repo, "commit", "-m", "squash feature")
+            else:
+                _git(self.repo, "cherry-pick", self.head)
+        return _git(self.repo, "rev-parse", "HEAD")
+
+    def publish(self) -> None:
+        """Publish the current base to the temporary local remote."""
+        _git(self.repo, "push", "origin", "dev")
+
+    def close_events(self) -> list[str]:
+        """List durable close event IDs for exactly the fixture issue."""
+        return [event.event_id for event, _ in self.service.log.iter_events()
+                if event.kind == "issue.closed" and event.subject == self.issue]
+
+
+async def _case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inline: bool = False) -> _Case:
+    """Create an isolated host, a bare remote and an explicit resolution candidate."""
+    monkeypatch.delenv("PARROT_SDD_SANDBOX_BACKEND", raising=False)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+
+    async def no_dispatch(self: LedgerIntegrator) -> None:
+        """Prevent publication from dispatching Jira creation intents."""
+
+    monkeypatch.setattr(LedgerIntegrator, "_dispatch_published", no_dispatch)
+    repo, remote, worktree = (tmp_path / name for name in ("repo", "remote", "worktree"))
+    repo.mkdir()
+    remote.mkdir()
+    _git(remote, "init", "--bare", "-b", "dev")
+    _git(repo, "init", "-b", "dev")
+    _git(repo, "config", "user.name", "SDD Closure Test")
+    _git(repo, "config", "user.email", "sdd@example.test")
+    _git(repo, "remote", "add", "origin", str(remote))
+    _write(repo, "deleted.py", "pass\n")
+    _git(repo, "add", "deleted.py")
+    _git(repo, "commit", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "push", "-u", "origin", "dev")
+    _git(repo, "worktree", "add", "-b", "feature", str(worktree))
+    _write(worktree, "fix.py", "VALUE = 1\n")
+    _write(worktree, "test_fix.py", "assert True\n")
+    _git(worktree, "rm", "deleted.py")
+    _git(worktree, "add", "fix.py", "test_fix.py")
+    _git(worktree, "commit", "-m", "implement and test fix")
+    head = _git(worktree, "rev-parse", "HEAD")
+    service = LedgerService.from_root(repo)
+    issue = await service.open_issue("synthetic fix", "body", discovered_from="spec:FEAT-0", actor=_ACTOR)
+    excluded = await service.open_issue("synthetic excluded", "body", discovered_from="spec:FEAT-0", actor=_ACTOR)
+    assert await service.claim(issue, _ACTOR)
+    index = {"feature_id": _INLINE if inline else "FEAT-900", "base_branch": "dev", "claim_actor": _ACTOR,
+             "ledger_issues": [issue, excluded],
+             "tasks": [] if inline else [{"id": "TASK-10", "status": "done", "verification": "verified",
+                                           "discovered_from": issue}],
+             "issue_resolutions": {issue: {"outcome": "resolved", "reason": "Fix the cause at its source",
+                                          "task_ids": [] if inline else ["TASK-10"], "commit_shas": [head],
+                                          "resolution_files": ["fix.py"]}}}
+    if inline:
+        index["type"] = "inline"
+    name = f"sdd/state/.brief/{_INLINE[7:]}/closure.index.json" if inline else "sdd/tasks/index/test.json"
+    index_path = _write(worktree, name, json.dumps(index))
+    return _Case(repo, worktree, remote, service, issue, excluded, base, head, index_path, _validation(worktree, head))
+
+
+def _fake_pr(monkeypatch: pytest.MonkeyPatch, head: str, integration: str, problem: str = "") -> None:
+    """Supply one fake API response and record the bounded argument-array contract."""
+    base = {"ref": "dev", "repo": {"full_name": "team/project"}}
+    reply = {"number": 19, "state": "closed", "merged": True, "base": base, "head": {"sha": head},
+             "merge_commit_sha": integration}
+    if problem == "repo":
+        base["repo"]["full_name"] = "another/project"
+    elif problem == "base":
+        base["ref"] = "main"
+    elif problem == "head":
+        reply["head"]["sha"] = "a" * 40
+    elif problem == "open":
+        reply.update(state="open", merged=False, merge_commit_sha=None)
+    elif problem == "unmerged":
+        reply.update(merged=False, merge_commit_sha=None)
+    elif problem == "missing":
+        reply["merge_commit_sha"] = "f" * 40
+    actual_run = subprocess.run
+
+    def run(args: list[str], *positional: object, **kwargs: object) -> subprocess.CompletedProcess:
+        """Intercept remote identity and the sole fake network request."""
+        if args[:1] == ["gh"]:
+            assert args == ["gh", "api", "--hostname", "github.com", "repos/team/project/pulls/19"]
+            if problem == "timeout":
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            assert 0 < kwargs["timeout"] <= 30
+            return subprocess.CompletedProcess(args, 0, json.dumps(reply).encode(), b"")
+        result = actual_run(args, *positional, **kwargs)
+        if args[-3:] == ["remote", "get-url", "origin"]:
+            result.stdout = "https://github.com/team/project.git\n"
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+class TestClosureCoordinator:
+    """Exercise the acceptance boundaries owned by this task."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["ancestry", "merge", "squash", "rebase"])
+    async def test_integration_proofs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+        """Ancestry and PR routes require exact repository, base, head, blobs and modes."""
+        case = await _case(tmp_path, monkeypatch)
+        prepared = await case.prepare()
+        assert prepared.phase == "prepared"
+        assert await case.prepare() == prepared
+        assert "missing_resolution" in prepared.issue_results[case.excluded]
+        waiting = await confirm_closure(repo_root=case.repo, operation_id=prepared.operation_id)
+        assert waiting.phase == "pending_merge"
+        assert case.close_events() == []
+        integration = case.merge(kind)
+        case.publish()
+        number = None if kind == "ancestry" else 19
+        if number:
+            _fake_pr(monkeypatch, case.head, integration)
+        result = await confirm_closure(repo_root=case.repo, operation_id=prepared.operation_id, pr_number=number)
+        assert result.phase == "complete", result
+        assert result.integration_sha == integration
+        assert result.event_ids[case.issue] in case.close_events()
+        assert (await case.service.issue_expectation(case.excluded)).status == "open"
+        assert result.issue_results[case.excluded] == prepared.issue_results[case.excluded]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "problem",
+        ["repo", "base", "head", "mode", "blob", "deleted", "missing", "timeout", "fetch", "open", "unmerged"],
+    )
+    async def test_ambiguous_or_unavailable_proof(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+    ) -> None:
+        """Changed heads, merge edits, missing objects and network failures preserve claims."""
+        case = await _case(tmp_path, monkeypatch)
+        prepared = await case.prepare()
+        integration = case.merge("squash")
+        if problem in {"mode", "blob", "deleted"}:
+            if problem == "mode":
+                _git(case.repo, "update-index", "--chmod=+x", "test_fix.py")
+            else:
+                changed = "test_fix.py" if problem == "blob" else "deleted.py"
+                _write(case.repo, changed, "pass\n")
+                _git(case.repo, "add", changed)
+            _git(case.repo, "commit", "--amend", "--no-edit")
+            integration = _git(case.repo, "rev-parse", "HEAD")
+        case.publish()
+        if problem == "fetch":
+            case.remote.rename(tmp_path / "unavailable")
+        _fake_pr(monkeypatch, case.head, integration, problem)
+        result = await confirm_closure(repo_root=case.repo, operation_id=prepared.operation_id, pr_number=19)
+        assert result.phase == ("pending_merge" if problem in {"timeout", "fetch", "open"} else "blocked")
+        assert case.close_events() == []
+        assert (await case.service.issue_expectation(case.issue)).claimed_by == _ACTOR
+
+    @pytest.mark.asyncio
+    async def test_deleted_worktree_and_crashes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Recover pins, a durable local event, and delivery after cleanup without duplicate events."""
+        case = await _case(tmp_path, monkeypatch)
+        prepared = await case.prepare()
+        operation = prepared.operation_id
+        intent, _ = await case.store.load(operation)
+        assert intent.validation.artifacts[0].relative_path == "verdict.json"
+        integration = case.merge("squash")
+        case.publish()
+        _git(case.repo, "worktree", "remove", "--force", str(case.worktree))
+        _git(case.repo, "branch", "-D", "feature")
+        _git(case.repo, "gc", "--prune=now")
+        _git(case.repo, "update-ref", "-d", f"refs/parrot/ledger-closure/{operation}/head")
+        _fake_pr(monkeypatch, case.head, integration)
+        save_receipt = ClosureStore.save_receipt
+
+        def advisory_jira(root: Path, closed: list[str]) -> dict:
+            """Return an advisory failure and verify the shared checkout is used."""
+            assert root == case.repo and closed == [case.issue]
+            return {"report": None, "error": "Jira unavailable"}
+
+        monkeypatch.setattr(issue_closure, "_jira", advisory_jira)
+
+        async def crashed_save(self: ClosureStore, receipt: ClosureReceipt, *, expected_hash: str | None) -> None:
+            """Simulate a crash after a durable event and before its closure receipt."""
+            if receipt.phase == "applied":
+                raise RuntimeError("crash before applied receipt")
+            await save_receipt(self, receipt, expected_hash=expected_hash)
+
+        async def unavailable(self: LedgerIntegrator) -> set[str]:
+            """Fail the publication fetch without affecting integration proof."""
+            raise IntegrationError("delivery unavailable")
+
+        with monkeypatch.context() as crashes:
+            crashes.setattr(ClosureStore, "save_receipt", crashed_save)
+            with pytest.raises(RuntimeError, match="crash before applied receipt"):
+                await confirm_closure(repo_root=case.repo, operation_id=operation, pr_number=19)
+        [event_id] = case.close_events()
+        with monkeypatch.context() as failed_delivery:
+            failed_delivery.setattr(LedgerIntegrator, "remote_event_ids", unavailable)
+            [pending] = await retry_closures(repo_root=case.repo)
+        assert pending.phase == "pending_delivery"
+        assert pending.issue_results[case.issue] == "already_applied"
+        assert pending.event_ids == {case.issue: event_id}
+        assert json.loads(pending.detail)["jira"]["error"] == "Jira unavailable"
+        [done] = await retry_closures(repo_root=case.repo, operation_id=operation)
+        assert done.phase == "complete", done
+        outbox = LedgerOutbox(Path(case.service.log.path).parent)
+        assert event_id in await LedgerIntegrator(case.repo, outbox).remote_event_ids()
+        assert case.close_events() == [event_id]
+        assert await retry_closures(repo_root=case.repo) == []
+
+    @pytest.mark.asyncio
+    async def test_final_history_and_inline_ownership(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Eligibility requires a current inline binding and evidence from final Git history."""
+        case = await _case(tmp_path, monkeypatch, inline=True)
+        missing = await case.prepare()
+        assert missing.issue_results[case.issue] == "missing_inline_binding"
+        expected = await case.service.issue_expectation(case.issue)
+        binding = ClaimBinding(
+            issue_id=case.issue, expectation=expected, execution_key=_INLINE, host_id="test", boot_id="boot",
+            pid=1, process_start="start", tmux_session=None, tmux_pane=None, phase="running",
+        )
+        await case.store.bind_claim(binding, expected_binding_hash=None)
+        _git(case.worktree, "config", "parrot-sdd.signingDeferred", "true")
+        with pytest.raises(ValueError, match="deferred signing"):
+            await case.prepare()
+        _git(case.worktree, "config", "--unset", "parrot-sdd.signingDeferred")
+        prepared = await case.prepare()
+        assert (await case.store.load(prepared.operation_id))[0].expectations == {case.issue: expected}
+        _git(case.worktree, "commit", "--amend", "-m", "signing rewrite with identical trees")
+        with pytest.raises((ValueError, subprocess.CalledProcessError)):
+            await case.prepare()
+        assert await case.service.unclaim(case.issue, "withdraw", _ACTOR)
+        assert await case.service.claim(case.issue, _ACTOR)
+        _git(case.repo, "merge", "--ff-only", case.head)
+        case.publish()
+        blocked = await confirm_closure(repo_root=case.repo, operation_id=prepared.operation_id)
+        assert blocked.phase == "blocked"
+        assert blocked.issue_results[case.issue] == "conflict"
+        assert case.close_events() == []
+
+    @pytest.mark.asyncio
+    async def test_preparation_drift_blocks_publication(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An input change before durable preparation returns cannot schedule a close."""
+        case = await _case(tmp_path, monkeypatch)
+        prepare = ClosureStore.prepare
+        operations: list[str] = []
+
+        async def change_head(self: ClosureStore, intent: ClosureIntent, *, repo_root: Path) -> ClosureIntent:
+            """Advance the worktree HEAD while the operation is being durably prepared."""
+            operations.append(intent.operation_id)
+            stored = await prepare(self, intent, repo_root=repo_root)
+            _git(case.repo, "merge", "--ff-only", case.head)
+            case.publish()
+            _git(case.worktree, "commit", "--allow-empty", "-m", "change HEAD during prepare")
+            pending = await confirm_closure(repo_root=case.repo, operation_id=intent.operation_id)
+            assert pending.phase == "pending_merge"
+            assert pending.error_code == "preparation_incomplete"
+            return stored
+
+        with monkeypatch.context() as drift:
+            drift.setattr(ClosureStore, "prepare", change_head)
+            with pytest.raises(ValueError, match="changed during preparation"):
+                await case.prepare()
+        [operation_id] = operations
+        blocked = await confirm_closure(repo_root=case.repo, operation_id=operation_id)
+        assert blocked.phase == "blocked"
+        assert blocked.error_code == "preparation_changed"
+        assert case.close_events() == []
+
+    @pytest.mark.asyncio
+    async def test_wrong_local_repository(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Reject an operation opened through an unrelated clone even with the same commit objects."""
+        case = await _case(tmp_path, monkeypatch)
+        prepared = await case.prepare()
+        clone = tmp_path / "other-clone"
+        _git(tmp_path, "clone", str(case.remote), str(clone))
+        directory = Path(case.service.log.path).parent
+        monkeypatch.setattr(issue_closure, "_storage", lambda root: (root, directory, case.store))
+        with pytest.raises(ValueError, match="repository identity mismatch"):
+            await confirm_closure(repo_root=clone, operation_id=prepared.operation_id)
+        assert case.close_events() == []
