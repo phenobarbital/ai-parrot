@@ -439,7 +439,8 @@ class TestGet:
             recipe_params={"window": "7d"},
         )
         fake_store.get.return_value = record
-        h = _handler(_app(fake_store), match_info={"surface_id": "surface-1"}, user_id="user-1")
+        scope = SurfaceScope(user_id="user-1", tenant="epson", groups=frozenset(), is_superuser=False)
+        h = _handler(_app(fake_store, scope=scope), match_info={"surface_id": "surface-1"}, user_id="user-1")
 
         resp = await _get(h)
 
@@ -451,6 +452,16 @@ class TestGet:
         assert metadata["allowed_groups"] == ["g1"]
         assert metadata["recipe_name"] == "daily-budget"
         assert metadata["recipe_params"] == {"window": "7d"}
+
+    @pytest.mark.parametrize("tenant", ["other", None])
+    async def test_owner_outside_the_surface_tenant_gets_404(self, fake_store, tenant):
+        fake_store.get.return_value = _make_record(user_id="user-1", tenant="epson")
+        scope = SurfaceScope(user_id="user-1", tenant=tenant, groups=frozenset(), is_superuser=False)
+        h = _handler(_app(fake_store, scope=scope), match_info={"surface_id": "surface-1"}, user_id="user-1")
+
+        resp = await _get(h)
+
+        assert resp.status == 404
 
 
 # ---------------------------------------------------------------------------
@@ -815,8 +826,9 @@ class TestPatchVisibility:
     async def test_patch_owner_200(self, fake_store):
         record = _make_record(user_id="user-1", tenant="epson", visibility=SurfaceVisibility.private)
         fake_store.get.return_value = record
+        scope = SurfaceScope(user_id="user-1", tenant="epson", groups=frozenset(), is_superuser=False)
         h = _handler(
-            _app(fake_store),
+            _app(fake_store, scope=scope),
             match_info={"surface_id": "surface-1"},
             json_body={"visibility": "tenant", "allowed_groups": []},
             user_id="user-1",

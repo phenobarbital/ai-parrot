@@ -2367,8 +2367,6 @@ class ToolManager(MCPToolManagerMixin):
                         permission_context=permission_context,
                     )
                     if not confirm_decision.allowed:
-                        if binding is not None:
-                            binding.outcome.denied = True
                         self._log_enforcement(
                             tool_name,
                             tool_kind,
@@ -2562,8 +2560,6 @@ class ToolManager(MCPToolManagerMixin):
                     tool, tool_name, tool_kind, parameters, permission_context
                 )
                 if refusal is not None:
-                    if binding is not None:
-                        binding.outcome.denied = True
                     return refusal
                 # === End confirmation guard ===
 

@@ -180,6 +180,13 @@ def _surface_metadata(record: UISurfaceRecord) -> dict[str, Any]:
     }
 
 
+def owns_surface(record: UISurfaceRecord, user_id: str | None, scope: SurfaceScope | None) -> bool:
+    """Return whether the caller owns the surface within the tenant it was saved in."""
+    if record.user_id != user_id:
+        return False
+    return scope is None or record.tenant is None or record.tenant == scope.tenant
+
+
 async def resolve_surface_access(
     store: PgUISurfaceStore,
     surface_id: str,
@@ -213,7 +220,7 @@ async def resolve_surface_access(
     record = await store.get(surface_id)
     if record is None:
         return None, ("Surface not found", 404)
-    needs_share = record.user_id != user_id and not (scope is not None and scope_grants(record, scope))
+    needs_share = not owns_surface(record, user_id, scope) and not (scope is not None and scope_grants(record, scope))
     if needs_share:
         if not token:
             return None, ("Surface not found", 404)
@@ -482,7 +489,15 @@ class UISurfacesHandler(BaseView):
     async def _get_one(self, surface_id: str, user_id: str | None, scope: SurfaceScope) -> web.Response:
         qs = self.query_parameters(self.request)
         token = qs.get("share")
-        record, err = await self._resolve_surface_for_access(surface_id, user_id, token, scope)
+
+        async def authorize_read(surface: UISurfaceRecord) -> None:
+            """Check the stored agent for a signed-in reader before claiming a share."""
+            if user_id:
+                await self._surface_gate(surface.agent_id, user_id)
+
+        record, err = await self._resolve_surface_for_access(
+            surface_id, user_id, token, scope, authorize=authorize_read
+        )
         if err is not None:
             return err
         accept = self.negotiation.negotiate(self.request)
@@ -501,6 +516,7 @@ class UISurfacesHandler(BaseView):
                 return self._error(f"Unknown kind: {kind_str!r}", status=400)
 
         visible = await self.store.list_visible(scope, kind=kind)
+        visible = [r for r in visible if owns_surface(r, user_id, scope) or scope_grants(r, scope)]
         shared = await self.store.list_shared_with(user_id)
         if kind is not None:
             shared = [r for r in shared if r.kind == kind]
@@ -703,7 +719,7 @@ class UISurfacesHandler(BaseView):
         # never the bearer's identity (spec Known Risk).
         owner_pctx = (
             gate.context
-            if record.user_id == user_id
+            if owns_surface(record, user_id, scope)
             else build_principal_context(record.user_id, channel="ui_surfaces", tenant_id=record.tenant)
         )
         with protected_dispatch(gate.context, gate):
@@ -822,7 +838,17 @@ class UISurfacesHandler(BaseView):
         user_id = await self._user_id()
         scope = await self._scope()
         token = self.query_parameters(self.request).get("share")
-        record, err = await self._resolve_surface_for_access(surface_id, user_id, token, scope)
+        gate: ToolGate | None = None
+
+        async def authorize_data(surface: UISurfaceRecord) -> None:
+            """Check the stored agent for a signed-in caller before claiming a share."""
+            nonlocal gate
+            if user_id:
+                gate = await self._surface_gate(surface.agent_id, user_id)
+
+        record, err = await self._resolve_surface_for_access(
+            surface_id, user_id, token, scope, authorize=authorize_data
+        )
         if err is not None:
             return err
         if record.recipe_name is not None or not has_data_sources(record.envelope):
@@ -840,7 +866,10 @@ class UISurfacesHandler(BaseView):
         # "share-token access (no session user)"). An authenticated caller
         # always runs under their OWN pctx, however access was granted, so a
         # share token can never lend them the owner's PBAC (issue:ca055067b827).
-        pctx = build_principal_context(user_id or record.user_id, channel="ui_surfaces")
+        if gate is not None:
+            pctx = gate.context
+        else:
+            pctx = build_principal_context(record.user_id, channel="ui_surfaces", tenant_id=record.tenant)
         try:
             outcome = await self._linked_service().fetch_source(record.envelope, key, params=req.params, pctx=pctx)
         except LinkedGuardRequired:
@@ -902,7 +931,7 @@ class UISurfacesHandler(BaseView):
             )
 
         record = await self.store.get(surface_id)
-        if record is None or record.user_id != user_id:
+        if record is None or not owns_surface(record, user_id, await self._scope()):
             return self._error("Surface not found", status=404)
 
         if req.visibility is not SurfaceVisibility.private and record.tenant is None:
@@ -923,7 +952,7 @@ class UISurfacesHandler(BaseView):
             return self._error("surface_id is required", status=400)
         user_id = await self._user_id()
         record = await self.store.get(surface_id)
-        if record is None or record.user_id != user_id:
+        if record is None or not owns_surface(record, user_id, await self._scope()):
             return self._error("Surface not found", status=404)
 
         try:
@@ -965,7 +994,7 @@ class UISurfacesHandler(BaseView):
             return self._error("surface_id is required", status=400)
         user_id = await self._user_id()
         record = await self.store.get(surface_id)
-        if record is None or record.user_id != user_id:
+        if record is None or not owns_surface(record, user_id, await self._scope()):
             return self._error("Surface not found", status=404)
         revoked = await self.store.revoke_share(token, surface_id)
         if not revoked:

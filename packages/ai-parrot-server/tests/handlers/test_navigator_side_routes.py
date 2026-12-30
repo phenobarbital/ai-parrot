@@ -98,3 +98,26 @@ async def test_web_resume_binding(case: str) -> None:
             invoker.assert_not_awaited()
             assert (await service.peek(link.token_id)).user_id == "owner"
         assert not calls
+
+
+async def test_web_deeplink_invoker_returns_json_serializable_text():
+    """The resume route answers with JSON, so the invoker cannot return the AIMessage itself."""
+    import json
+    from types import SimpleNamespace
+
+    from parrot.manager.manager import BotManager
+    from parrot.models.responses import AIMessage
+
+    reply = AIMessage(input="q", output="resumed text", model="m", provider="p", usage={})
+
+    async def ask(**kwargs):
+        return reply
+
+    async def get_bot(name):
+        return SimpleNamespace(ask=ask)
+
+    result = await BotManager._a2ui_deeplink_invoker(
+        SimpleNamespace(get_bot=get_bot), agent_name="a", query="q", session_id="s", user_id="u"
+    )
+
+    assert json.loads(json.dumps(result)) == "resumed text"
