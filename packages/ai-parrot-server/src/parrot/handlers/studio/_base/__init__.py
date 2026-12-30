@@ -120,8 +120,8 @@ class StudioBaseView(_StudioPbacMixin, _StudioStorageMixin, BaseView):
         resolver = get_scope_resolver(self.request.app)
         scope = await resolver.resolve(self.request)
         # The Navigator adapter only selects the tenant: Studio keeps its own, broader superuser rule.
-        # Any other host resolver stays authoritative.
-        if isinstance(resolver, NavigatorTenantResolver) and scope.user_id and not scope.is_superuser:
+        # Any other host resolver, subclasses included, stays authoritative.
+        if type(resolver) is NavigatorTenantResolver and scope.user_id and not scope.is_superuser:
             session = await self._resolve_session()
             userinfo = session.get(AUTH_SESSION_OBJECT) if session else None
             if isinstance(userinfo, dict) and self._is_superuser(userinfo, self._session_user(session)):
