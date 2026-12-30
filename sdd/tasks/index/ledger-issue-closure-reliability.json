@@ -81,7 +81,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -91,15 +91,16 @@
       "parallelism_notes": "Consumes IssueResolution/ResolutionPlan/ClosureValidation from TASK-6467 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); serializes its packages/ai-parrot/tests/sdd/test_issue_resolution_plan.py writer.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:10:43+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6468-ledger-resolution-planning.md",
+      "completed_at": "2026-12-30T01:11:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6468-ledger-resolution-planning.md",
       "acceptance_criteria": [
         "AC1",
         "AC2",
         "AC3",
         "AC4",
         "AC12"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6469",
