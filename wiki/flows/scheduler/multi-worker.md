@@ -224,11 +224,21 @@ CREATE INDEX idx_service_scheduler_target ON navigator.service_scheduler(target_
 `tenant` selects whose crew a `crew` schedule runs, both when it is created and
 at every fire. A schedule created from a saved crew execution stores that
 execution's tenant. Without one the crew is looked up in the default tenant
-(`global`), which includes every row saved before the lookup used this column:
-re-create those schedules if they should run a tenant's crew. The HTTP API
-answers 400 when a request names a tenant that is not the caller's, or changes
-the target of another tenant's schedule. `agent` and `service` targets have no
-tenant and ignore the column.
+(`global`). The HTTP API answers 400 when a request names a tenant that is not
+the caller's, or updates another tenant's schedule. `agent` and `service`
+targets have no tenant and ignore the column.
+
+Earlier releases stored `tenant` without using or checking it. Before upgrading,
+review the crew rows, because a stored value now decides which crew runs:
+
+```sql
+SELECT schedule_id, target_name, tenant, created_by
+FROM navigator.service_scheduler WHERE target_kind = 'crew';
+```
+
+Schedules made from saved executions have no tenant there; re-create the ones
+that should run a tenant's crew. Redis schedules are not in this table: check
+them through `GET /api/v1/parrot/scheduler/schedules`.
 
 After validating the new table, drop `navigator.agents_scheduler`. Redis keys
 also changed to include the registered scheduler name. Existing armed
