@@ -291,7 +291,9 @@ async def test_adopt_worker_accepts_only_its_own_live_worktree(
     pane_worktree = root if refusal == "worktree changed" else worker
     result = subprocess.CompletedProcess([], 0, stdout=f"%3 {pane_dead} 4321 sdd-worker\n{pane_worktree}\n", stderr="")
     monkeypatch.setattr(issue_claims.subprocess, "run", lambda *_args, **_kwargs: result)
-    args = dict(repo_root=root, issue_id=ISSUE, expected_revision=REVISION, tmux_session="sdd-worker", reason="reviewed")
+    args = dict(
+        repo_root=root, issue_id=ISSUE, expected_revision=REVISION, tmux_session="sdd-worker", reason="reviewed"
+    )
     if refusal is not None and not active_owner:
         with pytest.raises(ValueError, match=f"conflict.*{refusal}"):
             await issue_claims.adopt_worker(**args)
@@ -521,7 +523,9 @@ def test_only_an_operation_for_this_claim_revision_blocks(
 
 
 @pytest.mark.asyncio
-async def test_unreadable_operation_stays_visible_and_blocks_release(fake_runtime: tuple[_Service, _Store, Path]) -> None:
+async def test_unreadable_operation_stays_visible_and_blocks_release(
+    fake_runtime: tuple[_Service, _Store, Path],
+) -> None:
     """One corrupt record cannot hide a valid closure or permit a release."""
     service, store, root = fake_runtime
     root = root / "repo's worktree"
@@ -561,9 +565,11 @@ def test_audit_reports_an_unreadable_operation_in_real_storage(
     monkeypatch.setattr(issue_claims, "_probe_binding", lambda _binding: "inactive")
     service = issue_claims.LedgerService.from_root(tmp_path)
     issue = asyncio.run(service.open_issue("synthetic claim", "body", discovered_from="spec:FEAT-10", actor=ACTOR))
-    asyncio.run(issue_claims.claim_and_bind(
-        repo_root=tmp_path, issue_id=issue, actor=ACTOR, execution_key="FEAT-10", supervisor_pid=os.getpid()
-    ))
+    asyncio.run(
+        issue_claims.claim_and_bind(
+            repo_root=tmp_path, issue_id=issue, actor=ACTOR, execution_key="FEAT-10", supervisor_pid=os.getpid()
+        )
+    )
     _, directory, _ = issue_claims._storage(tmp_path)
     (directory / "closure" / "operations" / "corrupt").mkdir(parents=True)
     assert main(["--action", "audit-claims", "--root", str(tmp_path)]) == 4

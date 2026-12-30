@@ -308,7 +308,11 @@ def _worker_binding(repo_root: Path, binding: ClaimBinding, session: str) -> Cla
         raise ValueError("worker adoption conflict: worktree belongs to another execution")
 
     output = _tmux_output(
-        "display-message", "-p", "-t", f"={session}:", "#{pane_id} #{pane_dead} #{pane_pid} #{session_name}\n#{session_path}"
+        "display-message",
+        "-p",
+        "-t",
+        f"={session}:",
+        "#{pane_id} #{pane_dead} #{pane_pid} #{session_name}\n#{session_path}",
     )
     pane = re.fullmatch(r"(%[0-9]+) 0 ([1-9][0-9]*) (.+)\n(.+)\n?", output or "")
     if pane is None or pane[3] != session:
