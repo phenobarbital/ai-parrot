@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1100 — Crew Redis Persistence Fixes
 **Spec**: `sdd/specs/crew-redis-persistence-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -136,4 +136,6 @@ Covers: AC1, AC2, AC3, AC4, AC5, AC6, AC10
 
 ## Completion Note
 
-*(filled in when done)*
+Implemented as specified. The new tests failed on the unfixed code (load, delete, index keys). Also run against a real Redis (db 15, throwaway key prefix), including the cleanup script. Left out and filed: issue:3440f5af9ecb, issue:7f574c0f7e77.
+
+Verification: Validation Commands pass; `ruff check` and the shared lint pass are clean.

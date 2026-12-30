@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1100 — Crew Redis Persistence Fixes
 **Spec**: `sdd/specs/crew-redis-persistence-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -113,4 +113,6 @@ Covers: AC7, AC8, AC10
 
 ## Completion Note
 
-*(filled in when done)*
+Implemented as specified. The rule is a module function in the handler; add_crew and save_crew are unchanged because a Redis-mode update removes and re-adds the crew.
+
+Verification: Validation Commands pass; `ruff check` and the shared lint pass are clean.

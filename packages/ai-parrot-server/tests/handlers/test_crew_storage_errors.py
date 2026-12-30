@@ -206,3 +206,37 @@ async def test_update_uses_single_persistence_and_rejects_rename() -> None:
     assert rename_response.status == 409
     assert stored["definition"] is before_rename
     assert manager.persist_crew_update.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_create_rejects_colon_in_name() -> None:
+    """A new crew cannot take a name that spells another key of the Redis namespace."""
+    for backend in ("redis", "postgres"):
+        manager = MagicMock(crew_storage_backend=backend)
+        manager.add_crew = AsyncMock()
+        handler = _handler(manager, body=_definition(name="acme:sales").model_dump(mode="json"))
+
+        response = await CrewHandler.put(handler)
+
+        assert response.status == 400
+        assert "':'" in response.body.decode()
+        manager.add_crew.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_colon_name_rules() -> None:
+    """An existing name is kept as it is; a rename to one with ``:`` fails before the crew is removed."""
+    manager = MagicMock(crew_storage_backend="redis")
+    manager.add_crew = AsyncMock()
+    manager.remove_crew = AsyncMock()
+    manager.get_crew = AsyncMock(return_value=(MagicMock(), _definition(name="team:crew")))
+
+    kept = _handler(manager, body=_definition(name="team:crew").model_dump(mode="json"), crew_id="team:crew")
+    assert (await CrewHandler.put(kept)).status == 202
+    manager.remove_crew.assert_awaited_once()
+    manager.add_crew.assert_awaited_once()
+
+    renamed = _handler(manager, body=_definition(name="acme:sales").model_dump(mode="json"), crew_id="team:crew")
+    assert (await CrewHandler.put(renamed)).status == 400
+    manager.remove_crew.assert_awaited_once()
+    manager.add_crew.assert_awaited_once()

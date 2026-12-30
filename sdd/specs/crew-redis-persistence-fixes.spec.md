@@ -67,8 +67,9 @@ as the model does. Checking the name as well as the tenant also stops `global:fo
 - `load_crew`, `crew_exists`: a legacy value with another owner is treated as absent. `load_crew_by_id` inherits
   this through `load_crew`.
 - `delete_crew`: reads and checks the legacy value before it deletes anything, and fails closed: a value that is
-  foreign, unreadable or not a string is left in place.
-- `snapshot_crew`: with a namespaced definition present, a foreign legacy value is ignored and flagged in the
+  foreign, unreadable or not a string is left in place. The delete is a compare-and-delete, because a tenant can save
+  its own crew over that key at any time. The legacy id mapping is removed only while it still holds the crew's name.
+- `snapshot_crew`: with a namespaced definition present, a foreign legacy value (or a key that is not a string) is ignored and flagged in the
   snapshot, so that `delete_snapshot` leaves it alone. With no namespaced definition it raises `ValueError`, which
   the listing already logs and skips and the migration reports as failed. Unreadable values keep today's behaviour.
 
@@ -103,10 +104,10 @@ None.
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Legacy key ownership | R7 | `CrewRedis._normalize_tenant` — verified: `packages/ai-parrot-server/src/parrot/handlers/crew/redis_persistence.py:121`. Nothing decodes a payload's owner: Does NOT Exist `CrewRedis._legacy_owner` (query: `grep -rn "_owner\|owned" packages/ai-parrot-server/src/parrot/handlers/crew`) | G1, G3, AC1, AC2, AC3, AC4, AC5, AC6 | 2 private helpers, 1 field, 5 call sites | ~60 |
+| M1: Legacy key ownership | R7 | `CrewRedis._normalize_tenant` — verified: `packages/ai-parrot-server/src/parrot/handlers/crew/redis_persistence.py:121`. Nothing decodes a payload's owner: Does NOT Exist `CrewRedis._legacy_owner` (query: `grep -rn "_owner\|owned" packages/ai-parrot-server/src/parrot/handlers/crew`) | G1, G3, AC1, AC2, AC3, AC4, AC5, AC6 | 3 private helpers, 1 field, 5 call sites | ~75 |
 | M2: Crew name rule | R7 | `CrewHandler.put` — verified: `packages/ai-parrot-server/src/parrot/handlers/crew/handler.py:273`. No name validation exists: Does NOT Exist `CrewDefinition` name validator (query: `grep -n "field_validator" packages/ai-parrot/src/parrot/models/crew_definition.py`) | G2, G3, AC7, AC8 | 1 private function, 3 call sites | ~20 |
 
-Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 2 · deferred 2 · est. new LOC 80
+Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 2 · deferred 2 · est. new LOC 95
 
 #### Delegation-eligible modules
 
@@ -129,6 +130,8 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       """Return the (name, tenant) recorded in a stored payload, or None when it cannot be read."""
   async def _get_owned_legacy(self, name: str) -> str | None:
       """Return the legacy payload of ``name`` only when it is the default tenant's own; Redis outages propagate."""
+  async def _delete_if_unchanged(self, key: str, expected: str) -> int:
+      """Atomically delete a legacy key that still holds ``expected``; a tenant may take the key over at any time."""
   ```
 
 ### Module 2: Crew name rule
@@ -274,12 +277,6 @@ Verified against: 460e96ac26
 
 None.
 
-### Known Shortcuts
-
-| Module | Shortcut | Limit | Upgrade when |
-|---|---|---|---|
-| M1 | `delete_crew` checks and deletes the legacy key in two commands | a tenant saving that same key between them loses the save | legacy keys are written again, which no code does today |
-
 ---
 
 ## Consequences
@@ -385,3 +382,4 @@ Status: skipped (no accepted exploration document; the spec comes from a ledger 
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-30 | Jesus Lara | Initial draft from `issue:1e6123f22ebd` |
+| 0.2 | 2026-12-30 | Jesus Lara | After code review: atomic legacy delete, guarded id mapping, index keys in snapshots |
