@@ -104,6 +104,19 @@ primary-checkout path through `$MAIN_ROOT` / `$WORKTREES_DIR` (never relative
 to the worktree's cwd). Ledger writes that need the primary checkout fall back
 to `(NOT filed: shared ledger is read-only)` as documented in `sdd-worker`.
 
+### 1.1. Retry Prepared Closures (FEAT-1031)
+
+Ledger issues close through one host coordinator (`parrot sdd closeout resolve-issues`): **assert** → **prepare**
+(Step 8.1) → **confirm** after integration (Step 9.4). Preparing never closes an issue, and nothing here uses
+`ledger close --force`. At host entry, finish closures an earlier run left pending, once. Skip it under `--dry-run`:
+
+```bash
+parrot sdd closeout resolve-issues --action retry --root "$MAIN_ROOT"
+```
+
+It needs no worktree: the prepared evidence is durable. Exit 4 (pending) and exit 3 (blocked or conflict) are
+reported in Step 12 with their operation IDs; neither stops this closeout, and there is no retry loop.
+
 ### 2. Resolve the Feature
 1. Glob `sdd/tasks/index/*.json` (excluding `_orphans.json`) and find the
    per-spec index whose header matches the user's input. Match against:
@@ -133,16 +146,24 @@ gets its own lane instead of conditionals threaded through the feature lane.
 4. Skip `parrot sdd task close`, the ledger snapshot (Step 9.1) and E2E (as `TYPE == hotfix`
    does). Briefs close in place — there is no `active/` → `completed/` move.
 5. Continue at Step 8 / 9.2 using `$BRANCH` for every push and PR head.
-6. **Fix-group issues (FEAT-965).** Read `ledger_issues` (fallback `[ledger_issue]`) and `claim_actor` (fallback
-   `agent:sdd-brief`) from the brief frontmatter. Before any push, evaluate the two keys:
-   ```bash
-   parrot sdd closeout resolve-issues --worktree "$WORKTREE_PATH" --index sdd/briefs/<slug>.index.json \
-       --base "origin/$BASE_BRANCH" --actor "<claim_actor>" --dry-run
-   ```
-   Keep the `would-close` ids for the brief ledger close in Step 9.2: after the merge the diff against the base is
-   empty, so the close uses this result and never evaluates the keys a second time. For every `skipped` id run
-   `wikitoolkit ledger unclaim <id> --reason "<detail>" --actor <claim_actor>` and report it; never fail `/sdd-done`.
-   A brief without `ledger_issue` skips this step.
+6. **Fix-group issues (FEAT-965, FEAT-1031).** Read `ledger_issues` (fallback `[ledger_issue]`) and `claim_actor`
+   from the brief frontmatter. A brief without `ledger_issue` skips this step.
+   - When every check of step 3 passed, stamp the verified tasks and commit only the brief index. A `partial` or
+     `forced` stamp is preserved:
+     ```bash
+     BRIEF_INDEX="$WORKTREE_PATH/sdd/briefs/<slug>.index.json"
+     jq '(.tasks[] | select(.status == "done") | .verification) |= (. // "verified")' \
+       "$BRIEF_INDEX" > "$BRIEF_INDEX.tmp" && mv "$BRIEF_INDEX.tmp" "$BRIEF_INDEX"
+     git -C "$WORKTREE_PATH" add -- "$BRIEF_INDEX"
+     git -C "$WORKTREE_PATH" diff --cached --quiet || git -C "$WORKTREE_PATH" commit -m "sdd: verify brief tasks — <slug>"
+     ```
+   - Before any push, plan the closures. The plan is read-only:
+     ```bash
+     parrot sdd closeout resolve-issues --action plan --worktree "$WORKTREE_PATH" \
+       --index sdd/briefs/<slug>.index.json --base "origin/$BASE_BRANCH"
+     ```
+     Handle each candidate as Step 7.1 says, then prepare at Step 8.1 with this index and confirm at Step 9.4.
+     Under `--dry-run`, run only the plan.
 
 ### 3. Locate the Worktree
 Find the feature's worktree:
@@ -669,38 +690,33 @@ git -C "$WORKTREE_PATH" diff --cached --name-only   # sanity-check: index, this 
 git -C "$WORKTREE_PATH" commit -m "sdd: close tasks for FEAT-<ID> — <slug>"
 ```
 
-### 7.1. Close Resolved Ledger Issues
+### 7.1. Check Ledger Resolution Assertions (FEAT-1031)
 
-The `/sdd-fix` SDD lane hands an issue's closure to this command: it files the
-spec and tasks, but the fix lands later (often via `sdd-worker`), so its own
-close step never runs. Without this step those issues stay `claimed` (hidden
-from `ledger plan-fix`) or `open` (re-offered as if still broken) after the fix
-merges.
-
-An issue is linked to the feature by a task's `**Discovered-from**: \`issue:<id>\``
-line, or by `issue:<id>` in the spec's frontmatter (spec *body* mentions are
-context, never linked). The script closes a linked `open`/`claimed` issue only
-with `/sdd-fix`'s two keys, fail-closed: every linked task is `done` +
-`verification: verified` (Step 7), AND one of the issue's files is in
-`git diff --name-only origin/$BASE_BRANCH...HEAD`. It writes
-`ledger close --resolved-by task:TASK-<NNN> --actor agent:sdd-done`; anything
-failing a key is reported and left untouched. Run it after Step 7 and before
-Step 9.1, so the snapshot exports the closures. Skip for hotfixes and
-`--dry-run` (pass `--dry-run` to the script to preview).
+The `/sdd-fix` SDD lane hands an issue's closure to this command. An issue is linked to the feature by the
+index's `ledger_issue` / `ledger_issues` / `discovered_from`, a task's `**Discovered-from**: \`issue:<id>\``
+line, or `issue:<id>` in the spec's frontmatter (spec *body* mentions are context, never linked). Nothing is
+closed here. Plan read-only, after Step 7 (also the preview under `--dry-run`):
 
 ```bash
-if [[ "$TYPE" != "hotfix" ]]; then
-    git -C "$WORKTREE_PATH" fetch -q origin "$BASE_BRANCH"
-    (cd "$WORKTREE_PATH" && parrot sdd closeout resolve-issues \
-        --worktree "$WORKTREE_PATH" --index "$INDEX" --base "origin/$BASE_BRANCH" \
-        --feature-id "$FEAT_ID") | sed -n '/^{/,$p'
-fi
+git -C "$WORKTREE_PATH" fetch -q origin "$BASE_BRANCH"
+parrot sdd closeout resolve-issues --action plan --worktree "$WORKTREE_PATH" \
+    --index "$INDEX" --base "origin/$BASE_BRANCH"
 ```
 
-The JSON report lists each linked issue with `outcome`: `closed` /
-`skipped` (with the failing key in `detail`) / `read-only` (report
-`(NOT closed: shared ledger is read-only)`) / `error`. Never fails
-`/sdd-done`; carry every non-`closed` row into the Step 12 output.
+Parse from the first `{`. Before validation exists, every candidate says `eligible: false`; a row whose only
+reason is `missing_validation` is ready for Step 8.1. No candidates means no ledger work: skip 8.1 and 9.4.
+
+- A candidate needs an **explicit assertion**: `resolved`, `partial` or `deferred`. The implementer or owner
+  makes that judgement. Never infer it from a commit message, a task status or a file overlap. When the person
+  who did the work confirms it, write `resolution.json` (`issue_id`, `outcome`, `reason`, `task_ids` = the
+  candidate's `task_ids`, full 40-character `commit_shas`, `resolution_files`) and record it:
+  ```bash
+  parrot sdd closeout resolve-issues --action record-resolution --worktree "$WORKTREE_PATH" \
+      --index "$INDEX" --resolution-file <resolution.json>
+  ```
+  Then commit the index only (`git -C "$WORKTREE_PATH" commit -m "sdd: record ledger resolution — <slug>" -- "$INDEX"`).
+- Every other candidate (`missing_resolution`, `partial`, `deferred`, `unverified_tasks`, …) is excluded from
+  the closure. Account for its claim in Step 9.4. Exclusions never fail `/sdd-done`.
 
 ### 8. Push the Feature Branch
 **Pre-push gate (FEAT-698):** a merge into the `hotfix_base` is never performed here. Refuse
@@ -727,7 +743,90 @@ fi
 # FEAT-813: a sandboxed worker left `remote.origin.pushurl=no_push` on this worktree; drop it
 # (idempotent, a no-op when never enabled) so the host push below can reach origin.
 # Never use 'git remote set-url --push' or 'git config remote.origin.pushurl' to get past the guard: from a worktree they write the shared '.git/config' and block every checkout (issue:d0c89274743b). If 'push-protection disable' refuses, stop and report its message to the operator.
-parrot sdd worktree push-protection disable "<worktree-path>" || echo "⚠️  push-protection disable failed; push may be refused"
+parrot sdd worktree push-protection status "<worktree-path>"   # remember whether the guard was on
+HEAD_BEFORE=$(git -C <worktree-path> rev-parse HEAD)
+parrot sdd worktree push-protection disable "<worktree-path>" || { echo "⚠️  push-protection disable failed; nothing was prepared or pushed."; exit 1; }
+HEAD_AFTER=$(git -C <worktree-path> rev-parse HEAD)
+[[ "$HEAD_BEFORE" == "$HEAD_AFTER" ]] || echo "⚠️  Signing rewrote history: $HEAD_BEFORE -> $HEAD_AFTER"
+```
+
+Stop on a signing failure or a `parrot-sdd.signingDeferred` marker that is still set or cannot be read.
+**If HEAD was rewritten**, the worker's assertions name old commits: have the owner re-attest each one against
+the signed range with `record-resolution` (never substitute SHAs by subject or tree similarity), commit the
+tracked index, and rerun every gate that applies on the new HEAD (tests, E2E, the Step 5.1 and 6.1 acceptance
+checks). Keep the Step 7 stamps and the original evidence; never rewrite an existing receipt.
+
+#### 8.1. Prepare Ledger Closures (FEAT-1031)
+
+Skip when Step 7.1 (or the brief's plan) found no candidates, and under `--dry-run`. Every lane uses this step:
+feature, brief and inline fix. It binds passing review and validation to the exact final HEAD.
+
+1. Write the closeout review (Step 5 report, code-review outcome) to `<worktree>/sdd/state/.closure/<key>/review.md`
+   (`<key>` = FEAT-ID, brief KEY or inline run ID). The directory is git-ignored; never stage it.
+2. Run the selector once at this HEAD for the tier the closeout requires (`feature` with `--index`, `merge` for a
+   brief or inline fix). Verify the flags with `parrot sdd tests select --help`. A documentation-only change
+   (`.md`, `.rst`, `.adoc`) needs no run. **Never synthesize or edit a verdict.**
+3. Build the validation file, then prepare:
+
+```bash
+cd "<worktree-path>"
+EVIDENCE="sdd/state/.closure/<key>"
+mkdir -p "$EVIDENCE" && rm -f "$EVIDENCE/verdict.raw"
+HEAD_SHA=$(git rev-parse HEAD)
+WT="$PWD"; IDX="<index>"; BASE_BRANCH="<base_branch>"      # shell state does not persist between tool calls
+# Feature lane (add the --task-file list of Step 4.7). A brief or inline fix uses --tier merge, no --index,
+# and one --task-file per brief task.
+# Skip the run for a documentation-only change.
+parrot sdd tests select --tier feature --base origin/<base_branch> --worktree "$WT" --index "$IDX" \
+    --verdict --fresh > "$EVIDENCE/verdict.raw"
+[[ "$(git rev-parse HEAD)" == "$HEAD_SHA" ]] && git diff --quiet HEAD \
+    || { echo "⚠️  HEAD or a tracked file changed during validation; nothing was prepared."; exit 1; }
+
+# Every changed path outside SDD bookkeeping, with its blob at HEAD (null when deleted).
+git -c core.quotePath=false diff --no-renames --name-only "$(git merge-base "origin/$BASE_BRANCH" "$HEAD_SHA")" "$HEAD_SHA" \
+  | grep -vE '^(sdd/tasks/index/.*\.json|sdd/tasks/(active|completed)/.*\.md|sdd/briefs/.*\.index\.json|sdd/briefs/(.*/)?tasks/.*\.md)$' \
+  > "$EVIDENCE/paths"
+CHECKED=$(while IFS= read -r p; do
+    jq -n --arg p "$p" --arg b "$(git ls-tree "$HEAD_SHA" -- "$p" | awk '{print $3}')" \
+      '{($p): (if $b == "" then null else $b end)}'
+  done < "$EVIDENCE/paths" | jq -s 'add // {}')
+if grep -qvE '\.(md|rst|adoc)$' "$EVIDENCE/paths"; then DOCS_ONLY=false; else DOCS_ONLY=true; fi
+
+ref() {  # <file in $EVIDENCE> <media type>
+  jq -n --arg n "$1" --arg m "$2" --arg p "$EVIDENCE/$1" --arg s "$(sha256sum "$EVIDENCE/$1" | awk '{print $1}')" \
+    --argjson z "$(wc -c < "$EVIDENCE/$1")" '{artifact_id: $n, sha256: $s, relative_path: $p, size_bytes: $z, media_type: $m}'
+}
+jq -n --arg h "$HEAD_SHA" --rawfile s "$EVIDENCE/review.md" '{head_sha: $h, summary: $s}' > "$EVIDENCE/review.json"
+VERDICT=null; ARTIFACTS='[]'
+if [[ -s "$EVIDENCE/verdict.raw" ]] && grep -q '^{' "$EVIDENCE/verdict.raw"; then
+    VERDICT=$(sed -n '/^{/,$p' "$EVIDENCE/verdict.raw")
+    jq -n --arg h "$HEAD_SHA" --argjson v "$VERDICT" '{schema_version: 1, head_sha: $h, verdict: $v}' > "$EVIDENCE/verdict.json"
+    ARTIFACTS=$(ref verdict.json application/vnd.parrot.closure-verdict+json | jq -s .)
+elif [[ "$DOCS_ONLY" != true ]]; then
+    echo "⚠️  No selector verdict for executable changes: closure cannot be prepared."; exit 1
+fi
+jq -n --arg h "$HEAD_SHA" --argjson c "$CHECKED" --argjson v "$VERDICT" --argjson d "$DOCS_ONLY" \
+  --argjson a "$ARTIFACTS" --argjson r "$(ref review.json application/json)" \
+  '{head_sha: $h, checked_files: $c, verdict: $v, documentation_only: $d, artifacts: $a, review: $r}' \
+  > "$EVIDENCE/validation.json"
+parrot sdd closeout resolve-issues --action prepare --worktree "$PWD" --index <index> \
+    --base "origin/$BASE_BRANCH" --validation-file "$EVIDENCE/validation.json"
+```
+
+Run `prepare` with `--dry-run` first: when its plan has no `eligible: true` row, do not prepare; report each row's
+`reason_codes`. Exit 0 with `phase: prepared` means the evidence is durable; keep its `operation_id`. Exit 2, 3 or
+4 means it is not: keep the worktree, report the error and the exact retry, and do not claim the issue is handled.
+
+#### 8.2. Push
+
+Compare HEAD once more and stop on drift: a commit made after preparation needs fresh validation and a new
+operation. If you stop between disabling a previously enabled guard and pushing, restore it with
+`parrot sdd worktree push-protection enable "<worktree-path>"` before handing the tree back to a worker.
+
+```bash
+# <checked-head> = HEAD_SHA of 8.1, or HEAD after the guard step when 8.1 was skipped (shell state does not persist).
+[[ "$(git -C <worktree-path> rev-parse HEAD)" == "<checked-head>" ]] \
+    || { echo "⚠️  HEAD moved after preparation; not pushing."; exit 1; }
 git -C <worktree-path> push origin "$BRANCH"
 ```
 
@@ -860,20 +959,9 @@ If `gh` is missing, unauthenticated, or fails, fail closed: keep the worktree an
       --title "feat(<feature-slug>): FEAT-<ID> — <title>" "${BODY[@]}"
 ```
 
-**Brief ledger close (FEAT-698, FEAT-965):** a brief with `ledger_issue` set closes its ledger issue — every
-`would-close` id of Step 2b.6 for a fix-group brief — only once the fix is confirmed merged, with the brief's
-`claim_actor` (fallback `agent:sdd-brief`). PR-only finish: print one command per id next to the PR URL and
-close nothing yet:
-```bash
-wikitoolkit ledger close <ledger_issue> --reason "fixed by <PR url>" --resolved-by commit:<merge-sha> --actor <claim_actor>
-```
-(`<ledger_issue>` stands for each id.) After a confirmed `--merge` on a dev-based brief, run those commands.
-
-When `sdd/config.json` has a `jira` block, follow each close with the command below, so the issue's Jira Task is
-finished too (FEAT-986); a PR-only finish prints it next to the close command. A Jira failure never fails the finish.
-```bash
-wikitoolkit ledger jira push --close-only --issue <ledger_issue>
-```
+**Brief ledger close (FEAT-698, FEAT-965, FEAT-1031):** briefs, plans and features close the same way, through
+the operation prepared in Step 8.1, and only once integration is observed (Step 9.4). Opening a PR closes nothing.
+For a PR-only finish, run Step 9.4's `confirm --pr` now so the operation records the PR number.
 
 **Feature flow with `--merge` — direct merge (old behavior):**
 
@@ -952,6 +1040,38 @@ fi
 
 The Jira transition is now the opt-in `jira.transition` builtin in `.parrot/sdd_hooks.toml`
 (a `post_pr` hook); it skips with a note when the spec has no Jira key.
+
+### 9.4. Confirm Ledger Closures (FEAT-1031)
+
+For each operation prepared in Step 8.1, after the PR is opened or `--merge` has pushed `BASE_BRANCH`:
+
+```bash
+parrot sdd closeout resolve-issues --action confirm --root "$MAIN_ROOT" --operation <operation> --pr <number>
+# --merge flow: no PR, so omit --pr (ancestry proves it)
+```
+
+The coordinator fetches the base and proves integration before it writes `issue.closed`, then delivers the ledger
+event and runs the close-only Jira sync (advisory: a Jira failure does not undo a valid closure). Report `phase`:
+
+| Exit / phase | Meaning |
+|---|---|
+| 4, `pending_merge` | Expected for a PR-only finish: nothing is closed yet. Print the `confirm` command; the Step 1.1 retry also picks it up |
+| 0, `complete` | Closed and delivered |
+| 4, `pending_delivery` | Closed locally, delivery pending: handle as Step 9.1 |
+| 3, `blocked` or conflict | No automatic close. Keep the evidence and report `error_code` and `detail` |
+
+**Account for every claim not scheduled for closure.** Each excluded claimed issue is reported as exactly one of:
+an active handoff (a filed task or live worker still owns it), an explicit release, or an unresolved blocker.
+Audit with `--action audit-claims --root "$MAIN_ROOT"`. Release only a positively inactive claim:
+
+```bash
+parrot sdd closeout resolve-issues --action release-claim --root "$MAIN_ROOT" --issue <issue> \
+    --expected-revision <lifecycle_event_id> --reason "<why>"
+```
+
+Never add `--reviewed-orphan` automatically, never fall back to `ledger unclaim` or `--force`, and never release a
+claim whose closure is pending or whose handoff is live. On refusal keep the claim and report the blocker.
+If the sandbox leaves the ledger unwritable, report `(NOT closed: shared ledger is read-only)` and leave the claim.
 
 ### 9.5. Hotfix → Sync-down (FEAT-187, only with `--sync-down`)
 
@@ -1065,6 +1185,9 @@ fi
 
 ### 11. Cleanup the Worktree
 
+A PR-only finish may reap a clean, pushed, idle worktree only when every closure it owes is durably prepared
+(Step 8.1 exit 0) or there is none. A failed preparation keeps the worktree: the evidence still lives only there.
+
 First run one more delivery pass to capture closures recorded after Step 9.1, including post-merge closures:
 ```bash
 wikitoolkit ledger outbox prepare --repo-root "<worktree-path>"
@@ -1162,10 +1285,11 @@ Worktree removed: .parrot/worktrees/feat-<ID>-<slug>
 Local branch deleted: feat-<ID>-<slug>
 ```
 
-Ledger issues (Step 7.1), when the feature links any:
+Ledger issues (Steps 1.1, 7.1, 8.1 and 9.4), when any are linked or were retried:
 ```
-Ledger: closed issue:569e81756247 (task:TASK-3580)
-        skipped issue:0306504b9917 — linked task(s) not verified: TASK-3601
+Ledger: pending issue:569e81756247 — operation <id> awaits merge; confirm: parrot sdd closeout resolve-issues
+                                     --action confirm --root <root> --operation <id> --pr <number>
+        excluded issue:0306504b9917 — unverified_tasks; claim: handed off to <FEAT-ID>
 ```
 
 If ALL tasks were closed:
