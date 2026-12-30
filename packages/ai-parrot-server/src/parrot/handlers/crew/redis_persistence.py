@@ -10,6 +10,7 @@ from datetime import datetime
 import json
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
+from redis.exceptions import ResponseError
 from navconfig.logging import logging
 
 from .definition_codec import crew_definition_from_dict, strip_unknown_keys
@@ -25,6 +26,8 @@ class CrewRedisSnapshot(BaseModel):
     legacy_raw: str | None
     definition: CrewDefinition
     mapping_ids: list[str] = Field(default_factory=list)
+    # The legacy key holds another crew's definition: it is not a source of this snapshot.
+    legacy_foreign: bool = False
 
 
 class CrewRedisCleanupResult(str, Enum):
@@ -145,6 +148,46 @@ class CrewRedis:
     def _get_legacy_key(self, name: str) -> str:
         return f"{self.key_prefix}:{name}"
 
+    def _legacy_owner(self, raw: str) -> tuple[str, str] | None:
+        """Return the owner recorded in a stored payload.
+
+        Args:
+            raw: Stored crew document.
+
+        Returns:
+            The ``(name, tenant)`` pair, or ``None`` when it cannot be read.
+        """
+        try:
+            document = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(document, dict) or not isinstance(document.get("name"), str):
+            return None
+        return document["name"], self._normalize_tenant(document.get("tenant"))
+
+    async def _get_owned_legacy(self, name: str) -> Optional[str]:
+        """Read a legacy key only when it holds the default tenant's own crew.
+
+        ``crew:{name}`` shares its namespace with ``crew:{tenant}:{name}``, so a name such as
+        ``acme:sales`` spells the key of tenant acme's crew ``sales``, and ``acme:list`` its index.
+
+        Args:
+            name: Requested crew name.
+
+        Returns:
+            The stored document, or ``None`` when it is absent, unreadable or another crew's.
+
+        Raises:
+            RedisError: If Redis is unavailable.
+        """
+        try:
+            raw = await self.redis.get(self._get_legacy_key(name))
+        except ResponseError:  # the key is not a string: an index, never a crew definition
+            return None
+        if raw is None or self._legacy_owner(raw) != (name, "global"):
+            return None
+        return raw
+
     def _get_legacy_list_key(self) -> str:
         return f"{self.key_prefix}:list"
 
@@ -221,13 +264,22 @@ class CrewRedis:
             A complete source snapshot, or ``None`` when neither source key exists.
 
         Raises:
-            ValueError: If global namespaced and legacy sources disagree.
+            ValueError: If global namespaced and legacy sources disagree, or if the only source is a
+                legacy key that holds another crew's definition.
         """
         normalized_tenant = self._normalize_tenant(tenant)
         namespaced_raw = await self.redis.get(self._get_key(name, normalized_tenant))
         legacy_raw = None
         if normalized_tenant == "global":
             legacy_raw = await self.redis.get(self._get_legacy_key(name))
+
+        # An unreadable legacy value is not proven foreign: it stays a conflict or a parse failure.
+        legacy_owner = self._legacy_owner(legacy_raw) if legacy_raw is not None else None
+        legacy_foreign = legacy_owner is not None and legacy_owner != (name, "global")
+        if legacy_foreign:
+            if namespaced_raw is None:
+                raise ValueError(f"The legacy Redis key for {normalized_tenant}/{name} holds another crew")
+            legacy_raw = None
 
         if namespaced_raw is None and legacy_raw is None:
             return None
@@ -242,6 +294,7 @@ class CrewRedis:
             legacy_raw=legacy_raw,
             definition=definition,
             mapping_ids=[definition.crew_id],
+            legacy_foreign=legacy_foreign,
         )
 
     async def delete_snapshot(self, snapshot: CrewRedisSnapshot) -> CrewRedisCleanupResult:
@@ -268,7 +321,11 @@ class CrewRedis:
 
         is_global = snapshot.tenant == "global"
         namespaced_key = self._get_key(snapshot.name, snapshot.tenant)
-        legacy_key = self._get_legacy_key(snapshot.name) if is_global else namespaced_key
+        # A foreign legacy key is never sent: the namespaced source stands in for it, so the script still
+        # drops the name from the legacy list.
+        owns_legacy_key = is_global and not snapshot.legacy_foreign
+        legacy_key = self._get_legacy_key(snapshot.name) if owns_legacy_key else namespaced_key
+        legacy_raw = snapshot.legacy_raw if owns_legacy_key else snapshot.namespaced_raw
         namespaced_list_key = self._get_list_key(snapshot.tenant)
         legacy_list_key = self._get_legacy_list_key() if is_global else namespaced_list_key
         mapping_keys = [self._get_id_mapping_key(crew_id, snapshot.tenant) for crew_id in snapshot.mapping_ids]
@@ -290,8 +347,8 @@ class CrewRedis:
             "1" if snapshot.namespaced_raw is not None else "0",
             snapshot.namespaced_raw or "",
             "1" if is_global else "0",
-            "1" if snapshot.legacy_raw is not None else "0",
-            snapshot.legacy_raw or "",
+            "1" if legacy_raw is not None else "0",
+            legacy_raw or "",
             snapshot.name,
             "6",
             str(len(mapping_keys)),
@@ -384,8 +441,7 @@ class CrewRedis:
             key = self._get_key(name, tenant)
             data = await self.redis.get(key)
             if data is None and tenant == "global":
-                legacy_key = self._get_legacy_key(name)
-                data = await self.redis.get(legacy_key)
+                data = await self._get_owned_legacy(name)
 
             if data is None:
                 self.logger.warning("Crew '%s' not found in Redis for tenant '%s'", name, tenant)
@@ -449,6 +505,9 @@ class CrewRedis:
             tenant = self._normalize_tenant(tenant)
             # First, get the crew to extract the ID
             crew = await self.load_crew(name, tenant)
+            # Checked before the first delete, so an outage cannot leave a half-deleted crew.
+            # shortcut: check and delete are two commands, revisit if legacy keys are ever written again.
+            owns_legacy_key = tenant == "global" and await self._get_owned_legacy(name) is not None
 
             key = self._get_key(name, tenant)
             result = await self.redis.delete(key)
@@ -457,9 +516,9 @@ class CrewRedis:
             await self.redis.srem(self._get_list_key(tenant), name)
 
             if tenant == "global":
-                legacy_key = self._get_legacy_key(name)
-                legacy_result = await self.redis.delete(legacy_key)
-                result = result or legacy_result
+                if owns_legacy_key:
+                    legacy_result = await self.redis.delete(self._get_legacy_key(name))
+                    result = result or legacy_result
                 await self.redis.srem(self._get_legacy_list_key(), name)
 
             # Remove ID mapping if crew was found
@@ -543,8 +602,7 @@ class CrewRedis:
             key = self._get_key(name, tenant)
             exists = await self.redis.exists(key)
             if not exists and tenant == "global":
-                legacy_key = self._get_legacy_key(name)
-                exists = await self.redis.exists(legacy_key)
+                return await self._get_owned_legacy(name) is not None
             return exists > 0
         except Exception as e:
             self.logger.error("Error checking crew existence '%s': %s", name, e)

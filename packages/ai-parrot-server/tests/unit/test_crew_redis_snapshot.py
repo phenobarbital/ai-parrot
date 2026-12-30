@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 import pytest
+from redis.exceptions import ResponseError
 
 from parrot.handlers.crew.redis_persistence import CrewRedis, CrewRedisCleanupResult
 
@@ -21,7 +22,22 @@ class FakeRedis:
         self.eval_calls = 0
 
     async def get(self, key: str) -> str | None:
+        if key in self.sets:
+            raise ResponseError("WRONGTYPE Operation against a key holding the wrong kind of value")
         return self.values.get(key)
+
+    async def exists(self, key: str) -> int:
+        return int(key in self.values or key in self.sets)
+
+    async def delete(self, key: str) -> int:
+        removed = self.values.pop(key, None) is not None
+        return int(self.sets.pop(key, None) is not None or removed)
+
+    async def srem(self, key: str, member: str) -> None:
+        self.sets.get(key, set()).discard(member)
+
+    async def scard(self, key: str) -> int:
+        return len(self.sets.get(key, set()))
 
     async def smembers(self, key: str) -> set[str]:
         if self.raise_on_smembers or key in self.failing_smembers:
@@ -151,3 +167,120 @@ async def test_inventory_failure_raises(store: CrewRedis) -> None:
 
     with pytest.raises(RuntimeError, match="Redis unavailable"):
         await store.list_all_crews_strict()
+
+
+def _state(store: CrewRedis) -> tuple[dict[str, str], dict[str, set[str]]]:
+    """Copy the whole fake database, to prove that an operation changed nothing."""
+    fake: FakeRedis = store.redis
+    return dict(fake.values), {key: set(members) for key, members in fake.sets.items()}
+
+
+@pytest.mark.asyncio
+async def test_default_tenant_cannot_load_foreign_crew(store: CrewRedis) -> None:
+    """A default-tenant name that spells another tenant's key finds nothing."""
+    _seed(store, "sales", "id-1", "acme")
+    fake: FakeRedis = store.redis
+    fake.values[store._get_legacy_id_mapping_key("stale")] = "acme:sales"
+
+    for tenant in (None, "global"):
+        assert await store.load_crew("acme:sales", tenant) is None
+        assert await store.load_crew_by_id("stale", tenant) is None
+        assert await store.get_crew_metadata("acme:sales", tenant) is None
+        assert await store.crew_exists("acme:sales", tenant) is False
+
+    own = await store.load_crew("sales", "acme")
+    assert own is not None and own.crew_id == "id-1"
+    assert await store.crew_exists("sales", "acme") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["acme:sales", "acme:list", "acme:id:id-1", "tenants"])
+async def test_default_tenant_cannot_delete_foreign_keys(store: CrewRedis, name: str) -> None:
+    """Neither another tenant's crew nor the keys that index it can be deleted by name."""
+    _seed(store, "sales", "id-1", "acme")
+    before = _state(store)
+
+    assert await store.delete_crew(name) is False
+
+    assert _state(store) == before
+
+
+@pytest.mark.asyncio
+async def test_delete_own_crew_keeps_foreign_legacy_key(store: CrewRedis) -> None:
+    """Deleting the default tenant's own ``acme:sales`` does not take acme's ``sales`` with it."""
+    foreign = _seed(store, "sales", "id-1", "acme")
+    _seed(store, "acme:sales", "id-2", "global")
+    fake: FakeRedis = store.redis
+
+    assert await store.delete_crew("acme:sales") is True
+
+    assert store._get_key("acme:sales", "global") not in fake.values
+    assert fake.values[store._get_key("sales", "acme")] == foreign
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["crew", "team:crew"])
+@pytest.mark.parametrize("stored_tenant", ["global", "", None])
+async def test_own_legacy_crew_still_works(store: CrewRedis, name: str, stored_tenant: str | None) -> None:
+    """Pre-tenant crews keep loading and deleting, with or without a recorded tenant."""
+    document = json.loads(_payload(name, "id-1"))
+    if stored_tenant is None:
+        del document["tenant"]
+    else:
+        document["tenant"] = stored_tenant
+    fake: FakeRedis = store.redis
+    fake.values[store._get_legacy_key(name)] = json.dumps(document)
+    fake.values[store._get_legacy_id_mapping_key("id-1")] = name
+    fake.sets[store._get_legacy_list_key()] = {name, "other"}
+
+    assert await store.crew_exists(name) is True
+    loaded = await store.load_crew(name)
+    assert loaded is not None and loaded.name == name
+    assert await store.load_crew_by_id("id-1") is not None
+
+    assert await store.delete_crew(name) is True
+    assert fake.values == {}
+    assert fake.sets[store._get_legacy_list_key()] == {"other"}
+
+
+@pytest.mark.asyncio
+async def test_unreadable_legacy_value_is_not_deleted(store: CrewRedis) -> None:
+    """A legacy value whose owner cannot be read stays for the operator."""
+    fake: FakeRedis = store.redis
+    for raw in ("not json", "[]", '"sales"'):
+        fake.values[store._get_legacy_key("crew")] = raw
+        assert await store.delete_crew("crew") is False
+        assert fake.values[store._get_legacy_key("crew")] == raw
+
+
+@pytest.mark.asyncio
+async def test_snapshot_rejects_foreign_only_source(store: CrewRedis) -> None:
+    """The strict reader reports a source that belongs to another tenant instead of returning it."""
+    _seed(store, "sales", "id-1", "acme")
+
+    with pytest.raises(ValueError, match="another crew"):
+        await store.snapshot_crew("acme:sales")
+
+
+@pytest.mark.asyncio
+async def test_snapshot_cleanup_keeps_foreign_legacy_key(store: CrewRedis) -> None:
+    """Conditional cleanup removes the default tenant's crew and leaves acme's untouched."""
+    foreign = _seed(store, "sales", "id-1", "acme")
+    payload = _seed(store, "acme:sales", "id-2", "global")
+    fake: FakeRedis = store.redis
+    fake.sets[store._get_legacy_list_key()] = {"acme:sales"}
+
+    snapshot = await store.snapshot_crew("acme:sales")
+    assert snapshot is not None
+    assert (snapshot.definition.crew_id, snapshot.legacy_raw, snapshot.legacy_foreign) == ("id-2", None, True)
+
+    fake.values[store._get_key("acme:sales", "global")] = _payload("acme:sales", "changed")
+    assert await store.delete_snapshot(snapshot) is CrewRedisCleanupResult.source_changed
+    fake.values[store._get_key("acme:sales", "global")] = payload
+
+    assert await store.delete_snapshot(snapshot) is CrewRedisCleanupResult.deleted
+    assert store._get_key("acme:sales", "global") not in fake.values
+    assert fake.values[store._get_key("sales", "acme")] == foreign
+    assert fake.values[store._get_id_mapping_key("id-1", "acme")] == "sales"
+    assert fake.sets[store._get_list_key("acme")] == {"sales"}
+    assert fake.sets[store._get_legacy_list_key()] == set()
