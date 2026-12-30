@@ -208,6 +208,21 @@ def test_tree_cpu_ticks_sums_descendants(tmp_path: Path) -> None:
     assert supervision.tree_cpu_ticks(100, proc_root=tmp_path) == (10 + 5) + (20 + 1 + 4) + (7 + 3)
 
 
+def test_tree_cpu_ticks_skips_a_process_exiting_mid_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ESRCH from an unrelated exiting process must not discard the whole poll."""
+    write_proc(tmp_path, 100, start=5000, utime=10)
+    write_proc(tmp_path, 999, start=5001)
+    real_read_text = Path.read_text
+
+    def read_text(path: Path, *args: object, **kwargs: object) -> str:
+        if path.parent.name == "999":
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert supervision.tree_cpu_ticks(100, proc_root=tmp_path) == 10
+
+
 def test_tree_cpu_ticks_rejects_missing_root(tmp_path: Path) -> None:
     """A missing root is unreadable required data, never zero."""
     write_proc(tmp_path, 900, ppid=1, start=1050, utime=500)

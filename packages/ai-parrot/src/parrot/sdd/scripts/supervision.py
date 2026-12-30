@@ -110,7 +110,7 @@ def _scan(proc_root: Path) -> dict[int, _Proc]:
             continue
         try:
             text = (entry / "stat").read_text()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):  # ENOENT or ESRCH: exited during the scan
             continue
         procs[int(entry.name)] = _parse_stat(text)
     return procs
