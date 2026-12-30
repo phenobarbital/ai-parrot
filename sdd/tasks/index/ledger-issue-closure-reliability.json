@@ -280,7 +280,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -289,7 +289,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes the host and packaged command examples updated by TASK-6474 (including .claude/commands/sdd-done.md); exercises their transitive CLI/ledger implementations in isolated fixtures.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T12:14:21+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6475-ledger-closure-workflow-regressions.md",
       "acceptance_criteria": [
