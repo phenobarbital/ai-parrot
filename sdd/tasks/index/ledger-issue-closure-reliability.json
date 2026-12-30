@@ -248,7 +248,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -257,7 +257,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes the complete nine-action CLI from TASK-6473 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) and its dependency APIs; owns only the 22 workflow/worker documents and packaged twins (four of them host-applied from a host session) and the four document-contract tests that pin their text.",
       "assigned_to": null,
-      "started_at": "2026-12-30T00:10:43+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6474-ledger-closure-workflow-wiring.md",
       "acceptance_criteria": [
@@ -279,7 +279,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -288,7 +288,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes the host and packaged command examples updated by TASK-6474 (including .claude/commands/sdd-done.md); exercises their transitive CLI/ledger implementations in isolated fixtures.",
       "assigned_to": null,
-      "started_at": "2026-12-30T00:10:43+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6475-ledger-closure-workflow-regressions.md",
       "acceptance_criteria": [
@@ -312,7 +312,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -329,7 +329,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6467 supplies documented resolution/claim models (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py); TASK-6468 supplies documented assertion/evidence APIs (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py); TASK-6469 supplies documented durable storage (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py); TASK-6470 supplies documented guarded LedgerService transitions (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py); TASK-6471 supplies documented confirmation/retry APIs (packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py); TASK-6472 supplies documented closure CLI flags/exits (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py); TASK-6473 supplies documented claim recovery APIs (packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py); TASK-6474 supplies documented host workflow sequences (.claude/commands/sdd-done.md); TASK-6475 supplies the tested examples/fixtures consumed by Usage Examples (packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py and packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py)",
       "assigned_to": null,
-      "started_at": "2026-12-30T00:10:43+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6476-ledger-closure-documentation.md",
       "acceptance_criteria": [

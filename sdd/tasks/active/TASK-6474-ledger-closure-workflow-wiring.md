@@ -177,6 +177,10 @@ No runtime symbols are imported. Existing document anchors and template usage ar
 
 ## Implementation Notes
 
+**From code review.** `bind-claim` and `release-claim` refuse when `PARROT_SDD_SANDBOX_BACKEND` is set. A workflow
+must not wire either into a sandboxed worker, and changing a `running` or `launch_pending` binding requires the
+stored supervisor (the launching process or its descendant).
+
 **Produced by TASK-6473.** A binding with `tmux_session` must store `tmux_pane` as the pane ID
 (`#{pane_id}`, for example `%3`); any other format reads as unknown.
 
