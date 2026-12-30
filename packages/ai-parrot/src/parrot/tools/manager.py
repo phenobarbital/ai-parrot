@@ -68,6 +68,13 @@ class ToolNameCollisionError(ValueError):
 
 
 @dataclass(slots=True)
+class _TurnOutcome:
+    """Share a refusal across nested dispatch scopes and child tasks of one turn."""
+
+    denied: bool = False
+
+
+@dataclass(slots=True)
 class _DispatchBinding:
     """Mandatory identity and check of one protected turn (FEAT-1089).
 
@@ -79,6 +86,7 @@ class _DispatchBinding:
     context: "PermissionContext"
     check: Callable[[str], Awaitable[None]]
     active: bool = True
+    outcome: _TurnOutcome = field(default_factory=_TurnOutcome)
 
     async def authorize(self, tool_name: str, permission_context: Optional["PermissionContext"]) -> "PermissionContext":
         """Run the mandatory check and return the identity the dispatch must use.
@@ -96,13 +104,21 @@ class _DispatchBinding:
             Exception: Whatever ``check`` raises to deny the call.
         """
         if not self.active:
+            self.outcome.denied = True
             raise PermissionError("Protected turn has ended; tool dispatch denied")
         if permission_context is not None and (
             permission_context.user_id != self.context.user_id or permission_context.tenant_id != self.context.tenant_id
         ):
+            self.outcome.denied = True
             raise PermissionError("Permission context does not match the protected turn identity")
-        await self.check(tool_name)
+        try:
+            await self.check(tool_name)
+        except Exception:
+            # Providers may consume the refusal and still return a partial or final answer.
+            self.outcome.denied = True
+            raise
         if not self.active:
+            self.outcome.denied = True
             raise PermissionError("Protected turn has ended; tool dispatch denied")
         return self.context
 
@@ -110,9 +126,22 @@ class _DispatchBinding:
 _protected_dispatch: ContextVar[Optional[_DispatchBinding]] = ContextVar("parrot_protected_dispatch", default=None)
 
 
+def protected_turn_denied() -> bool:
+    """Return whether a tool was refused in this protected turn, including in a child task."""
+    binding = _protected_dispatch.get()
+    return binding is not None and binding.outcome.denied
+
+
 @contextmanager
 def _bound_dispatch(binding: _DispatchBinding) -> Generator[None, None, None]:
     """Bind ``binding`` for this task, then invalidate it and restore the previous one."""
+    parent = _protected_dispatch.get()
+    if (
+        parent is not None
+        and parent.active
+        and (parent.context.user_id, parent.context.tenant_id) == (binding.context.user_id, binding.context.tenant_id)
+    ):
+        binding.outcome = parent.outcome
     token = _protected_dispatch.set(binding)
     try:
         yield
@@ -2161,19 +2190,10 @@ class ToolManager(MCPToolManagerMixin):
         if permission_context is AMBIENT_PERMISSION_CONTEXT:
             permission_context = ambient_permission_context()
         observer = self._invocation_observer
-        if observer is None:
-            return await self._execute_tool_impl(
-                tool_name,
-                parameters,
-                permission_context,
-                return_tool_result=return_tool_result,
-                request_tools=request_tools,
-            )
-
         # Per-dispatch, never instance state: two concurrent dispatches on
         # one manager (or on a clone sharing tool instances) must not see
         # each other's observation.
-        observation = _Observation()
+        observation = _Observation() if observer is not None else None
         try:
             result = await self._execute_tool_impl(
                 tool_name,
@@ -2186,10 +2206,14 @@ class ToolManager(MCPToolManagerMixin):
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # noqa: BLE001 — classify, then re-raise
-            if not observation.executed:
+            if observer is not None and observation is not None and not observation.executed:
                 await observer.not_executed(tool_name, exception=exc)
             raise
-        if not observation.executed:
+        if isinstance(result, ToolResult) and result.status == "forbidden":
+            binding = _protected_dispatch.get()
+            if binding is not None:
+                binding.outcome.denied = True
+        if observer is not None and observation is not None and not observation.executed:
             await observer.not_executed(tool_name, value=result)
         return result
 
@@ -2343,6 +2367,8 @@ class ToolManager(MCPToolManagerMixin):
                         permission_context=permission_context,
                     )
                     if not confirm_decision.allowed:
+                        if binding is not None:
+                            binding.outcome.denied = True
                         self._log_enforcement(
                             tool_name,
                             tool_kind,
@@ -2536,6 +2562,8 @@ class ToolManager(MCPToolManagerMixin):
                     tool, tool_name, tool_kind, parameters, permission_context
                 )
                 if refusal is not None:
+                    if binding is not None:
+                        binding.outcome.denied = True
                     return refusal
                 # === End confirmation guard ===
 

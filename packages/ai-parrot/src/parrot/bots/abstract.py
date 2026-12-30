@@ -50,7 +50,7 @@ from ..tools.ambient_context import (
 )
 from ..tools import AbstractTool
 from ..tools.abstract import ToolResult
-from ..tools.manager import ToolManager, ToolDefinition
+from ..tools.manager import ToolManager, ToolDefinition, protected_turn_denied
 from ..tools.sources import source_documents_from_results
 from ..tools.context_bound import ContextBoundAttribute
 from ..memory import (
@@ -3715,6 +3715,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                 user_id, session_id, turn, compaction=compaction, presentation=presentation, publish=publish
             )
         async with _TURN_SAVE_LOCKS.hold(self._turn_save_key(user_id, session_id)):
+            if protected_turn_denied():
+                return None
             snapshot = await self._snapshot_turn(user_id, session_id, turn)
             if publish:
                 await self._publish_turn_completed(user_id, session_id, snapshot, presentation)
@@ -3871,6 +3873,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         # FEAT-895: one save at a time per session — the order stamp, the stage-2 read, the outbox append and the
         # working-memory write of this session do not interleave with another save of it in this process.
         async with _TURN_SAVE_LOCKS.hold(self._turn_save_key(user_id, session_id)):
+            if protected_turn_denied():
+                return None
             await self._stamp_turn_ordering(user_id, session_id, turn)
             # Raw, pre-normalization snapshot: MUST precede add_turn (spec §7 "Raw turn snapshot").
             snapshot = copy.deepcopy(turn.to_dict()) if self.turn_publisher is not None else None
@@ -3890,6 +3894,9 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                 if prev_history is not None:
                     was_stage2_needed = bool((prev_history.metadata.get("compaction") or {}).get("stage2_needed"))
 
+            # The ordering and compaction reads above may have yielded to a parallel tool call.
+            if protected_turn_denied():
+                return None
             # FEAT-895 outbox first: the durable tier is the source of truth. A rejected append raises here, before
             # working memory is touched, so neither tier keeps the turn.
             if publish:
@@ -4176,7 +4183,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         logs it (``_persist_turn_unit``'s done callback, or the voice stream's handler).
         """
         publisher = self.turn_publisher
-        if publisher is None or snapshot is None:
+        if publisher is None or snapshot is None or protected_turn_denied():
             return
         event = TurnCompletedEvent(
             trace_context=getattr(self, "_current_trace_context", None) or TraceContext.new_root(),
