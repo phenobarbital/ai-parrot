@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6890, TASK-6892
@@ -262,4 +262,15 @@ Review the eight tracked sources for stale staging or cleanup instructions and c
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6895
+- Feature: private-sdd-research
+- Implementation SHA: ab266b9eaf6f91bcceb6c2d1786b680d04034c46
+- Closed at (UTC): 2026-12-30T11:08:34+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_commit | 76c3c6f954 |
+| verification | Verified all three brief variants, shared handoff, isolated scratch, Jira publication and both sandbox guides. Both boundary tests passed. |
