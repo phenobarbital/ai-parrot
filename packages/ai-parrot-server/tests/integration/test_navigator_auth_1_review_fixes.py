@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import inspect
 import pytest
 from aiohttp import web
 from navigator_session.conf import SESSION_OBJECT, SESSION_REQUEST_KEY, SESSION_STORAGE
@@ -160,3 +161,23 @@ async def test_websocket_mcp_gives_another_principal_a_fresh_session(aiohttp_cli
     assert "s1" in server.sessions
     for socket in (first, other, again):
         await socket.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "method_name", "action"),
+    [("put", None, "agent:configure"), ("get", "debug", "agent:configure"), ("get", "mcp_servers", "agent:chat")],
+)
+async def test_agent_talk_side_routes_check_the_policy_before_loading_the_agent(method, method_name, action):
+    """PUT, debug and the MCP listing stop at the policy decision."""
+    from parrot.handlers.agent import AgentTalk
+
+    denied = object()
+    match_info = {"agent_id": "finance", "method_name": method_name}
+    handler = SimpleNamespace(
+        request=SimpleNamespace(match_info=match_info, app={}),
+        _check_pbac_agent_access=AsyncMock(return_value=denied),
+    )
+
+    assert await inspect.unwrap(getattr(AgentTalk, method))(handler) is denied
+    handler._check_pbac_agent_access.assert_awaited_once_with(agent_id="finance", action=action)

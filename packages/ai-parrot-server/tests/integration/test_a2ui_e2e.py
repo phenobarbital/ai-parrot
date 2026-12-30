@@ -30,8 +30,24 @@ from parrot.outputs.a2ui.runtime.adapters import (
 from parrot.outputs.a2ui.runtime.dispatch import A2UIRuntime
 from parrot.tools import tool
 from parrot.tools.manager import ToolManager
+from parrot.auth.permission import build_principal_context
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def navigator_grants(monkeypatch):
+    """These tests cover A2UI transport: grant every action unless a test lists it in the returned set."""
+    denied: set[str] = set()
+
+    async def _authorize(request, *, action, resource_name):
+        if action in denied:
+            raise web.HTTPForbidden(reason="Access denied")
+        return build_principal_context(principal="u-1", channel="a2ui")
+
+    monkeypatch.setattr("parrot.handlers.a2ui.authorize_protected_action", _authorize)
+    monkeypatch.setattr("parrot.handlers.agent.authorize_protected_action", _authorize)
+    return denied
 
 
 @web.middleware

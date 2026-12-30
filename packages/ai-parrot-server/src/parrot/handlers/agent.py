@@ -3377,6 +3377,11 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if not agent_name:
             return self.error("Missing Agent Name.", status=400)
 
+        # Uploading data or queries changes the shared agent.
+        pbac_denied = await self._check_pbac_agent_access(agent_id=agent_name, action="agent:configure")
+        if pbac_denied is not None:
+            return pbac_denied
+
         manager: BotManager = self.request.app.get("bot_manager")
         if not manager:
             return self.json_response({"error": "BotManager is not installed."}, status=500)
@@ -3460,6 +3465,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             agent_name = self.request.match_info.get("agent_id", None)
             if not agent_name:
                 return self.error("Missing Agent Name for debug.", status=400)
+            pbac_denied = await self._check_pbac_agent_access(agent_id=agent_name, action="agent:configure")
+            if pbac_denied is not None:
+                return pbac_denied
             manager = self.request.app.get("bot_manager")
             if not manager:
                 return self.json_response({"error": "BotManager is not installed."}, status=500)
@@ -3477,6 +3485,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             agent_name = self.request.match_info.get("agent_id", None)
             if not agent_name:
                 return self.error("Missing Agent Name.", status=400)
+            pbac_denied = await self._check_pbac_agent_access(agent_id=agent_name, action="agent:chat")
+            if pbac_denied is not None:
+                return pbac_denied
 
             # Load session ToolManager
             request_session = None
