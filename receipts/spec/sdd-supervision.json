@@ -1,6 +1,7 @@
 {
   "claim_id": "df8c95e797af220c634ab5c4",
   "identity": "sdd-supervision",
+  "key": "NAV-11089",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
