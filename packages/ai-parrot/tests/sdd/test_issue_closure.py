@@ -20,12 +20,20 @@ from parrot.knowledge.wiki.ledger.resolution_models import (
     ClosureIntent,
     ClosureReceipt,
     ClosureValidation,
+    GuardedMutationResult,
 )
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.knowledge.wiki.store import WikiStoreBusy
 from parrot.sdd.scripts import close_resolved_issues, issue_claims, issue_closure
-from parrot.sdd.scripts.issue_claims import audit_claims
-from parrot.sdd.scripts.issue_closure import confirm_closure, prepare_closure, retry_closures, supersede_closure
+from parrot.sdd.scripts.issue_claims import audit_claims, release_claim
+from parrot.sdd.scripts.issue_closure import (
+    _prove,
+    confirm_closure,
+    prepare_closure,
+    retry_closures,
+    retry_report,
+    supersede_closure,
+)
 
 _ACTOR = "agent:temporary-test"
 _INLINE = "inline:79a31435-ff81-4129-8501-f11dee04f203"
@@ -296,6 +304,124 @@ class TestClosureCoordinator:
         assert result.event_ids[case.issue] in case.close_events()
         assert (await case.service.issue_expectation(case.excluded)).status == "open"
         assert result.issue_results[case.excluded] == prepared.issue_results[case.excluded]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("order", ["prepare_first", "release_first"])
+    async def test_release_cannot_run_between_ownership_and_publication(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: str
+    ) -> None:
+        """Preparation and release exclude each other at the ownership-to-publication boundary."""
+        case = await _case(tmp_path, monkeypatch)
+        expected = await case.service.issue_expectation(case.issue)
+        monkeypatch.setattr(issue_claims, "_probe_binding", lambda _binding: "inactive")
+        original_prepare = ClosureStore.prepare
+
+        async def release_during_prepare(
+            store: ClosureStore, intent: ClosureIntent, *, repo_root: Path
+        ) -> ClosureIntent:
+            """Attempt the release exactly before the operation publication."""
+            with pytest.raises(BlockingIOError):
+                await release_claim(
+                    repo_root=case.repo,
+                    issue_id=case.issue,
+                    expected_revision=expected.lifecycle_event_id,
+                    reason="interleaving test",
+                )
+            return await original_prepare(store, intent, repo_root=repo_root)
+
+        if order == "prepare_first":
+            monkeypatch.setattr(ClosureStore, "prepare", release_during_prepare)
+            prepared = await case.prepare()
+            assert prepared.phase == "prepared"
+            assert case.close_events() == []
+            assert (await case.service.issue_expectation(case.issue)).status == "claimed"
+        else:
+            async with case.store._binding_lock(case.issue, expected.lifecycle_event_id):
+                with pytest.raises(BlockingIOError):
+                    await case.prepare()
+            assert await case.store.pending() == []
+            assert case.close_events() == []
+
+    @pytest.mark.asyncio
+    async def test_unknown_revision_stays_retryable(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A transient history miss remains confirmed and completes on the next retry."""
+        case = await _case(tmp_path, monkeypatch)
+        prepared = await case.prepare()
+        integration = case.merge("ancestry")
+        case.publish()
+        original_apply = LedgerService.apply_guarded_resolution
+        calls = 0
+
+        async def unavailable_once(self: LedgerService, issue_id: str, **kwargs: object) -> GuardedMutationResult:
+            """Return one transient history miss before using the real guarded mutation."""
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return GuardedMutationResult(outcome="unknown_revision", event_id=None, detail="history unavailable")
+            return await original_apply(self, issue_id, **kwargs)
+
+        monkeypatch.setattr(LedgerService, "apply_guarded_resolution", unavailable_once)
+        first = await confirm_closure(repo_root=case.repo, operation_id=prepared.operation_id)
+        assert first.phase == "confirmed"
+        assert first.error_code == "revision_unavailable"
+        assert first.detail == "Lifecycle history is unavailable; retry this operation."
+        assert case.close_events() == []
+
+        second = await retry_closures(repo_root=case.repo, operation_id=prepared.operation_id)
+        assert second[0].phase == "complete"
+        assert second[0].integration_sha == integration
+        assert case.close_events()
+
+    @pytest.mark.asyncio
+    async def test_retry_report_has_one_row_per_operation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed operation, a healthy operation and a corrupt entry each get their own row."""
+        case = await _case(tmp_path, monkeypatch)
+        first = await case.prepare()
+        index = json.loads(case.index_path.read_text(encoding="utf-8"))
+        index["issue_resolutions"][case.issue]["reason"] = "A distinct retry operation"
+        case.index_path.write_text(json.dumps(index), encoding="utf-8")
+        second = await case.prepare()
+        corrupt_id = "a" * 64
+        operations = Path(case.service.log.path).parent / "closure" / "operations"
+        (operations / corrupt_id).write_bytes(b"not a closure operation")
+        original_confirm = issue_closure.confirm_closure
+
+        async def fail_one(*, operation_id: str, **kwargs: object) -> ClosureReceipt:
+            """Fail only the first operation so the second remains visible."""
+            if operation_id == first.operation_id:
+                raise ValueError("first operation failed")
+            return await original_confirm(operation_id=operation_id, **kwargs)
+
+        monkeypatch.setattr(issue_closure, "confirm_closure", fail_one)
+        rows = await retry_report(repo_root=case.repo)
+        assert {row["operation_id"] for row in rows} == {first.operation_id, second.operation_id, corrupt_id}
+        by_id = {row["operation_id"]: row for row in rows}
+        assert by_id[first.operation_id]["phase"] == "error"
+        assert by_id[second.operation_id]["phase"] == "pending_merge"
+        assert by_id[corrupt_id]["phase"] == "error"
+
+    @pytest.mark.asyncio
+    async def test_proof_fetch_uses_its_own_timeout(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The proof fetch is extended without widening other local Git command bounds."""
+        case = await _case(tmp_path, monkeypatch)
+        prepared = await case.prepare()
+        intent, _ = await case.store.load(prepared.operation_id)
+        calls: list[tuple[str, float]] = []
+
+        def fake_git(_root: Path, *args: str, timeout: float = 15, **_kwargs: object) -> str:
+            """Record each proof command while returning the minimum viable output."""
+            calls.append((args[0], timeout))
+            return "https://github.com/team/project.git\n" if args[:2] == ("remote", "get-url") else ""
+
+        monkeypatch.setattr(issue_closure, "_git", fake_git)
+        monkeypatch.setattr(issue_closure, "commit_id", lambda _root, _ref: "a" * 40)
+        monkeypatch.setattr(issue_closure, "_verify_integration", lambda *_args: "a" * 40)
+        issue_closure._prove(case.repo, intent, None)
+        fetch = [timeout for command, timeout in calls if command == "fetch"]
+        assert fetch == [300]
+        assert all(timeout == 15 for command, timeout in calls if command != "fetch")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("kind", ["ancestry", "merge"])
