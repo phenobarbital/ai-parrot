@@ -32,6 +32,7 @@ def _make_suspended(interaction_id: str = "iid-1") -> SuspendedExecution:
         interaction_id=interaction_id,
         session_id="sess-1",
         user_id="user-1",
+        tenant_id="acme",
         agent_name="test-agent",
         tool_call_id="tc-1",
         messages=[{"role": "user", "content": "approve?"}],

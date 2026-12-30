@@ -1048,7 +1048,10 @@ async def test_datasets_handler_denied_agent_403(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("tenant", ["acme", "other", None])
+async def test_hitl_resume_without_key_uses_suspended_context(
+    monkeypatch: pytest.MonkeyPatch, tenant: str | None
+) -> None:
     """A resume that does not repeat the context reads the catalog recorded with the suspended turn."""
     agent = _pandas_agent()
     seen: list[set[str]] = []
@@ -1061,6 +1064,7 @@ async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytes
         interaction_id="t1",
         session_id="session-1",
         user_id="user-1",
+        tenant_id=tenant,
         agent_name="claude-sonnet-4-5",  # clients report the model here, not the bot
         tool_call_id="call-1",
         messages=[],
@@ -1087,7 +1091,7 @@ async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytes
         is_user_bot=True,
     )
 
-    assert seen == [{"vz_sales"}]
+    assert seen == [{"vz_sales"} if tenant == "acme" else {"pk_sales"}]
 
 
 @pytest.mark.asyncio

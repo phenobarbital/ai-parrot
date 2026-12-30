@@ -311,6 +311,7 @@ def _make_suspended(interaction_id: str = "iid-1") -> SuspendedExecution:
         interaction_id=interaction_id,
         session_id="sess-1",
         user_id="user-1",
+        tenant_id="acme",
         agent_name="test-agent",
         tool_call_id="tc-1",
         messages=[{"role": "user", "content": "approve?"}],
@@ -411,7 +412,7 @@ async def test_e2e_suspend_returns_paused(manager, sus_store, fake_redis, monkey
     assert d["options"] is not None and len(d["options"]) == 2
 
     # 7. Assert Redis keys exist.
-    assert await fake_redis.get("hitl:suspended:iid-suspend-1") is not None
+    assert json.loads(await fake_redis.get("hitl:suspended:iid-suspend-1"))["tenant_id"] == "acme"
     assert await fake_redis.get("hitl:interaction:iid-suspend-1") is not None  # NOT deleted
 
 

@@ -1566,14 +1566,24 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         return active
 
     async def _suspended_dataset_context(
-        self, agent: AbstractBot, hitl_response: Any, fallback: Optional[str]
+        self,
+        agent: AbstractBot,
+        hitl_response: Any,
+        fallback: Optional[str],
+        *,
+        tenant_id: str,
+        user_id: Optional[str],
+        session_id: Optional[str],
     ) -> Optional[str]:
         """Return the dataset context of the suspended turn a resume answers.
 
         Args:
             agent: Agent receiving the resume.
             hitl_response: The ``hitl_response`` body; its ``turn_id`` is the interaction id.
-            fallback: Context to use when no suspended state of this agent is found.
+            fallback: Context to use when no matching suspension is found.
+            tenant_id: Tenant from the authorized turn.
+            user_id: Authenticated user.
+            session_id: Conversation to resume.
 
         Returns:
             The recorded context, or ``None`` for the default catalog.
@@ -1593,7 +1603,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         except Exception as exc:  # noqa: BLE001 - the resume itself reports an unreachable store.
             self.logger.warning("Could not read the dataset context of interaction %s: %s", interaction_id, exc)
             return fallback
-        if suspended is None or suspended.bot_name != agent.name:
+        if suspended is None or not suspended.matches_turn(
+            interaction_id=str(interaction_id),
+            bot_name=agent.name,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+        ):
             return fallback
         return suspended.dataset_context if suspended.dataset_context in declared else None
 
@@ -2090,6 +2106,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     agent=agent,
                     session_id=session_id,
                     user_id=user_id,
+                    tenant_id=current.tenant_id,
                     request_session=request_session,
                 )
             if gate.denial is not None:
@@ -2104,6 +2121,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         agent: Any,
         session_id: Optional[str],
         user_id: Optional[str],
+        tenant_id: str,
         request_session: Any,
     ) -> web.Response:
         """Inner implementation of _handle_hitl_resume (ContextVar already set)."""
@@ -2192,13 +2210,12 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         redis_client = await hitl_manager._get_redis()
         sus_store = SuspendedExecutionStore(redis_client)
         suspended = await sus_store.load(interaction_id)
-        if (
-            suspended is None
-            or suspended.interaction_id != interaction_id
-            or not session_id
-            or suspended.session_id != session_id
-            or suspended.user_id != user_id
-            or (suspended.bot_name or suspended.agent_name) != agent.name
+        if suspended is None or not suspended.matches_turn(
+            interaction_id=interaction_id,
+            bot_name=agent.name,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
         ):
             return web.json_response({"status": "error", "message": "Resume not authorized"}, status=403)
 
@@ -2865,7 +2882,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         hitl_response = data.pop("hitl_response", None)
         if hitl_response is not None and not explicit_context:
             # FEAT-949: the resumed tool loop reads the same session catalog a normal turn would.
-            dataset_context = await self._suspended_dataset_context(agent, hitl_response, dataset_context)
+            dataset_context = await self._suspended_dataset_context(
+                agent, hitl_response, dataset_context, tenant_id=tenant, user_id=user_id, session_id=session_id
+            )
 
         # FEAT-197: Infographic mode is not compatible with streaming — the
         # final envelope must carry the signed URL atomically.
@@ -3117,6 +3136,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         interaction_id=interaction_id,
                         session_id=session_id or "",
                         user_id=user_id or "",
+                        tenant_id=tenant,
                         agent_name=_agent_name,
                         tool_call_id=exc.tool_call_id or "",
                         messages=exc.messages or [],
