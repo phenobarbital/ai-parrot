@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from parrot.sdd.e2e_plan import e2e_plan_path
+from parrot.sdd.installer import GITIGNORE_BLOCK
+from parrot.sdd.scripts.worktree_environment import research_dirs, research_root
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -33,6 +35,104 @@ def test_research_state_is_ignored(rel: str) -> None:
 def test_contracts_are_tracked(rel: str) -> None:
     """Jira intents and E2E plans are read back from git, so a plain ``git add`` must accept them."""
     assert not _ignored(rel)
+
+
+@pytest.mark.parametrize("policy", ["repository", "installer"])
+def test_scratch_is_local_and_ignored(tmp_path: Path, policy: str) -> None:
+    """Removing a linked checkout loses scratch but leaves a usable shared checkpoint."""
+    primary = tmp_path / "primary"
+    linked = tmp_path / "linked"
+    primary.mkdir()
+
+    def git(checkout: Path, *args: str) -> None:
+        """Run Git against the synthetic repository with no user ignore file."""
+        subprocess.run(
+            ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null", *args],
+            cwd=checkout,
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+
+    rules = GITIGNORE_BLOCK if policy == "installer" else (ROOT / ".gitignore").read_text(encoding="utf-8")
+    git(primary, "init")
+    (primary / ".gitignore").write_text(rules, encoding="utf-8")
+    git(primary, "add", ".gitignore")
+    git(primary, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "ignore rules")
+    git(primary, "worktree", "add", "--detach", str(linked))
+
+    shared = primary / ".parrot" / "research"
+    assert research_dirs(linked, primary / ".git") == (shared,)
+    assert research_root(primary) == research_root(linked) == shared
+    checkpoint = shared / "FEAT-7" / "state.json"
+    checkpoint.parent.mkdir()
+    checkpoint.write_text("{}", encoding="utf-8")
+    scratch = Path("artifacts") / "private" / "run-7" / "draft.txt"
+    (linked / scratch).parent.mkdir(parents=True)
+    (linked / scratch).write_text("discard", encoding="utf-8")
+    for checkout in (primary, linked):
+        for relative in (scratch, checkpoint.relative_to(primary), Path(".parrot/private-terms.txt")):
+            git(checkout, "check-ignore", "-q", "--", str(relative))
+    assert not (primary / scratch).exists()
+    git(primary, "worktree", "remove", str(linked))
+    assert not linked.exists()
+    assert (research_root(primary) / "FEAT-7" / "state.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_flow_documents_do_not_write_state() -> None:
+    """Check public staging and private destinations in all shipped host instructions."""
+    assets = ROOT / "packages/ai-parrot/src/parrot/sdd/_assets"
+    pairs: list[tuple[Path, Path]] = []
+    for command in ("proposal", "spec", "brief"):
+        for relative in (
+            f".claude/commands/sdd-{command}.md",
+            f".agent/workflows/sdd-{command}.md",
+            f".agents/skills/sdd-{command}/SKILL.md",
+        ):
+            pairs.append((ROOT / relative, assets / relative.removeprefix(".")))
+    for template in (
+        "proposal.md",
+        "spec.md",
+        "task.md",
+        "intake.procedure.md",
+        "intake.schema.json",
+        "state.schema.json",
+    ):
+        pairs.append((ROOT / "sdd/templates" / template, assets / "sdd/sdd_templates" / template))
+
+    private = (
+        ".parrot/" + "research",
+        "artifacts/" + "private",
+        "private-terms.txt",
+        "$RESEARCH",
+        "$STATE_DIR",
+        "$SCRATCH",
+        "$STAGE",
+        "$DR",
+        "$PROMOTED",
+        "$CONTRIB",
+        "$INTAKE",
+    )
+    for source, packaged in pairs:
+        assert source.read_bytes() == packaged.read_bytes(), source
+        text = source.read_text(encoding="utf-8")
+        assert not _has_unpublished_state_reference(text.replace("sdd/" + "state.schema.json", "")), source
+        if source.is_relative_to(ROOT / "sdd/templates"):
+            if source.name in ("proposal.md", "spec.md", "task.md"):
+                assert "A local research path is optional audit information" in text, source
+            else:
+                assert ".parrot/" + "research" in text, source
+        else:
+            assert "--path-format=absolute --git-common-dir" in text, source
+            assert "check-ignore" in text and "ls-files" in text, source
+        for line in text.replace("\\\n", " ").splitlines():
+            lower = line.lower()
+            if (
+                "git add " in lower
+                or ("git -c " in lower and " add " in lower)
+                or any(phrase in lower for phrase in ("expected:", "expected staged", "stage only", "- stage `"))
+            ):
+                assert not any(token in line.replace("${", "$") for token in private), (source, line)
 
 
 def test_spike_requires_explicit_cases(tmp_path: Path) -> None:
