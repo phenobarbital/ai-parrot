@@ -29,7 +29,7 @@ Implements spec §3 M1 (W1). Covers AC1 and the model half of AC10. Pure data mo
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot/src/parrot/knowledge/contracts/pilot.py` | CREATE | Pilot models + YAML loader |
-| `sdd/state/FEAT-815/case_matrix_template.yaml` | CREATE | 12 placeholder cases |
+| `examples/contracts_pilot/case_matrix_template.yaml` | CREATE | 12 placeholder cases |
 | `packages/ai-parrot/tests/knowledge/contracts/test_pilot_matrix.py` | CREATE | AC1 unit tests |
 
 ## Codebase Contract (Anti-Hallucination)
@@ -66,7 +66,7 @@ No existing signatures are extended — `pilot.py` is a new leaf module with no 
       "action": "CREATE"
     },
     {
-      "path": "sdd/state/FEAT-815/case_matrix_template.yaml",
+      "path": "examples/contracts_pilot/case_matrix_template.yaml",
       "action": "CREATE"
     },
     {
@@ -170,10 +170,10 @@ class PilotSignoff(BaseModel):
 
 **Why**: `Literal` instead of bare `str` so a typo'd disposition fails at load, not at signoff time; `datetime` instead of the skeleton's ISO `str` because Pydantic serialises it to ISO-8601 anyway and validates it on the way in. `yaml.safe_load` — never `yaml.load` — because the matrix is an operator-supplied file.
 
-#### `sdd/state/FEAT-815/case_matrix_template.yaml` (CREATE)
+#### `examples/contracts_pilot/case_matrix_template.yaml` (CREATE)
 
 ```yaml
-# Twelve-case pilot matrix (FEAT-815). Replace every <pending: Bob> with Bob's verbatim wording.
+# Twelve-case pilot matrix (FEAT-815). Copy to the primary checkout's .parrot/research/FEAT-815/ before filling it in.
 # Never paste contract text here — expected answers reference contract_id/node_id only.
 cases:
   - {case_id: C1, source: client_initial, question: "<pending: Bob>", expected_answer: null}
@@ -193,7 +193,7 @@ cases:
 
 ## Acceptance Criteria
 
-- [ ] `CaseMatrix.from_yaml("sdd/state/FEAT-815/case_matrix_template.yaml")` returns 12 cases (AC1).
+- [ ] `CaseMatrix.from_yaml("examples/contracts_pilot/case_matrix_template.yaml")` returns 12 cases (AC1).
 - [ ] 11 or 13 cases, a duplicate `case_id`, or a wrong client/common split each raise `ValueError`.
 - [ ] An unknown `disposition` value is rejected.
 - [ ] No contract text in the template (AC10).

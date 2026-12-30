@@ -85,7 +85,7 @@ Two independent workstreams in one feature:
 (`parrot contracts pilot`) that loads a case matrix from a YAML file,
 executes each case against the contracts catalog adapters (lookup +
 citation), records reviewer feedback and disposition, and writes a
-structured signoff artifact to `sdd/state/FEAT-815/pilot-signoff.json`.
+structured signoff artifact to `.parrot/research/FEAT-815/pilot-signoff.json`.
 
 **W2 — E2E Test Coverage** defines three deterministic E2E scenarios using
 the `parrot e2e` fixture framework: catalog roundtrip, graph publication,
@@ -133,7 +133,7 @@ model to load/validate it.
 **Files:**
 - CREATE `packages/ai-parrot/src/parrot/knowledge/contracts/pilot.py`
   — `CaseMatrix`, `PilotCase`, `CaseDisposition`, `PilotSignoff` models
-- CREATE `sdd/state/FEAT-815/case_matrix_template.yaml`
+- CREATE `examples/contracts_pilot/case_matrix_template.yaml`
   — template with placeholder cases
 
 **Interface Skeleton:**
@@ -280,7 +280,7 @@ markers: none
 - [ ] AC3: `parrot contracts pilot record` records a reviewer disposition
   with date/reviewer/evidence references.
 - [ ] AC4: `parrot contracts pilot signoff` writes a signoff artifact to
-  `sdd/state/FEAT-815/pilot-signoff.json` with all twelve dispositions.
+  `.parrot/research/FEAT-815/pilot-signoff.json` with all twelve dispositions.
 - [ ] AC5: E2E scenario `contracts-catalog-roundtrip` passes: synthetic
   contract ingested and queried back with matching fields.
 - [ ] AC6: E2E scenario `contracts-graph-publication` passes: temporal drain
@@ -339,7 +339,7 @@ from parrot.e2e.runner import run_plan  # packages/ai-parrot-server/src/parrot/e
 | `packages/ai-parrot/src/parrot/knowledge/contracts/pilot.py` | CREATE | — | — |
 | `packages/ai-parrot/src/parrot/sdd/scripts/contracts_pilot.py` | CREATE | — | — |
 | `sdd/tasks/e2e/contracts-pilot-signoff-e2e.md` | CREATE | — | — |
-| `sdd/state/FEAT-815/case_matrix_template.yaml` | CREATE | — | — |
+| `examples/contracts_pilot/case_matrix_template.yaml` | CREATE | — | — |
 | `packages/ai-parrot/tests/e2e/contracts/conftest.py` | CREATE | — | — |
 | `packages/ai-parrot/tests/e2e/contracts/test_catalog_roundtrip.py` | CREATE | — | — |
 | `packages/ai-parrot/tests/e2e/contracts/test_graph_publication.py` | CREATE | — | — |

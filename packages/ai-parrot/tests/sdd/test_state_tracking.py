@@ -43,3 +43,14 @@ def test_e2e_plan_path_uses_the_spec_slug(spec: Path | str) -> None:
 def test_e2e_plan_path_keeps_dots_in_the_slug() -> None:
     """Only the ``.spec.md`` suffix is dropped."""
     assert e2e_plan_path(Path("/wt"), "sdd/specs/catalog-1.10.spec.md").name == "catalog-1.10.md"
+
+
+def test_active_tasks_do_not_cite_state() -> None:
+    """Active tasks must be readable from a fresh clone."""
+    prefix = "sdd/state/" + "FEAT-"
+    offenders = [
+        path.relative_to(ROOT).as_posix()
+        for path in sorted((ROOT / "sdd" / "tasks" / "active").rglob("*.md"))
+        if prefix in path.read_text(encoding="utf-8")
+    ]
+    assert not offenders, offenders

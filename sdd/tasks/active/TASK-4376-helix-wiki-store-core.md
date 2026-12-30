@@ -295,7 +295,7 @@ class HelixWikiStore(BaseWikiStore):
         acquired = self._locks.enter_context(wiki_write_lock(Path(self._settings.root) / self._settings.database))
         if not acquired:
             self._locks.close()
-            # FILL IN: quote the native error class recorded in sdd/state/FEAT-670/spike-embedded-two-writers.md — bounded by AC13
+            # FILL IN: quote the native error class recorded in the Completion Note of TASK-4375 — bounded by AC13
             raise HelixUnavailable(
                 f"HelixDB embedded database {self._settings.database!r} is held by another process (wiki.lock); "
                 "use helix_mode: server for multi-process access"
