@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -799,7 +800,9 @@ def _exception_report(action: str, exc: BaseException) -> tuple[dict, int]:
     """Map a bounded coordinator failure to the documented exit precedence."""
     detail = str(exc) or type(exc).__name__
     lowered = detail.casefold()
-    if any(token in lowered for token in ("conflict", "stale", "ambiguous", "contradictory", "already_terminal")):
+    if isinstance(exc, sqlite3.OperationalError) and any(token in lowered for token in ("busy", "locked")):
+        status, code = "pending", 4
+    elif any(token in lowered for token in ("conflict", "stale", "ambiguous", "contradictory", "already_terminal")):
         status, code = "conflict", 3
     elif isinstance(exc, (TimeoutError, subprocess.TimeoutExpired, BlockingIOError)) or any(
         token in lowered for token in ("pending", "transient", "network", "lock", "retry", "incomplete")
@@ -955,7 +958,12 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
 
         audits = asyncio.run(audit_claims(repo_root=args.root.resolve(strict=True)))
         rows = [audit.model_dump(mode="json") for audit in audits]
-        pending = sum(row["state"] in {"unknown", "handoff_pending", "closure_pending"} for row in rows)
+        # An unreadable closure operation may own any claim, so the audit is incomplete whatever the owner's state.
+        pending = any(
+            row["state"] in {"unknown", "handoff_pending", "closure_pending"}
+            or "closure_storage_error" in row["observations"]
+            for row in rows
+        )
         return {
             "action": action,
             "status": "pending" if pending else "audited",
@@ -1121,7 +1129,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"close_resolved_issues: {exc}\n")
             return 2
         report, code = _exception_report(args.action or "plan", exc)
-    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError, sqlite3.Error) as exc:
         if migration_warning:
             sys.stderr.write(f"close_resolved_issues: {exc}\n")
             return 2

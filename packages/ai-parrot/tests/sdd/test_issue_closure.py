@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from parrot.knowledge.wiki.ledger import closure_store
 from parrot.knowledge.wiki.ledger.closure_store import ClosureStore
 from parrot.knowledge.wiki.ledger.integration import IntegrationError, LedgerIntegrator
 from parrot.knowledge.wiki.ledger.outbox import LedgerOutbox
@@ -21,6 +22,7 @@ from parrot.knowledge.wiki.ledger.resolution_models import (
     ClosureValidation,
 )
 from parrot.knowledge.wiki.ledger.service import LedgerService
+from parrot.knowledge.wiki.store import WikiStoreBusy
 from parrot.sdd.scripts import close_resolved_issues, issue_claims, issue_closure
 from parrot.sdd.scripts.issue_claims import audit_claims
 from parrot.sdd.scripts.issue_closure import confirm_closure, prepare_closure, retry_closures, supersede_closure
@@ -753,3 +755,79 @@ def test_audit_offers_no_release_when_an_operation_is_unreadable(
     assert not audits[0].release_eligible
     assert "recovery" not in audits[0].observations
     assert audits[0].observations["closure_storage_error"] == "malformed closure operation"
+
+
+@pytest.mark.parametrize("failure", ["binding_lock", "database"])
+def test_cli_prepare_waits_for_a_busy_resource(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
+) -> None:
+    """A held lock is pending work: exit 4 with a report, and no operation that has lost its claim."""
+    case = asyncio.run(_case(tmp_path, monkeypatch, inline=True))
+    expected = asyncio.run(case.service.issue_expectation(case.issue))
+    asyncio.run(_bind(case, expected, _INLINE))
+    validation = _write(tmp_path, "validation.json", case.validation.model_dump_json())
+    argv = ["--action", "prepare", "--worktree", str(case.worktree), "--index", str(case.index_path)]
+    argv += ["--base", "origin/dev", "--validation-file", str(validation)]
+
+    async def busy(self: LedgerService, issue_id: str) -> None:
+        raise WikiStoreBusy(case.repo / "stale" / "ledger.db", "expectation", 1.0)
+
+    capsys.readouterr()
+    with monkeypatch.context() as held:
+        if failure == "database":
+            held.setattr(LedgerService, "issue_expectation", busy)
+            code = close_resolved_issues.main(argv)
+        else:
+            with closure_store._locked(case.store._binding_lock_path(_claim_file(case, case.issue))):
+                code = close_resolved_issues.main(argv)
+    out = capsys.readouterr().out
+    assert code == 4 and json.loads(out[out.index("{") :])["status"] == "pending"
+    assert asyncio.run(case.store.pending()) == []
+    prepared = asyncio.run(case.prepare())
+    assert list(asyncio.run(case.store.load(prepared.operation_id))[0].expectations) == [case.issue]
+
+
+def test_cli_audit_is_not_complete_when_an_operation_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A dead owner alone is a finished audit; with a corrupt operation beside it, the audit exits 4."""
+    case = asyncio.run(_case(tmp_path, monkeypatch))
+    monkeypatch.setattr(issue_claims, "_probe_binding", lambda binding: "inactive")
+    argv = ["--action", "audit-claims", "--root", str(case.repo)]
+    assert close_resolved_issues.main(argv) == 0
+
+    async def broken(self: ClosureStore) -> list[str]:
+        raise ValueError("malformed closure operation")
+
+    monkeypatch.setattr(ClosureStore, "pending", broken)
+    capsys.readouterr()
+    assert close_resolved_issues.main(argv) == 4
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    assert report["status"] == "pending" and report["audits"][0]["state"] == "inactive"
+
+
+@pytest.mark.parametrize("problem", ["open", "oversized"])
+def test_binding_that_could_not_be_read_back_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """Never store a binding that the store itself rejects on the next read."""
+    case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=None))
+    issue = case.excluded if problem == "open" else case.issue
+    expected = asyncio.run(case.service.issue_expectation(issue))
+    monkeypatch.setattr(issue_claims, "_probe_process", lambda binding: "active")
+    binding = ClaimBinding(
+        issue_id=issue,
+        expectation=expected,
+        execution_key="FEAT-900",
+        host_id="h" if problem == "open" else "é" * 400_000,
+        boot_id=None,
+        pid=1,
+        process_start=None,
+        tmux_session=None,
+        tmux_pane=None,
+        phase="running",
+    )
+    with pytest.raises(ValueError, match="claimed issue" if problem == "open" else "size limit"):
+        asyncio.run(issue_claims.bind_claim(repo_root=case.repo, binding=binding))
+    assert not case.store._claim_path(issue, expected.lifecycle_event_id).exists()

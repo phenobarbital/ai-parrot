@@ -273,6 +273,9 @@ async def prepare_closure(
             except FileNotFoundError:
                 row.eligible = False
                 row.reason_codes = ["missing_inline_binding"]
+            except BlockingIOError:
+                # Another process holds the binding lock: ownership is not decided yet, so prepare nothing.
+                raise
             except (OSError, ValueError) as exc:
                 reason = str(exc)
                 # A closed or unknown issue holds no claim; anything else unexplained may still hold one.

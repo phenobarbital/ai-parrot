@@ -7,7 +7,21 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from parrot.flows.dev_loop.sdd_coder.optimization_models import EvidenceRef
+
+class EvidenceRef(BaseModel):
+    """Resolve content-addressed references only under durable storage.
+
+    Defined here, not in ``parrot.flows.dev_loop``: every ledger and worktree command imports this module, and
+    importing anything below ``dev_loop`` loads that whole package.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_id: str = Field(min_length=1)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    relative_path: str = Field(min_length=1)
+    size_bytes: int = Field(ge=0)
+    media_type: str = Field(min_length=1)
 
 
 def _hex(value: str, length: int) -> str:

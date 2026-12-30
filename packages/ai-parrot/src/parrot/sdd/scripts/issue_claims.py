@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from parrot.knowledge.wiki.ledger.closure_store import ClosureStore
+from parrot.knowledge.wiki.ledger.closure_store import _MANIFEST_LIMIT, ClosureStore
 from parrot.knowledge.wiki.ledger.resolution_models import ClaimAudit, ClaimBinding, GuardedMutationResult
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.sdd.scripts.worktree_sync import in_sandbox
@@ -220,6 +220,8 @@ async def bind_claim(*, repo_root: Path, binding: ClaimBinding) -> ClaimBinding:
         current = await service.issue_expectation(binding.issue_id)
         if current != binding.expectation:
             raise ValueError("claim binding expectation is stale")
+        if current.status != "claimed":
+            raise ValueError("claim binding requires a claimed issue")
         path = store._claim_path(binding.issue_id, revision)
         try:
             previous, previous_hash = await asyncio.to_thread(store._read_binding, path)
@@ -258,6 +260,8 @@ async def bind_claim(*, repo_root: Path, binding: ClaimBinding) -> ClaimBinding:
                 ):
                     raise ValueError("claim binding cannot replace another owner that may be live")
         data = _binding_bytes(binding)
+        if len(data) > _MANIFEST_LIMIT:
+            raise ValueError("claim binding exceeds size limit")
         await asyncio.to_thread(store._write_binding, path, data, previous_hash)
     return binding
 
