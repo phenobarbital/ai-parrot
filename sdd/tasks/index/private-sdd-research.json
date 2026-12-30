@@ -433,7 +433,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -445,8 +445,9 @@
       "parallelism_notes": "Owns the seven cited active documents, two matching specs and the initial active-file assertion in test_state_tracking.py.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6903-repair-active-research-references.md"
+      "completed_at": "2026-12-30T01:49:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6903-repair-active-research-references.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6904",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -274,4 +274,6 @@ Scan every active task. Recheck both legacy graphs and review the revised Helix 
 
 ## Completion Note
 
-Reserved for the finalizer.
+Implemented by the orchestrator (owner-approved): coders may not edit sdd/tasks/active files.
+Implementation commit 0be08440be. merge-tier validation exit 0 (10 passed). No independent task review; the
+feature code review covers it. Seat: orchestrator.
