@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -626,3 +627,78 @@ async def test_inherited_server_name_is_reserved(
         assert shared.list_mcp_servers() == ["weather"]
     finally:
         await shared.disconnect_all_mcp()
+
+
+SECRET = "Bearer SIMULATED-REMOTE-SECRET"
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_failed_list_tools_closes_session_once(
+    harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: type[BaseException],
+    close_fails: bool,
+) -> None:
+    """Discovery failure or cancellation closes the open session once and keeps the original error."""
+    caplog.set_level(logging.DEBUG)
+    original = harness.transport
+    error = failure(SECRET)
+
+    def broken(config: integration.MCPServerConfig, logger: Any) -> SimpleNamespace:
+        transport = original(config, logger)
+        transport.list_tools.side_effect = error
+        if close_fails:
+            transport.disconnect.side_effect = OSError(SECRET)
+        return transport
+
+    monkeypatch.setattr(harness, "transport", broken)
+    client = integration.MCPClient(integration.MCPServerConfig(**WEATHER))
+    with pytest.raises(failure) as raised:
+        await client.connect()
+    assert raised.value is error
+    await client.disconnect()
+    harness.clients[0].disconnect.assert_awaited_once()
+    assert "Failed to connect to MCP server weather" in caplog.text
+    assert SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("stage", ["list_tools", "disconnect", "call_tool"])
+async def test_remote_error_text_is_not_logged(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, stage: str
+) -> None:
+    """Add, disconnect and execution failures log the server name and error type only."""
+    caplog.set_level(logging.DEBUG)
+    original = harness.transport
+
+    def broken(config: integration.MCPServerConfig, logger: Any) -> SimpleNamespace:
+        transport = original(config, logger)
+        getattr(transport, stage).side_effect = RuntimeError(SECRET)
+        return transport
+
+    monkeypatch.setattr(harness, "transport", broken)
+    manager = ToolManager(include_search_tool=False)
+    config = integration.MCPServerConfig(**WEATHER)
+    if stage == "list_tools":
+        with pytest.raises(RuntimeError, match=SECRET):
+            await manager.add_mcp_server(config)
+    else:
+        names = await manager.add_mcp_server(config)
+        if stage == "call_tool":
+            result = await manager.get_tool(names[0])._execute()
+            assert result.status == "error"
+        await manager.disconnect_all_mcp()
+    harness.clients[0].disconnect.assert_awaited_once()
+    assert "weather" in caplog.text and "RuntimeError" in caplog.text
+    assert SECRET not in caplog.text
+
+
+async def test_setup_mcp_servers_does_not_log_error_text(caplog: pytest.LogCaptureFixture) -> None:
+    """Agent start-up logs neither the remote error text nor its traceback."""
+    agent = integration.MCPEnabledMixin()
+    agent.logger = logging.getLogger("MCPSetupTest")
+    agent.add_mcp_server = AsyncMock(side_effect=RuntimeError(SECRET))
+    await agent.setup_mcp_servers([integration.MCPServerConfig(**WEATHER)])
+    assert "weather" in caplog.text and "RuntimeError" in caplog.text
+    assert SECRET not in caplog.text
