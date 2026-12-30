@@ -231,7 +231,8 @@ class TestRestoreUserMCPServers:
             mock_svc.return_value.load_user_mcp_configs = AsyncMock(return_value=[config])
             await _restore_fn(self_, tool_manager=tool_manager, request_session=session, agent_name="a")
 
-        factory.assert_called_once_with(transport="stdio", api_key="k")
+        # "transport" is not a perplexity parameter, so it never reaches the factory.
+        factory.assert_called_once_with(api_key="k")
         tool_manager.add_mcp_server.assert_called_once_with(factory.return_value)
 
     @pytest.mark.asyncio

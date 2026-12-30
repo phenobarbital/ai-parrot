@@ -256,6 +256,19 @@ def valid_account_id(slug: str, params: dict[str, Any]) -> bool:
     return _ACCOUNT_ID.fullmatch(str(params.get("account_id", ""))) is not None
 
 
+def declared_params(slug: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Keep only the parameters the catalog declares for *slug*.
+
+    Factories forward extra keywords into the client config (``command``, ``args``, ``env``, ``transport``), and a
+    saved preference can hold them. A slug outside the catalog is returned unchanged.
+    """
+    descriptor = MCPServerRegistry().get_server(slug)
+    if descriptor is None:
+        return params
+    names = {parameter.name for parameter in descriptor.params}
+    return {key: value for key, value in params.items() if key in names}
+
+
 def _quic_url(host: Any) -> str | None:
     """Express a QUIC host as a URL, or ``None`` when it is neither a plain name nor an IP literal."""
     if not isinstance(host, str) or "%" in host:

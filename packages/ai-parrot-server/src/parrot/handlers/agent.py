@@ -2093,7 +2093,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         continue
 
                 # Build MCP config and register on ToolManager
-                factory_kwargs = {**config.params, **secret_params}
+                factory_kwargs = session_mcp.declared_params(config.server_name, {**config.params, **secret_params})
                 if not session_mcp.valid_account_id(config.server_name, factory_kwargs):
                     self.logger.warning("MCP restore: destination of '%s' refused, skipping", config.server_name)
                     continue

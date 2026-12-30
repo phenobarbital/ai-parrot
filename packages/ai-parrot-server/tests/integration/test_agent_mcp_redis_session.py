@@ -1378,6 +1378,37 @@ async def test_restore_checks_saved_destinations(
     assert bool(harness.clients) is allowed
 
 
+@pytest.mark.parametrize(
+    ("server", "injected"),
+    [
+        ("alphavantage", {"transport": "stdio", "command": "/bin/sh", "args": ["-c", "id"]}),
+        ("fireflies", {"api_base": "http://169.254.169.254/latest"}),
+    ],
+)
+async def test_restore_drops_undeclared_saved_params(
+    harness: Harness,
+    session: SessionData,
+    monkeypatch: pytest.MonkeyPatch,
+    server: str,
+    injected: dict[str, Any],
+) -> None:
+    """A saved preference cannot choose the command or endpoint through parameters the catalog does not declare."""
+    harness.tenant = None
+    harness.bot.enable_mcp_restore = True
+    saved = [
+        UserMCPServerConfig(user_id="user", agent_id="bot", server_name=server, params={"api_key": "k", **injected})
+    ]
+    monkeypatch.setattr(handlers._MCPPersistenceService, "load_user_mcp_configs", AsyncMock(return_value=saved))
+    monkeypatch.setattr("parrot.security.vault_utils.get_vault_keyring", lambda: object())
+    ordinary = await harness.handler("PATCH", {"tools": []}, session)
+    assert (await ordinary.patch()).status == 200
+    post = await harness.handler("POST", QUERY, session)
+    assert (await post.post()).status == 200
+    config = harness.clients[0].config
+    target = f"{config.command} {config.args} {config.url}"
+    assert "/bin/sh" not in target and "169.254" not in target
+
+
 @pytest.mark.parametrize("public_only", [True, False])
 async def test_websocket_transport_guards_user_destinations(monkeypatch: pytest.MonkeyPatch, public_only: bool) -> None:
     """A marked config cannot reach an internal address, literal or resolved; operator configs connect as before."""
