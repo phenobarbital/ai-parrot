@@ -51,7 +51,7 @@ from ..mcp.transports.websocket import PUBLIC_ONLY_ATTR
 from ..tools.context_bound import local_attributes, tool_manager_targets
 from ..tools.manager import ToolManager, get_toolkit_owner
 from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
-from .client_input import restrict_llm_override, sanitize_search_params
+from .client_input import is_mcp_server_mutation, restrict_llm_override, sanitize_search_params
 from .dataset_policy import POLICY_ERROR_MESSAGE, DatasetPolicyError, filter_datasets_for_request
 from . import session_mcp
 from .user_objects import UnknownDatasetContextError, UserObjectsHandler
@@ -1064,7 +1064,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         }
         if not method_name:
             return None
-        if method_name.startswith("_") or method_name in forbidden_methods:
+        if method_name.startswith("_") or method_name in forbidden_methods or is_mcp_server_mutation(method_name):
             raise AttributeError(f"Method {method_name} error, not found or forbidden.")
         if not hasattr(bot, method_name):
             raise AttributeError(f"Method {method_name} error, not found or forbidden.")

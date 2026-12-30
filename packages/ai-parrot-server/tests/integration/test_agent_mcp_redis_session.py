@@ -21,6 +21,7 @@ from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESS
 from navigator_session.storages.redis import RedisStorage
 
 from parrot.handlers import agent as handlers
+from parrot.handlers import chat
 from parrot.handlers import mcp_helper
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.scope import RequestScope
@@ -195,6 +196,79 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
 def session() -> SessionData:
     """Represent a validated Navigator login."""
     return SessionData(data={SESSION_ID: uuid4().hex, SESSION_KEY: uuid4().hex, "user_id": "user"})
+
+
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        "add_mcp_server",
+        "add_mcp_server_url",
+        "add_local_mcp_server",
+        "add_http_mcp_server",
+        "add_api_key_mcp_server",
+        "add_websocket_mcp_server",
+        "add_genmedia_mcp_servers",
+        "setup_mcp_servers",
+        "reconfigure_mcp_server",
+        "reconfigure_fireflies_mcp_server",
+        "remove_mcp_server",
+    ],
+)
+async def test_chat_dispatch_blocks_mcp_mutations(harness: Harness, session: SessionData, method_name: str) -> None:
+    """Both dispatchers must reject even callable server management methods."""
+    agent = await harness.handler("POST", QUERY, session)
+    bot = SimpleNamespace(**{method_name: AsyncMock()})
+    for handler in (agent, chat.ChatHandler(agent.request)):
+        with pytest.raises(AttributeError, match="forbidden"):
+            handler._check_methods(bot, method_name)
+
+
+@pytest.mark.parametrize("source", ["body", "query", "path", "background"])
+async def test_agent_post_blocks_mcp_method(harness: Harness, session: SessionData, source: str) -> None:
+    """A chat grant cannot invoke or enqueue an MCP mutation on the shared bot."""
+    method = "add_local_mcp_server"
+    target = AsyncMock(return_value=[])
+    setattr(harness.bot, method, target)
+    body = dict(QUERY)
+    if source in ("body", "background"):
+        body["method_name"] = method
+        body["background"] = source == "background"
+    handler = await harness.handler("POST", body, session)
+    if source == "path":
+        handler.request.match_info["method_name"] = method
+    elif source == "query":
+        handler.query_parameters = MagicMock(return_value={"method_name": method})
+
+    response = await handler.post()
+
+    target.assert_not_called()
+    assert response.status == 400
+    assert json.loads(response.body)["error"] == f"Method {method} not available."
+    assert not harness.clients
+    assert not harness.bot.tool_manager.list_mcp_servers()
+
+
+@pytest.mark.parametrize("method", ["add_mcp_server_url", "list_mcp_servers", "refresh_data"])
+async def test_chat_post_mcp_method_policy(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """ChatHandler rejects MCP changes and still dispatches ordinary public methods."""
+    target = AsyncMock(return_value=[])
+    setattr(harness.bot, method, target)
+    context = SimpleNamespace(user_id="user", tenant_id=harness.tenant)
+    monkeypatch.setattr(chat, "authorize_protected_action", AsyncMock(return_value=context))
+    request = (await harness.handler("POST", QUERY, session)).request
+    request.match_info.update(chatbot_name=harness.bot.name, method_name=method)
+    handler = chat.ChatHandler(request)
+
+    if method == "add_mcp_server_url":
+        with pytest.raises(web.HTTPBadRequest):
+            await handler.post()
+        target.assert_not_called()
+    else:
+        response = await handler.post()
+        target.assert_awaited_once()
+        assert response.status == 200
 
 
 @pytest.mark.parametrize("nested", [False, True])
