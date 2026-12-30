@@ -11,7 +11,7 @@ import inspect
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -236,6 +236,7 @@ def _agenttalk(data: dict[str, Any]) -> tuple[Any, Any]:
         handle_upload=AsyncMock(return_value=({}, data)),
         _get_user_session=AsyncMock(side_effect=_ReachedIdentity()),
     )
+    handler._post_admitted = MethodType(agent_module.AgentTalk._post_admitted, handler)
     return agent_module, handler
 
 

@@ -47,6 +47,8 @@ from ..helpers.infographics import (
     register_theme,
 )
 from ..conf import INFOGRAPHIC_RENDER_TEMPLATE_DIRS
+from parrot.handlers.navigator_access import ToolGate
+from parrot.tools.manager import protected_dispatch
 
 if TYPE_CHECKING:
     from ..tools.infographic_toolkit import InfographicToolkit
@@ -191,6 +193,15 @@ class InfographicTalk(AgentTalk):
         if pbac_denied is not None:
             return pbac_denied
 
+        gate = ToolGate(self.request, getattr(self, "_turn_context", None))
+        with protected_dispatch(gate.context, gate):
+            response = await self._generate(agent_id)
+        if gate.denial is not None and not getattr(response, "prepared", False):
+            return self.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+        return response
+
+    async def _generate(self, agent_id: str) -> web.Response:
+        """Run the admitted infographic turn with tool dispatch protected."""
         try:
             data = await self.request.json()
         except Exception:

@@ -11,7 +11,7 @@ from aiohttp import web
 from asyncdb.exceptions.exceptions import NoDataFound  # pylint: disable=E0611  # noqa
 from parrot.auth.permission import PermissionContext
 from parrot.handlers.caller_context import with_request_caller
-from parrot.handlers.navigator_access import authorize_protected_action
+from parrot.handlers.navigator_access import authorize_protected_action, method_invocation_action
 from parrot.tools.manager import protected_dispatch
 from parrot._imports import lazy_import  # noqa: F401 — available for lazy querysource imports
 from datamodel.exceptions import ValidationError  # pylint: disable=E0611  # noqa
@@ -483,6 +483,9 @@ class ChatHandler(SafeUploadMixin, BaseView):
                     if dispatch_denial is not None:
                         raise dispatch_denial
                     if method := self._check_methods(bot, method_name):
+                        action = method_invocation_action(bot, method_name)
+                        if action != "agent:chat":
+                            await authorize_protected_action(self.request, action=action, resource_name=chatbot.name)
                         sig = inspect.signature(method)
                         method_params = {}
                         missing_required = []

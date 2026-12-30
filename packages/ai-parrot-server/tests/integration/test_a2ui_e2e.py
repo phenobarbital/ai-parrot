@@ -46,6 +46,7 @@ def navigator_grants(monkeypatch):
         return build_principal_context(principal="u-1", channel="a2ui")
 
     monkeypatch.setattr("parrot.handlers.a2ui.authorize_protected_action", _authorize)
+    monkeypatch.setattr("parrot.handlers.navigator_access.authorize_protected_action", _authorize)
     monkeypatch.setattr("parrot.handlers.agent.authorize_protected_action", _authorize)
     return denied
 

@@ -55,7 +55,13 @@ from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant, get_scope_resolver
 from .agent_rate_limit import enforce_agent_talk_rate_limit
-from .navigator_access import authorize_protected_action, filter_protected_resources
+from .navigator_access import (
+    ToolGate,
+    authorize_protected_action,
+    filter_protected_resources,
+    method_invocation_action,
+)
+from parrot.tools.manager import protected_dispatch
 from .agenttalk_cors import AgentTalkCorsMixin
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
@@ -498,7 +504,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             :class:`web.Response` with status 401, 403 or 503.
         """
         try:
-            await authorize_protected_action(self.request, action=action, resource_name=agent_id)
+            self._turn_context = await authorize_protected_action(self.request, action=action, resource_name=agent_id)
         except web.HTTPException as exc:
             status = exc.status if exc.status in (401, 503) else 403
         except ValueError:
@@ -1142,6 +1148,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 {"error": f"Method {method_name} not available."},
                 status=400,
             )
+
+        action = method_invocation_action(bot, method_name)
+        if action != "agent:chat":
+            agent_id = self.request.match_info.get("agent_id", "*")
+            denied = await self._check_pbac_agent_access(agent_id=agent_id, action=action)
+            if denied is not None:
+                return denied
 
         sig = inspect.signature(method)
         method_params: Dict[str, Any] = {}
@@ -2397,9 +2410,6 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             ticket = repl_registry.ticket()
         self._repl_ticket = ticket
 
-        qs = self.query_parameters(self.request)
-        method_name = self.request.match_info.get("method_name", None)
-
         # PBAC agent access guard — real-time policy evaluation (agent:chat)
         agent_id_param = self.request.match_info.get("agent_id", "*")
         pbac_denied = await self._check_pbac_agent_access(
@@ -2409,6 +2419,18 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if pbac_denied is not None:
             return pbac_denied
 
+        # Every tool of this turn (ask, stream, method call, HITL resume) needs tool:execute.
+        gate = ToolGate(self.request, getattr(self, "_turn_context", None))
+        with protected_dispatch(gate.context, gate):
+            response = await self._post_admitted()
+        if gate.denial is not None and not getattr(response, "prepared", False):
+            return self.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+        return response
+
+    async def _post_admitted(self):
+        """The POST turn, after ``agent:chat`` was granted and with tool dispatch protected."""
+        qs = self.query_parameters(self.request)
+        method_name = self.request.match_info.get("method_name", None)
         await enforce_agent_talk_rate_limit(self.request)
 
         try:

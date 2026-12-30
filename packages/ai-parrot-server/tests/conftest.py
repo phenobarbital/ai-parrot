@@ -309,3 +309,8 @@ def navigator_pdp(grants=NAVIGATOR_GRANTS):
         ]
     )
     return types.SimpleNamespace(evaluator=evaluator)
+
+
+def host_method(bot, name, func):
+    """Give ``bot`` a method declared by a host class, the kind a chat user may call by name."""
+    bot.__class__ = type(f"Host{type(bot).__name__}", (type(bot),), {name: staticmethod(func)})

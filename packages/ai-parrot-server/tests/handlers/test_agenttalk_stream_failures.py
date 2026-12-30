@@ -14,6 +14,7 @@ from parrot.memory.hydration import SessionDeletedError
 from parrot.models.responses import AIMessage
 
 from ..test_agenttalk_resume_unit import _FakeAgentTalk, _make_suspended, _mock_interaction
+from ..conftest import host_method
 from .test_agenttalk_sse_stream import (
     _Bot,
     _Recorder,
@@ -185,7 +186,7 @@ async def test_nonstream_typed_reply_error_wins(monkeypatch):
 def _method_handler(monkeypatch, method):
     handler, bot = _post_handler(monkeypatch, {"query": "hello"})
     del handler.error
-    bot.run_job = method
+    host_method(bot, "run_job", method)
     return handler, bot
 
 

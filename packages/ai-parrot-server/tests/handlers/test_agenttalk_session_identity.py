@@ -21,7 +21,7 @@ from parrot.auth.permission import PermissionContext, UserSession
 from parrot.bots.abstract import AbstractBot
 from parrot.handlers.chat import ChatHandler
 
-from ..conftest import identify, navigator_pdp
+from ..conftest import host_method, identify, navigator_pdp
 from .test_agenttalk_sse_stream import _post_handler, agent_module
 from .test_request_tenant_binding import _chat_handler, _unwrap
 
@@ -366,13 +366,13 @@ async def test_dispatch_strips_authorized_identity(monkeypatch, caplog, handler_
     body = {"x": 1, "authorized_identity": value}
     if handler_kind == "agenttalk":
         handler, bot = _post_handler(monkeypatch, {"query": "q", "method_name": "record", **body})
-        bot.record = record
+        host_method(bot, "record", record)
         await handler.post()
         warnings = [call.args[0] % call.args[1:] for call in handler.logger.warning.call_args_list]
         assert any("authorized_identity" in w for w in warnings)
     else:
         handler, bot, request = _authorized_chat_handler("record")
-        bot.record = record
+        host_method(bot, "record", record)
         request.json = AsyncMock(return_value={"query": "q", **body})
         with caplog.at_level(logging.WARNING):
             await _unwrap(ChatHandler.post)(handler)
@@ -390,14 +390,14 @@ async def test_dispatch_strips_authorized_identity_attachment(monkeypatch, caplo
     attachments = {key: [_Part()]}
     if handler_kind == "agenttalk":
         handler, bot = _post_handler(monkeypatch, {})
-        bot.record = record
+        host_method(bot, "record", record)
         handler.handle_upload = AsyncMock(return_value=(attachments, {"query": "q", "method_name": "record"}))
         await handler.post()
         warnings = [call.args[0] % call.args[1:] for call in handler.logger.warning.call_args_list]
         assert any(f"'{key}'" in w for w in warnings)
     else:
         handler, bot, request = _authorized_chat_handler("record")
-        bot.record = record
+        host_method(bot, "record", record)
         handler.handle_upload = AsyncMock(return_value=(attachments, {"query": "q"}))
         with caplog.at_level(logging.WARNING):
             await _unwrap(ChatHandler.post)(handler)

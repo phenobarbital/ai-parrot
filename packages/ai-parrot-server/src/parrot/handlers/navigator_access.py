@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 
@@ -23,6 +24,8 @@ from parrot.handlers.scope import RequestScope, get_scope_resolver
 
 #: Exact ``(route name, method)`` pairs allowed to present an API key. Empty in production.
 TECHNICAL_APIKEY_ROUTES: frozenset[tuple[str, str]] = frozenset()
+
+logger = logging.getLogger(__name__)
 
 #: NavConfig key naming the OAuth resource identifier of this service's agent HTTP surface.
 _RESOURCE_URL_KEY = "PARROT_AUTH_RESOURCE_URL"
@@ -501,3 +504,78 @@ async def filter_protected_resources(
     if not isinstance(allowed, (list, tuple, set, frozenset)) or not all(isinstance(name, str) for name in allowed):
         _raise_unavailable(TypeError("Malformed PDP filter result"))
     return frozenset(allowed).intersection(names)
+
+
+class ToolGate:
+    """``protected_dispatch`` check of one turn: every tool needs ``tool:execute`` for the admitted caller.
+
+    Args:
+        request: The request that opened the turn.
+        context: The identity admitted for it. ``None`` (no recorded admission) refuses every tool.
+    """
+
+    def __init__(self, request: web.Request, context: PermissionContext | None) -> None:
+        self.request = request
+        self._admitted = context is not None
+        # A turn without an admitted identity still binds the check, so nothing it dispatches runs.
+        self.context = context or PermissionContext(session=UserSession(user_id="", tenant_id="", roles=frozenset()))
+        #: The first refusal; the handler answers with it instead of the model's text.
+        self.denial: web.HTTPException | None = None
+
+    async def __call__(self, tool_name: str) -> None:
+        """Authorize one dispatch.
+
+        Args:
+            tool_name: The effective tool name.
+
+        Raises:
+            web.HTTPException: This or an earlier dispatch of the turn was refused.
+        """
+        if self.denial is None and not self._admitted:
+            self.denial = web.HTTPForbidden(reason="Access denied")
+        if self.denial is None:
+            try:
+                current = await authorize_protected_action(self.request, action="tool:execute", resource_name=tool_name)
+                if (current.user_id, current.tenant_id) != (self.context.user_id, self.context.tenant_id):
+                    raise web.HTTPForbidden(reason="Access denied")
+            except web.HTTPException as error:
+                self.denial = error
+            except Exception as error:  # noqa: BLE001 - authorization failures fail closed
+                logger.warning("Tool authorization failed (%s)", type(error).__name__)
+                self.denial = web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable")
+        if self.denial is not None:
+            raise self.denial
+
+    @property
+    def denial_status(self) -> int:
+        """Client status of the refusal: 401 and 503 pass through, anything else is 403."""
+        return self.denial.status if self.denial is not None and self.denial.status in (401, 503) else 403
+
+
+#: Framework methods a chat user may call by name; every other inherited method changes or manages the agent.
+_CONVERSATION_METHODS = frozenset({"ask", "ask_stream", "conversation", "invoke", "followup"})
+
+
+def _is_framework_class(cls: type) -> bool:
+    """Whether ``cls`` ships with AI-Parrot rather than with the host (``parrot.agents.*`` is the host's)."""
+    module = cls.__module__
+    return module.split(".")[0] == "parrot" and not module.startswith("parrot.agents.")
+
+
+def method_invocation_action(bot: object, method_name: str) -> str:
+    """Return the protected action needed to call ``method_name`` of ``bot`` over HTTP.
+
+    Args:
+        bot: The resolved agent.
+        method_name: The requested method.
+
+    Returns:
+        ``agent:chat`` for conversation calls and methods only the host's classes define,
+        ``agent:configure`` for every other one, including host overrides of framework methods.
+    """
+    if method_name in _CONVERSATION_METHODS:
+        return "agent:chat"
+    owners = [cls for cls in type(bot).__mro__ if method_name in vars(cls)]
+    if owners and not any(_is_framework_class(cls) for cls in owners):
+        return "agent:chat"
+    return "agent:configure"
