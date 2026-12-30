@@ -59,7 +59,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -67,11 +67,12 @@
       "parallelism_notes": "No dependencies: creates the common models and their schema tests; no shared external state.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:10:43+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6467-ledger-closure-models.md",
+      "completed_at": "2026-12-30T00:21:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6467-ledger-closure-models.md",
       "acceptance_criteria": [
         "AC6"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6468",
