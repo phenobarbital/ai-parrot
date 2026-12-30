@@ -26,6 +26,7 @@ from parrot.handlers.artifacts import (
 )
 from parrot.handlers.jobs.worker import configure_job_manager
 from parrot.handlers.navigator_access import guard_navigator_credentials
+from parrot.handlers.scope import install_navigator_tenant_resolver
 from parrot.handlers.user import UserSocketManager
 from parrot.handlers.llm import LLMClient
 from parrot.handlers.google_generation import GoogleGeneration
@@ -300,6 +301,7 @@ class Main(AppHandler):
         self.app.middlewares.append(guard_navigator_credentials)
         auth = AuthHandler()
         auth.setup(self.app)  # configure this Auth system into App.
+        install_navigator_tenant_resolver(self.app)
         self.bot_manager.schedule_oauth2_startup(self.app)
 
         # FEAT-197: the public infographic HTML route authorises requests with

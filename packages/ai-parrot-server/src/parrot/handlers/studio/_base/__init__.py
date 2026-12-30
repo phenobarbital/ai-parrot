@@ -23,7 +23,13 @@ from typing import Any, ClassVar
 from aiohttp import web
 from navigator.views import BaseView
 
-from parrot.handlers.scope import RequestScope, get_scope_resolver, has_installed_resolver
+from parrot.handlers.scope import (
+    NavigatorTenantResolver,
+    RequestScope,
+    get_scope_resolver,
+    has_installed_resolver,
+    is_superuser_session,
+)
 
 from ._helpers import (
     AUTH_SESSION_OBJECT,
@@ -92,6 +98,16 @@ class StudioBaseView(_StudioPbacMixin, _StudioStorageMixin, BaseView):
 
     _STUDIO_ENABLED_EXEMPT: ClassVar[bool] = False
 
+    @staticmethod
+    def _session_user(session: Any) -> Any:
+        """The decoded session user object, or ``None``."""
+        if not hasattr(session, "decode"):
+            return None
+        try:
+            return session.decode("user")
+        except (AttributeError, KeyError, TypeError, RuntimeError):
+            return None
+
     def _opted_in(self) -> bool:
         """Package X9: a scope resolver is installed on the app."""
         return has_installed_resolver(self.request.app)
@@ -101,7 +117,15 @@ class StudioBaseView(_StudioPbacMixin, _StudioStorageMixin, BaseView):
         cached = getattr(self, "_studio_scope_cache", None)
         if cached is not None:
             return cached
-        scope = await get_scope_resolver(self.request.app).resolve(self.request)
+        resolver = get_scope_resolver(self.request.app)
+        scope = await resolver.resolve(self.request)
+        # The Navigator adapter only selects the tenant: Studio keeps its own, broader superuser rule.
+        # Any other host resolver, subclasses included, stays authoritative.
+        if type(resolver) is NavigatorTenantResolver and scope.user_id and not scope.is_superuser:
+            session = await self._resolve_session()
+            userinfo = session.get(AUTH_SESSION_OBJECT) if session else None
+            if isinstance(userinfo, dict) and self._is_superuser(userinfo, self._session_user(session)):
+                scope = dataclasses.replace(scope, is_superuser=True)
         if not scope.tenant:
             scope = dataclasses.replace(scope, tenant=None)
         self._studio_scope_cache = scope
@@ -173,12 +197,7 @@ class StudioBaseView(_StudioPbacMixin, _StudioStorageMixin, BaseView):
         userinfo = session.get(AUTH_SESSION_OBJECT, {}) if hasattr(session, "get") else {}
         if not isinstance(userinfo, dict):
             userinfo = {}
-        user_obj = None
-        if hasattr(session, "decode"):
-            try:
-                user_obj = session.decode("user")
-            except (AttributeError, TypeError, RuntimeError):
-                user_obj = None
+        user_obj = self._session_user(session)
         user = StudioUser(
             user_id=str(user_id),
             email=userinfo.get("email"),
@@ -203,35 +222,8 @@ class StudioBaseView(_StudioPbacMixin, _StudioStorageMixin, BaseView):
 
     @staticmethod
     def _is_superuser(userinfo: dict, user: Any = None) -> bool:
-        """Derive admin/superuser status from session userinfo.
-
-        Mirrors ``navigator_auth.decorators._check_superuser``: ``True``
-        when ``userinfo["superuser"]``/``userinfo["is_superuser"]`` is
-        ``True``, or the caller belongs to the ``superuser`` group (via
-        ``userinfo["groups"]`` or ``user.groups``). Matches the existing
-        convention used at ``handlers/agents/abstract.py:508``
-        (``self._superuser = userinfo.get('superuser', False)``).
-
-        Args:
-            userinfo: The session's ``AUTH_SESSION_OBJECT`` dict.
-            user: The decoded session user object, if any.
-
-        Returns:
-            ``True`` if the caller has superuser/admin privileges.
-        """
-        if userinfo.get("superuser") is True or userinfo.get("is_superuser") is True:
-            return True
-        groups = userinfo.get("groups")
-        # Membership only on a real collection: `in` on a str is SUBSTRING
-        # matching (same guard as navigator_auth._check_superuser).
-        if isinstance(groups, (list, tuple, set, frozenset)) and SUPERUSER_GROUP in groups:
-            return True
-        if user is not None and hasattr(user, "groups"):
-            for g in user.groups:
-                name = getattr(g, "group", None) or getattr(g, "group_name", None)
-                if name == SUPERUSER_GROUP:
-                    return True
-        return False
+        """Derive admin/superuser status; see :func:`parrot.handlers.scope.is_superuser_session`."""
+        return is_superuser_session(userinfo, user)
 
     def _require_owner(self, resource_owner: Any, user: StudioUser) -> None:
         """Raise 403 unless ``user`` owns the resource or is a superuser.

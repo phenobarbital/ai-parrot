@@ -1,0 +1,58 @@
+{
+  "feature": "navigator-tenant-resolver",
+  "feature_id": "BRIEF-07d89a5ca3bb",
+  "spec": "sdd/briefs/navigator-tenant-resolver.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-30",
+  "completed_at": "2026-12-30T00:49:40+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [
+    "issue:07d89a5ca3bb"
+  ],
+  "claim_actor": "agent:sdd-brief",
+  "tasks": [
+    {
+      "id": "HOTFIX-07d89a5ca3bb-1",
+      "slug": "resolve-active-program",
+      "title": "Validar el programa activo antes de construir RequestScope",
+      "feature_id": "BRIEF-07d89a5ca3bb",
+      "feature": "navigator-tenant-resolver",
+      "spec": "sdd/briefs/navigator-tenant-resolver.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "La integración utiliza el contrato y las pruebas de la primera tarea.",
+      "assigned_to": "sdd-worker",
+      "started_at": "2026-12-30T00:42:44+00:00",
+      "completed_at": "2026-12-30T00:47:13+00:00",
+      "file": "sdd/briefs/navigator-tenant-resolver/tasks/HOTFIX-07d89a5ca3bb-1-resolve-active-program.md",
+      "verification": "verified"
+    },
+    {
+      "id": "HOTFIX-07d89a5ca3bb-2",
+      "slug": "install-navigator-resolver",
+      "title": "Conectar el selector del despliegue y verificar la autorización de Navigator",
+      "feature_id": "BRIEF-07d89a5ca3bb",
+      "feature": "navigator-tenant-resolver",
+      "spec": "sdd/briefs/navigator-tenant-resolver.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-07d89a5ca3bb-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "La integración utiliza el contrato y las pruebas de la primera tarea.",
+      "assigned_to": "sdd-worker",
+      "started_at": "2026-12-30T00:42:44+00:00",
+      "completed_at": "2026-12-30T00:49:40+00:00",
+      "file": "sdd/briefs/navigator-tenant-resolver/tasks/HOTFIX-07d89a5ca3bb-2-install-navigator-resolver.md",
+      "verification": "verified"
+    }
+  ]
+}
