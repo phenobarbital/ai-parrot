@@ -128,6 +128,26 @@
       "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-6-guard-mcp-post-permissions-destinations.md",
       "started_at": "2026-12-30T14:18:56Z",
       "completed_at": "2026-12-30T14:47:45Z"
+    },
+    {
+      "id": "HOTFIX-b49f3bc27d06-7",
+      "slug": "guard-session-mcp-destinations",
+      "title": "PATCH mcp_servers debe rechazar destinos internos",
+      "feature_id": "BRIEF-b49f3bc27d06",
+      "feature": "mcp-redis-session-persistence",
+      "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
+      "status": "in-progress",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-b49f3bc27d06-6"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Corrige issue:3d6a5f91d4a0.",
+      "assigned_to": "sdd-worker",
+      "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-7-guard-session-mcp-destinations.md",
+      "started_at": "2026-12-30T16:27:31Z",
+      "completed_at": null
     }
   ]
 }
