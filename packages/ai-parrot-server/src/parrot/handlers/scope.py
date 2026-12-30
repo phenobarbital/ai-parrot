@@ -281,6 +281,21 @@ def install_navigator_tenant_resolver(app: web.Application) -> None:
         install_navigator_tenant_resolver(app)
 
     Without this setting the default session resolver remains implicit.
+
+    Installing the adapter makes :func:`has_installed_resolver` true, which changes more than
+    chat authorization:
+
+    * Agent Studio storage is partitioned by the selected program. Global records are no longer
+      visible, and a caller with no tenant is refused, superusers included. Studio tenants must
+      match the storage slug rule (lowercase letters, digits, ``_`` and ``-``).
+    * Memberships come only from the server-side session. Programs or tenants carried as token
+      claims are ignored.
+    * The AgentTalk rate limiter takes the caller from this resolver. A validated token with no
+      identity on the request or session is refused, and a token claim naming another user is
+      no longer compared with that identity.
+    * Rate-limit quota is counted per (selected program, user), so switching programs draws on a
+      separate quota. A WebSocket keeps the quota of the program chosen at the handshake, while
+      authorization follows the current selection.
     """
     if has_installed_resolver(app):
         return
