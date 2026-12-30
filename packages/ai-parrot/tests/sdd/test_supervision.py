@@ -678,24 +678,41 @@ def test_write_report_marks_present_workers_and_indents_output(
 
 @pytest.mark.parametrize("step", ["mkstemp", "fsync", "replace"])
 def test_report_failure_prevents_suspend(
-    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, watch_host: "Host"
 ) -> None:
     """A failed private report write raises, leaves no file and dispatches nothing."""
     stub_discovery(monkeypatch, [])
     fake_run.expect(git_argv(tmp_path), stdout="/repo/.git\n")
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
 
     def fail(*args: object, **kwargs: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(supervision.tempfile if step == "mkstemp" else supervision.os, step, fail)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(supervision.tempfile if step == "mkstemp" else supervision.os, step, fail)
+        with pytest.raises(OSError, match="disk full"):
+            supervision.write_report(
+                {"$1": gone_worker(tmp_path)}, set(), {}, wall_now=0.0, run=fake_run, directory=report_dir
+            )
 
-    with pytest.raises(OSError, match="disk full"):
-        supervision.write_report(
-            {"$1": gone_worker(tmp_path)}, set(), {}, wall_now=0.0, run=fake_run, directory=tmp_path
-        )
-
-    assert list(tmp_path.iterdir()) == []
+    assert list(report_dir.iterdir()) == []
     assert supervision.SUSPEND_COMMAND not in fake_run.calls
+
+    # State writes also use replace and fsync. Inject the failure only during report generation.
+    original = supervision.write_report
+
+    def failed_report(*args: object, **kwargs: object) -> Path:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(supervision.tempfile if step == "mkstemp" else supervision.os, step, fail)
+            return original(*args, **kwargs)
+
+    monkeypatch.setattr(supervision, "write_report", failed_report)
+    result = run_watch(watch_host, monkeypatch)
+    assert result == 1
+    assert watch_host.state() is None
+    assert list(watch_host.directory.glob("report-*.md")) == []
+    assert supervision.SUSPEND_COMMAND not in watch_host.calls
 
 
 WATCHER_PID = 4242
@@ -739,6 +756,7 @@ class Host:
         self.killed: list[str] = []
         self.created: list[tuple[str, ...]] = []
         self.clock = FakeClock()
+        self.wall_offset = 0.0
         self.can_suspend = 's "yes"\n'
         self.broken: set[str] = set()
         write_proc(self.proc, 100, start=5000)
@@ -772,7 +790,12 @@ class Host:
         if argv == CAN_SUSPEND:
             out = self.can_suspend
         elif argv == LIST_ARGV:
-            out = "".join(f"{row}\n" for row in self.workers)
+            if "workers-timeout" in self.broken:
+                raise subprocess.TimeoutExpired(argv, 10)
+            if "workers-failed" in self.broken:
+                code = 1
+            else:
+                out = "".join(f"{row}\n" for row in self.workers)
         elif argv == supervision._LIST_SESSIONS:
             if "list" in self.broken:
                 code, err = 1, "server exited unexpectedly"
@@ -790,6 +813,26 @@ class Host:
             else:
                 self.killed.append(argv[6])
                 self.end(argv[6])
+        elif argv == supervision.SUSPEND_COMMAND:
+            assert self.state()["phase"] == "suspending"
+            if "suspend-timeout" in self.broken:
+                raise subprocess.TimeoutExpired(argv, 10)
+            if "suspend" in self.broken:
+                code, err = 1, "denied by logind"
+        elif argv[:2] == ("/usr/bin/notify-send", "SDD supervision"):
+            assert Path(self.state()["report_path"]).is_file()
+            if "notify" in self.broken:
+                code = 1
+        elif argv in (git_argv(Path("/repo/a")), git_argv(Path("/repo/b"))):
+            out = "/repo/.git\n"
+        elif argv in (identity_argv("%1"), identity_argv("%2")):
+            for worker in self.workers:
+                session, name, _, pane, dead, pid, _ = worker.split("\t")
+                if argv == identity_argv(pane):
+                    out = "\t".join((session, name, pane, dead, pid)) + "\n"
+                    break
+        elif argv in (capture_argv("%1"), capture_argv("%2")):
+            out = "idle prompt\n"
         else:
             raise AssertionError(f"unexpected argv {argv!r}")
         return subprocess.CompletedProcess(list(argv), code, out, err)
@@ -966,7 +1009,7 @@ def test_watch_requires_owned_launch(host: Host, case: str) -> None:
     assert supervision.SUSPEND_COMMAND not in host.calls
 
 
-def test_arm_handshake(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+def test_arm_handshake(host: Host, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     """Fresh state, forwarded environment, private files, and success output only after the acknowledgement."""
     stale = host.directory / "report-19700101T000000000000Z.md"
     stale.write_text("old")
@@ -981,8 +1024,27 @@ def test_arm_handshake(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
     assert host.killed == ["$9"]
     assert host.state() is None
 
-    host.clock.events.append(host.claim)
-    assert host.arm() == 0
+    arm = supervision._arm
+
+    def cli_arm(*, quiet_minutes: float, grace_seconds: float, dry_run: bool, run: supervision.Runner) -> int:
+        """Bind the CLI launch to the temporary host."""
+        return arm(
+            quiet_minutes=quiet_minutes,
+            grace_seconds=grace_seconds,
+            dry_run=dry_run,
+            run=run,
+            clock=host.clock,
+            wall_clock=lambda: 0.0,
+            sleep=host.clock.sleep,
+            proc_root=host.proc,
+            env=host.env,
+        )
+
+    host.clock.events.append(lambda: host.claim(dry_run=True))
+    with monkeypatch.context() as scoped:
+        scoped.setattr(supervision, "_arm", cli_arm)
+        scoped.setattr(supervision, "_run", host)
+        assert supervision.main(["arm", "--dry-run"]) == 0
     out = capsys.readouterr().out
     for expected in ("sdd-feat-a", "30 min", "120 s", str(host.directory), "parrot sdd supervision cancel"):
         assert expected in out
@@ -1042,12 +1104,15 @@ def test_concurrent_arms_have_one_owner(host: Host) -> None:
     assert len(host.created) == 1
 
 
-def test_cancel_serializes_with_dispatch(host: Host) -> None:
+def test_cancel_serializes_with_dispatch(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     """Cancel first prevents dispatch and writes; dispatch first makes cancel too late."""
     run_id = host.watching()
     directory = host.directory
     assert supervision._publish(directory, run_id, phase="grace") is True
-    assert host.cancel() == 0
+    cancel = supervision._cancel
+    with monkeypatch.context() as scoped:
+        scoped.setattr(supervision, "_cancel", lambda: cancel(run=host, proc_root=host.proc, env=host.env))
+        assert supervision.main(["cancel"]) == 0
     assert host.killed == ["$9"]
     assert host.dispatch(run_id) is False
     assert supervision._publish(directory, run_id, phase="watching") is False
@@ -1206,3 +1271,300 @@ def test_tampered_state_is_never_targeted(host: Host, key: str, value: object) -
     assert host.arm() == 2
     assert host.killed == []
     assert host.state() == state
+
+
+@pytest.fixture
+def watch_host(host: Host, monkeypatch: pytest.MonkeyPatch) -> Host:
+    """Use the control fixture and keep report discovery off the host."""
+    stub_discovery(monkeypatch, [worktree_report(Path("/repo/a"), ["done"])])
+    return host
+
+
+def run_watch(
+    host: Host,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    grace: float = 15.0,
+    dry_run: bool = False,
+    cli: bool = False,
+) -> int:
+    """Launch with the real arm wiring, then run its child with fake clocks and commands."""
+    with monkeypatch.context() as scoped:
+        scoped.setattr(supervision, "_await_watching", lambda *args, **kwargs: 0)
+        assert host.arm(quiet_minutes=0.5, grace_seconds=grace, dry_run=dry_run) == 0
+    host.end("$9")
+    host.add_watcher(pid=supervision.os.getpid())
+    env = {**host.env, supervision._RUN_ID_ENV: host.state()["run_id"]}
+    watch = supervision.watch
+
+    def sleep(seconds: float) -> None:
+        """Guard against a loop that fails to disarm in the scripted scenario."""
+        assert 0 < seconds <= 30
+        assert host.clock.now < 240
+        host.clock.sleep(seconds)
+
+    def child(*, quiet_minutes: float, grace_seconds: float, dry_run: bool, run: supervision.Runner) -> int:
+        """Supply the controlled environment and clocks to the wired watcher."""
+        return watch(
+            quiet_minutes=quiet_minutes,
+            grace_seconds=grace_seconds,
+            dry_run=dry_run,
+            run=run,
+            clock=host.clock,
+            wall_clock=lambda: host.wall_offset + host.clock.now,
+            sleep=sleep,
+            proc_root=host.proc,
+            env=env,
+        )
+
+    if cli:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(supervision, "_run", host)
+            scoped.setattr(supervision, "watch", child)
+            args = ["watch", "--quiet-minutes", "0.5", "--grace-seconds", str(grace)]
+            if dry_run:
+                args.append("--dry-run")
+            return supervision.main(args)
+    return child(quiet_minutes=0.5, grace_seconds=grace, dry_run=dry_run, run=host)
+
+
+@pytest.mark.parametrize("phase", ["watching", "grace", "final"])
+@pytest.mark.parametrize("failure", ["workers-failed", "workers-timeout", "row", "proc", "ticks"])
+def test_incomplete_poll_inhibits_suspend(
+    watch_host: Host, monkeypatch: pytest.MonkeyPatch, phase: str, failure: str
+) -> None:
+    """A failed poll discards grace and restarts the live worker's full quiet window."""
+    host = watch_host
+    write_proc(host.proc, 100, start=5000, utime=10)
+    recovery: list[float] = []
+
+    def break_poll() -> None:
+        if failure == "row":
+            host.workers = ["$1\tsdd-feat-a"]
+        elif failure == "proc":
+            remove_proc(host.proc, 100)
+        elif failure == "ticks":
+            write_proc(host.proc, 100, start=5000, utime=9)
+        else:
+            host.broken.add(failure)
+
+    def recover() -> None:
+        state = host.state()
+        assert state["phase"] == "observation-failed"
+        assert state["error"]
+        assert state["workers"][0]["quiet_seconds"] is None
+        assert supervision.SUSPEND_COMMAND not in host.calls
+        recovery.append(host.clock.now)
+        host.broken.clear()
+        host.workers = [GOOD_ROW]
+        write_proc(host.proc, 100, start=5000, utime=10)
+
+    def check_restarted_window() -> None:
+        assert host.state()["phase"] == "watching"
+        assert host.state()["workers"][0]["quiet_seconds"] == 0
+
+    grace = 45.0 if phase == "grace" else 15.0
+    if phase != "watching":
+        host.clock.events.append(lambda: None)
+    host.clock.events.extend((break_poll, recover, check_restarted_window))
+    assert run_watch(host, monkeypatch, grace=grace) == 0
+    assert host.clock.now == recovery[0] + 30 + grace
+    assert host.calls.count(supervision.SUSPEND_COMMAND) == 1
+
+
+@pytest.mark.parametrize("grace", [0.0, 17.0])
+@pytest.mark.parametrize("change", ["new-worker", "activity", "failed-poll"])
+def test_final_poll_is_required(watch_host: Host, monkeypatch: pytest.MonkeyPatch, grace: float, change: str) -> None:
+    """A new worker, activity or a failed poll at the deadline prevents dispatch."""
+    host = watch_host
+
+    def at_deadline() -> None:
+        assert host.state()["phase"] == "grace"
+        assert host.clock.now == 30 + (grace or supervision._WAIT_STEP_SECONDS)
+        if change == "new-worker":
+            write_proc(host.proc, 200, start=6000)
+            host.workers.append(pane_row("$2", "sdd-feat-b", "%2", pid="200", path="/repo/b"))
+        elif change == "activity":
+            host.workers = [pane_row("$1", "sdd-feat-a", "%1", activity="1001")]
+        else:
+            host.broken.add("workers-failed")
+
+    def cancel() -> None:
+        expected = "observation-failed" if change == "failed-poll" else "watching"
+        assert host.state()["phase"] == expected
+        assert host.cancel() == 0
+
+    host.clock.events.extend((lambda: None, at_deadline, cancel))
+    assert run_watch(host, monkeypatch, grace=grace) == 0
+    assert host.state() is None
+    assert supervision.SUSPEND_COMMAND not in host.calls
+
+
+def test_watch_suspends_once_and_disarms(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report precedes a best-effort notification and monotonic grace precedes one suspend."""
+    host = watch_host
+    host.broken.add("notify")
+
+    def adjust_wall_clock() -> None:
+        assert host.state()["phase"] == "grace"
+        host.wall_offset = -300
+
+    host.clock.events.extend((lambda: None, adjust_wall_clock))
+    assert run_watch(host, monkeypatch, grace=120) == 0
+    assert host.clock.now == 150
+    assert host.calls.count(LIST_ARGV) == 7
+    assert host.calls.count(supervision.SUSPEND_COMMAND) == 1
+    assert host.state() is None
+    (report,) = host.directory.glob("report-*.md")
+    assert "Generated: 1970-01-01T00:00:30+00:00" in report.read_text()
+    assert report.stat().st_mode & 0o777 == 0o600
+
+
+def test_watch_grace_aborts_when_worker_turns_active(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Output during grace returns to watching and resets the recorded worker's quiet time."""
+    host = watch_host
+
+    def output() -> None:
+        assert host.state()["phase"] == "grace"
+        host.workers = [pane_row("$1", "sdd-feat-a", "%1", activity="1001")]
+
+    def verify() -> None:
+        state = host.state()
+        assert state["phase"] == "watching"
+        assert state["workers"][0]["quiet_seconds"] == 0
+        assert state["workers"][0]["last_signal"] == "output"
+        assert host.cancel() == 0
+
+    host.clock.events.extend((lambda: None, output, verify))
+    assert run_watch(host, monkeypatch, grace=120) == 0
+    assert supervision.SUSPEND_COMMAND not in host.calls
+
+
+def test_watch_dry_run_never_suspends(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The watch CLI reports quiet workers and disarms without invoking the power manager."""
+    host = watch_host
+    assert run_watch(host, monkeypatch, dry_run=True, cli=True) == 0
+    assert host.clock.now == 45
+    assert host.state() is None
+    assert len(list(host.directory.glob("report-*.md"))) == 1
+    assert supervision.SUSPEND_COMMAND not in host.calls
+
+
+@pytest.mark.parametrize("failure", ["suspend", "suspend-timeout"])
+def test_watch_records_suspend_failure(watch_host: Host, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """An unsuccessful suspend remains disarmed and is visible in both status formats."""
+    host = watch_host
+    host.broken.add(failure)
+    assert run_watch(host, monkeypatch) == 1
+    assert host.calls.count(supervision.SUSPEND_COMMAND) == 1
+    state = host.state()
+    assert state["phase"] == "suspend-failed"
+    expected_error = "denied by logind" if failure == "suspend" else "timed out"
+    assert expected_error in state["error"]
+    assert Path(state["report_path"]).is_file()
+    assert host.status() == host.status(as_json=True) == 0
+    assert host.state() == state
+
+
+@pytest.mark.parametrize("launch_failure", [False, True])
+def test_watch_dispatch_releases_lock_before_waiting(
+    watch_host: Host, monkeypatch: pytest.MonkeyPatch, launch_failure: bool
+) -> None:
+    """The process starts once after the phase change and a late cancel can complete while it runs."""
+    host = watch_host
+    launches: list[tuple[str, ...]] = []
+
+    class Process:
+        """Double the host suspend process without launching any executable."""
+
+        returncode = 0
+
+        def __init__(self, argv: Sequence[str], **kwargs: object) -> None:
+            """Confirm that the cancellation deadline is durable before process creation."""
+            assert tuple(argv) == supervision.SUSPEND_COMMAND
+            assert kwargs == {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE, "text": True}
+            assert host.state()["phase"] == "suspending"
+            launches.append(tuple(argv))
+            if launch_failure:
+                raise OSError("cannot start systemctl")
+
+        def __enter__(self) -> "Process":
+            """Return the controlled process."""
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            """Close the fake process context."""
+
+        def communicate(self, *, timeout: float) -> tuple[None, str]:
+            """Allow a competing cancellation to acquire the lock before this result arrives."""
+            assert timeout == supervision._COMMAND_TIMEOUT_SECONDS
+            results: list[int] = []
+            cancel = threading.Thread(target=lambda: results.append(host.cancel()), daemon=True)
+            cancel.start()
+            cancel.join(timeout=2)
+            assert results == [1]
+            return None, ""
+
+    monkeypatch.setattr(supervision, "_HOST_SUSPEND_ENABLED", True)
+    monkeypatch.setattr(supervision.subprocess, "Popen", Process)
+    assert run_watch(host, monkeypatch, cli=True) == int(launch_failure)
+    assert launches == [supervision.SUSPEND_COMMAND]
+    if launch_failure:
+        assert host.state()["phase"] == "suspend-failed"
+        assert "cannot start systemctl" in host.state()["error"]
+    else:
+        assert host.state() is None
+
+
+@pytest.mark.parametrize("vanish_on", [30, 45])
+def test_watch_reports_workers_that_vanish(watch_host: Host, monkeypatch: pytest.MonkeyPatch, vanish_on: int) -> None:
+    """An empty listing can qualify and a departure at the deadline refreshes the report first."""
+    host = watch_host
+    if vanish_on == 45:
+        host.clock.events.append(lambda: None)
+    host.clock.events.append(host.workers.clear)
+    assert run_watch(host, monkeypatch) == 0
+    reports = sorted(host.directory.glob("report-*.md"))
+    assert len(reports) == (2 if vanish_on == 45 else 1)
+    assert host.clock.now > vanish_on
+    if vanish_on == 45:
+        assert host.clock.now == 45 + supervision._WAIT_STEP_SECONDS
+    report = reports[-1].read_text()
+    quiet = 30 if vanish_on == 45 else 0
+    for line in ("sdd-feat-a (session $1)", "Presence: vanished", "Verdict: finished", f"Quiet time: {quiet} s"):
+        assert line in report
+    assert "Last output: unavailable" in report
+    assert host.calls.count(capture_argv("%1")) == (1 if vanish_on == 45 else 0)
+
+
+def test_watch_failed_identity_probe_aborts_grace(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An inconclusive final identity probe leaves no dispatch permission."""
+    host = watch_host
+
+    def cancel_after_failure() -> None:
+        assert host.state()["phase"] == "observation-failed"
+        assert "watcher pane" in host.state()["error"]
+        host.broken.clear()
+        assert host.cancel() == 0
+
+    host.clock.events.extend((lambda: None, lambda: host.broken.add("list"), cancel_after_failure))
+    assert run_watch(host, monkeypatch) == 0
+    assert supervision.SUSPEND_COMMAND not in host.calls
+
+
+def test_supervision_main_requires_host_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No CLI launch can reach the host runner before the operator verifies AC24."""
+    run = FakeRun()
+    monkeypatch.setattr(supervision, "_run", run)
+    assert supervision.main(["arm"]) == 2
+    assert supervision.main(["watch", "--quiet-minutes", "30", "--grace-seconds", "120"]) == 2
+    assert supervision.main(["arm", "--dry-run", "--quiet-minutes", "nan"]) == 2
+    assert run.calls == []
+
+
+@pytest.mark.parametrize("argv", [[], ["arm"], ["watch"], ["status"], ["cancel"]])
+def test_supervision_main_help(argv: list[str]) -> None:
+    """Every verb answers help without touching the host."""
+    with pytest.raises(SystemExit) as exc:
+        supervision.main([*argv, "--help"])
+    assert exc.value.code == 0
