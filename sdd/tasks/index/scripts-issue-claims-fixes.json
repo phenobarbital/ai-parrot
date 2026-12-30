@@ -62,7 +62,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -74,7 +74,7 @@
       "parallel": true,
       "parallelism_notes": "No dependencies; creates the symbols that the later tasks import.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T22:35:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6930-closure-store-scan-and-quarantine.md"
     },
@@ -85,7 +85,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -100,7 +100,7 @@
       "parallel": true,
       "parallelism_notes": "Needs ClosureStore.scan and the strict receipt from TASK-6930 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T22:35:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6931-claim-and-bind-ownership.md"
     },
@@ -111,7 +111,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -126,7 +126,7 @@
       "parallel": true,
       "parallelism_notes": "Needs scan(), repository_id, commit_id, tree_entry and the _git timeout from TASK-6930 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T22:35:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6932-closure-preparation-lock-and-retry.md"
     },
@@ -137,7 +137,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -158,7 +158,7 @@
       "parallel": true,
       "parallelism_notes": "Calls claim_and_bind and adopt_worker from TASK-6931 (issue_claims.py) and retry_report from TASK-6932 (issue_closure.py); edits the test files both of them change.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T22:35:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6933-closeout-cli-claim-adopt-quarantine.md"
     },
@@ -169,7 +169,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -181,7 +181,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the actions created by TASK-6933 (close_resolved_issues.py) and edits test_issue_closure_workflows.py after it.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T22:35:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6934-closure-workflow-guidance.md"
     },
@@ -192,7 +192,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -204,7 +204,7 @@
       "parallel": true,
       "parallelism_notes": "Documents behaviour merged by TASK-6933 (close_resolved_issues.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-30T22:35:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6935-closure-recovery-documentation.md"
     }
