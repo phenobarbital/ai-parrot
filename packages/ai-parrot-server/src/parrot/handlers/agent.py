@@ -25,6 +25,7 @@ from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 from rich.panel import Panel
 from navconfig.logging import logging
 from navigator_session import SessionData, get_session
+from navigator_session.conf import SESSION_STORAGE
 from navigator_auth.decorators import is_authenticated, user_session
 
 try:
@@ -2507,8 +2508,14 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         # Method for extract session and user information:
         user_id, user_session = await self._get_user_session(data)
         request_session = None
-        with contextlib.suppress(AttributeError):
+        try:
             request_session = getattr(self.request, "session", None) or await get_session(self.request)
+        except AttributeError:
+            pass
+        except RuntimeError:
+            # Without configured session storage a POST runs sessionless; a failed load still surfaces.
+            if self.request.get(SESSION_STORAGE) is not None:
+                raise
 
         # Support method invocation via body or query parameter in addition to the
         # /{agent_id}/{method_name} route so clients don't need to construct a

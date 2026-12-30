@@ -219,7 +219,7 @@ def session_manager(base: ToolManager, shared: ToolManager | None, *, clone: boo
         if isinstance(tool := base.get_tool(name), MCPToolProxy)
         and (shared is None or tool is not shared.get_tool(name))
     ]
-    if clone or stale or base is shared or base.list_mcp_servers():
+    if clone or stale or base is shared or any(base.list_mcp_servers()):
         base = base.clone()
         for name in stale:
             base.unregister_tool(name)
