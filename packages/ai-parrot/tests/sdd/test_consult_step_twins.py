@@ -28,7 +28,13 @@ _TWIN_FILES = (
 # Strings that must appear in all six files
 _REQUIRED_STRINGS = (
     "parrot sdd experts consult",
-    "sdd/state/.contributions/",
+    "$RESEARCH/.contributions/<doc-slug>/<run-id>/",
+    "$RESEARCH/<FEAT-ID>/contributions/<run-id>/",
+    "Triage only paths printed by this invocation",
+    "empty, failed or already feature-scoped",
+    "Never move a parent or sibling",
+    "no-replace",
+    "warn and preserve both sides",
     "CONFIRM",
     "REJECT",
     "ESCALATE",
@@ -36,7 +42,8 @@ _REQUIRED_STRINGS = (
 
 # Strings that must appear only in sdd-spec files (contribution promotion)
 _SPEC_ONLY_STRINGS = (
-    "sdd/state/<FEAT-ID>/contributions/",
+    "$RESEARCH/<FEAT-ID>/intake/",
+    "$RESEARCH/<FEAT-ID>/design_research/",
     "contributions promotion",
 )
 
@@ -63,9 +70,14 @@ def test_experts_command_reference(rel_path: str) -> None:
 
 @pytest.mark.parametrize("rel_path", _TWIN_FILES)
 def test_contribution_path_reference(rel_path: str) -> None:
-    """Each twin file must reference the contributions path."""
+    """An empty or failed call cannot pick up a sibling, even for the same document."""
     content = _read_file(rel_path)
-    assert "sdd/state/.contributions/" in content, f"{rel_path} missing 'sdd/state/.contributions/' path"
+    for required in _REQUIRED_STRINGS:
+        assert required in content, (rel_path, required)
+    assert "sdd/state/.contributions" not in content
+    for line in content.splitlines():
+        if "contrib" in line.lower():
+            assert not any(command in line for command in ("cp ", "rm ", "git add ")), (rel_path, line)
 
 
 @pytest.mark.parametrize("rel_path", _TWIN_FILES)
@@ -77,18 +89,12 @@ def test_triage_states_present(rel_path: str) -> None:
     assert "ESCALATE" in content, f"{rel_path} missing ESCALATE triage"
 
 
-@pytest.mark.parametrize("rel_path", _SPEC_ONLY_STRINGS)
+@pytest.mark.parametrize("rel_path", [path for path in _TWIN_FILES if "sdd-spec" in path])
 def test_spec_only_strings(rel_path: str) -> None:
-    """Strings that must appear only in sdd-spec files."""
-    spec_files = [
-        ".claude/commands/sdd-spec.md",
-        ".agent/workflows/sdd-spec.md",
-        ".agents/skills/sdd-spec/SKILL.md",
-    ]
-    # Check that at least one spec file has it (case-insensitive for "promotion")
-    search = rel_path.lower()
-    found = any(search in _read_file(f).lower() for f in spec_files)
-    assert found, f"'{rel_path}' not found in any sdd-spec twin file"
+    """Check all three hosts independently."""
+    content = _read_file(rel_path).lower()
+    for required in _SPEC_ONLY_STRINGS:
+        assert required.lower() in content, (rel_path, required)
 
 
 def test_proposal_files_have_consult_step() -> None:
@@ -104,10 +110,9 @@ def test_proposal_files_have_consult_step() -> None:
         consult_pos = content.find("Consult experts")
         synthesis_pos = content.find("### 5. Phase 3 — Synthesis")
         if synthesis_pos == -1:
-            synthesis_pos = content.find("## Synthesis")
+            synthesis_pos = content.find("6. Synthesize:")
         assert consult_pos != -1, f"{rel_path} missing consult step"
-        if synthesis_pos != -1:
-            assert consult_pos < synthesis_pos, f"{rel_path}: consult step must appear before synthesis"
+        assert consult_pos < synthesis_pos, f"{rel_path}: consult step must appear before synthesis"
 
 
 def test_spec_files_have_consult_step_before_research() -> None:
@@ -123,22 +128,22 @@ def test_spec_files_have_consult_step_before_research() -> None:
         consult_pos = content.find("Consult experts")
         research_pos = content.find("Research the Codebase")
         assert consult_pos != -1, f"{rel_path} missing consult step"
-        if research_pos != -1:
-            assert consult_pos < research_pos, f"{rel_path}: consult step must appear before research"
+        if research_pos == -1:
+            research_pos = content.find("8. Research codebase:")
+        assert consult_pos < research_pos, f"{rel_path}: consult step must appear before research"
 
 
 def test_spec_commit_promotes_contributions() -> None:
     """sdd-spec files must have contribution promotion in the commit step."""
-    spec_files = [
-        ".claude/commands/sdd-spec.md",
-        ".agent/workflows/sdd-spec.md",
-    ]
-    for rel_path in spec_files:
+    for rel_path in _TWIN_FILES:
+        if "sdd-spec" not in rel_path:
+            continue
         content = _read_file(rel_path)
-        # The commit step should promote contributions
-        assert "contributions" in content.lower(), f"{rel_path} missing contributions promotion in commit step"
-        # Should have the staging path
-        assert "sdd/state/.contributions" in content, f"{rel_path} missing .contributions staging path"
+        commit = content.split("### 6. Commit the Spec" if rel_path.endswith("sdd-spec.md") else "11. Commit:")[1]
+        assert "contributions promotion" in commit.lower()
+        assert "no-replace" in commit
+        assert "Jira intent" in commit
+        assert "cp -a" not in commit and "rm -rf" not in commit
 
 
 @pytest.mark.parametrize("rel_path", _TWIN_FILES)

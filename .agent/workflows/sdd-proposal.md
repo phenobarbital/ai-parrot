@@ -50,7 +50,34 @@ then asks targeted questions about genuine unknowns.
 - **Tri-mode source resolution** mirrors `/sdd-fromjira` (Jira / inline / file).
 - **Always commit the proposal file** so worktrees can see it.
 - **Do NOT generate implementation code.** Output is a proposal, not a spec.
-- **State persists** under `sdd/state/<FEAT-ID>/` for resumability and audit.
+- **State persists** under `$RESEARCH/<FEAT-ID>/` for resumability and audit.
+
+### Private files
+
+Resolve these roots on entry, on resume and in each independent shell that uses them.
+
+```bash
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+```
+
+Before each write or move, check every selected path, including the final file.
+Reject traversal, symlinks (including dangling links) and non-directory parents.
+For research use `owner="$PRIMARY"` and for scratch use `owner="$CHECKOUT"`.
+Require an owner-relative path under the corresponding root, a successful
+`git -C "$owner" check-ignore -q -- "$relative"` and a successful
+`git -C "$owner" --literal-pathspecs ls-files -- "$relative"` with **empty** output.
+Stop on unsafe paths or Git failure and report the path without its contents.
+
+Keep resume, handoff and audit evidence in `$RESEARCH` from the start. Only disposable
+inputs may use `$SCRATCH/<run-id>/`. Create each new run with exclusive `mkdir` after
+checking its parents. The operator cleans scratch. Never copy a scratch tree, depend
+on it for resume, stage private files, send them to logs or upload them to CI.
+Restate technical facts in public documents without customer names, email addresses
+or data rows. Private paths are optional local audit information only.
 
 ## Steps
 
@@ -79,14 +106,21 @@ Extract from the user's invocation:
 If `--resume <FEAT-ID>` is set, jump to **Step R** at the bottom.
 
 Otherwise, allocate a new FEAT-ID:
-- Read existing IDs in `sdd/specs/`, `sdd/proposals/`, `sdd/state/`.
+- Read existing IDs in `sdd/specs/`, `sdd/proposals/`, `$RESEARCH/`.
 - Take `max(existing) + 1`. Start at `FEAT-001` if none exist.
 
-Create state directory:
+For a new feature, validate the ID against `^FEAT-[0-9]+$` and check the paths above.
+If another run claims the ID, stop and allocate again. Keep all relative lane files,
+findings, audit records, sources and synthesis under `STATE_DIR`.
+
 ```bash
-FEAT_ID="FEAT-XXX"   # allocated above
-STATE_DIR="sdd/state/${FEAT_ID}"
-mkdir -p "${STATE_DIR}/findings"
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+STATE_DIR="$RESEARCH/${FEAT_ID:?missing feature ID}"
+mkdir -p "$RESEARCH" && mkdir "$STATE_DIR" && mkdir "$STATE_DIR/findings" || exit 1
 ```
 
 Initialize `${STATE_DIR}/state.json` per the schema in
@@ -369,19 +403,26 @@ launch the probe, run the same checks inline.
 ### 4e. Consult experts (optional, advisory — FEAT-890)
 
 Run `parrot sdd experts consult --doc <source-doc> [--feature <FEAT-ID>]`, where `<source-doc>` is the existing document the proposal is built from; skip this step when the request has no document yet.
-This is optional and non-blocking — it gathers advisory contributions from domain experts
-before synthesis. The command writes findings to `sdd/state/.contributions/<doc-slug>/`.
+Triage only paths printed by this invocation of `parrot sdd experts consult`.
+Ignore diagnostics and counts. On failure or empty output, skip triage and promotion.
+Verify the returned JSON files belong to one run under `$RESEARCH`. Keep that exact
+run ID for handoff. Never select by time or scan siblings.
 
-- **List findings**: read each `<expert>.json` in the contributions directory.
 - **Record each decision** with `parrot sdd experts triage <contribution> <finding-id> confirm|reject|escalate --reason "..."`;
   a confirmed finding can later become an unreviewed decision with `parrot sdd experts promote <contribution> <finding-id>`.
 - **Triage each finding** as CONFIRM, REJECT, or ESCALATE:
-  - CONFIRM: fold the finding into the synthesis with a reference to the contribution file.
+  - CONFIRM: fold the finding into the synthesis with sanitized evidence inline.
   - REJECT: note the rejection reason in a brief comment; do not include in synthesis.
   - ESCALATE: move the finding to §8 Open Questions — it requires human clarification.
-- **Promote contributions** (if FEAT-ID is known): after triage, promote
-  `sdd/state/.contributions/<doc-slug>/` to `sdd/state/<FEAT-ID>/contributions/`
-  like design research.
+
+Once the feature ID is known, move only the returned run from
+`$RESEARCH/.contributions/<doc-slug>/<run-id>/` to `$RESEARCH/<FEAT-ID>/contributions/<run-id>/`.
+Skip promotion for empty, failed or already feature-scoped runs. Never move a parent or sibling.
+For every promotion use a same-filesystem no-replace move after validating both paths and
+creating the destination parent. With GNU `mv -nT --no-copy -- "$src" "$dst"`, check both
+the exit status and whether the source remains (a skipped move can return success).
+On collision, failure or missing no-replace support, warn and preserve both sides.
+Never fall back to copying, merging or deleting files.
 
 ### 5. Phase 3 — Synthesis
 
@@ -421,9 +462,7 @@ Invoke `sdd/templates/synthesis.prompt.md`. The agent produces a JSON object
 conforming to the synthesis output schema embedded in that prompt.
 
 Persist the **JSON only** (not the `<thinking>` block) to
-`${STATE_DIR}/synthesis.json`. If you want auditability, also persist the
-thinking to `${STATE_DIR}/synthesis.thinking.log` — this is optional but
-recommended.
+`${STATE_DIR}/synthesis.json`.
 
 #### 5c. Lint the synthesis
 
@@ -559,13 +598,12 @@ Update `state.json`:
 #### 9a. Commit the proposal
 
 ```bash
-# Unstage everything first to ensure a clean staging area
-git reset HEAD
-# Stage ONLY proposal + state files — NEVER use "git add ." or "git add -A"
-git add sdd/proposals/<slug>.proposal.md sdd/state/<FEAT-ID>/
+git diff --cached --quiet || exit 1
+git add -- "sdd/proposals/<slug>.proposal.md" || exit 1
+# Include only an applicable Jira intent returned for this publication, if any.
 # Verify staging
 git diff --cached --name-only
-# If ANY unrelated files appear, run "git reset HEAD" and start over
+# Stop if any other path appears. Preserve unrelated staging.
 git commit -m "sdd: research-grounded proposal for <FEAT-ID> — <one-line>"
 ```
 
@@ -583,7 +621,7 @@ Use `synthesis.recommended_next_command` to render the suggestion:
    FEAT-ID:    FEAT-XXX
    Mode:       investigation | enrichment
    Confidence: medium
-   Audit:      sdd/state/FEAT-XXX/
+   Audit:      $RESEARCH/FEAT-XXX/
 
 Recommended next step:
   → /sdd-spec FEAT-XXX
@@ -599,7 +637,9 @@ Alternatives:
 
 If `--resume <FEAT-ID>` is set:
 
-1. Read `sdd/state/<FEAT-ID>/state.json`.
+1. Recompute the roots above and validate the requested feature ID and path.
+   Set `STATE_DIR="$RESEARCH/${FEAT_ID}"` and read `$STATE_DIR/state.json`.
+   Stop if the checkpoint is absent or mismatched. Scratch is never needed.
 2. Inspect `phase` and `resume_hint.next_phase`.
 3. Re-enter the corresponding step:
    - `source_resolved` → Step 3 (plan generation)
@@ -656,8 +696,8 @@ brainstorm or a free-form proposal in the existing pipeline. Mappings:
 | §5 Open Questions (resolved)  | Spec §8 Open Questions (`[x]`)         |
 | §5 Open Questions (unresolved)| Spec §8 Open Questions (`[ ]`)         |
 
-`/sdd-spec` reads the proposal's frontmatter `research_state` to access the
-full state for re-verification of the codebase contract.
+`/sdd-spec` can verify the proposal from its inline evidence and the codebase.
+The optional `research_state` field identifies a local audit directory.
 
 ## Differences from `/sdd-brainstorm` and `/sdd-fromjira`
 
