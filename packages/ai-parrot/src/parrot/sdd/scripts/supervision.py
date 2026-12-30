@@ -1,16 +1,23 @@
 """Arm, inspect and cancel the supervisor that suspends the host once every sdd-worker is quiet."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
+import stat
 import subprocess
+import sys
 import tempfile
+import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -54,6 +61,33 @@ _BRIEF_KEY = re.compile(r"^key:[ \t]*[\"']?([^\s\"']+)", re.MULTILINE)
 _TMUX = ("tmux", "-u", "-L", "default")
 _PANE_IDENTITY = "\t".join(("#{session_id}", "#{session_name}", "#{pane_id}", "#{pane_dead}", "#{pane_pid}"))
 _RUN_ERRORS = (OSError, subprocess.SubprocessError, UnicodeError)
+
+_MODULE = "parrot.sdd.scripts.supervision"
+_RUN_ID_ENV = "PARROT_SUPERVISION_RUN_ID"
+_SCHEMA_VERSION = 1
+_STATE_NAME = "state.json"
+_LOCK_NAME = "control.lock"
+_TOOLS = ("tmux", "systemctl", "busctl")
+_CAN_SUSPEND = (
+    "busctl",
+    "call",
+    "org.freedesktop.login1",
+    "/org/freedesktop/login1",
+    "org.freedesktop.login1.Manager",
+    "CanSuspend",
+)
+_CAN_SUSPEND_YES = 's "yes"'
+_LIST_SESSIONS = (*_TMUX, "list-panes", "-a", "-F", _PANE_IDENTITY)
+_CREATED_FORMAT = "#{session_id}\t#{pane_id}"
+# tmux 3.4 client messages that prove no server, and therefore no session, exists.
+_NO_SERVER = re.compile(r"^(no server running on .+|error connecting to .+ \(No such file or directory\))$")
+_SAMPLING_PHASES = ("watching", "observation-failed", "grace")
+_PHASES = ("starting", *_SAMPLING_PHASES, "suspending", "cancelling", "suspend-failed")
+_ARM_TIMEOUT_SECONDS = 10.0
+_EXIT_TIMEOUT_SECONDS = 5.0
+_WAIT_STEP_SECONDS = 0.1
+_COMMAND_TIMEOUT_SECONDS = 10.0
+_CANCEL_COMMAND = "parrot sdd supervision cancel"
 
 # Discovery results per repository, scoped to one write_report call.
 _DISCOVERY_CACHE: ContextVar[dict[Path, "list[WorktreeReport] | None"] | None] = ContextVar(
@@ -666,3 +700,755 @@ def write_report(
     finally:
         Path(temporary).unlink(missing_ok=True)  # already renamed on success
     return target
+
+
+def _run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    """Run one bounded probe or control command without a shell."""
+    return subprocess.run(list(argv), capture_output=True, text=True, timeout=_COMMAND_TIMEOUT_SECONDS, check=False)
+
+
+def _say(text: str) -> None:
+    """Write one line of operator output."""
+    sys.stdout.write(f"{text}\n")
+
+
+def _complain(text: str) -> None:
+    """Write one operator diagnostic."""
+    sys.stderr.write(f"supervision: {text}\n")
+
+
+def _duration_error(quiet_minutes: float, grace_seconds: float) -> str | None:
+    """Return why the two durations are unusable, ``None`` when both launch paths accept them."""
+    if not (math.isfinite(quiet_minutes) and quiet_minutes > 0):
+        return f"--quiet-minutes must be a finite positive number, got {quiet_minutes!r}"
+    if not (math.isfinite(grace_seconds) and grace_seconds >= 0):
+        return f"--grace-seconds must be a finite non-negative number, got {grace_seconds!r}"
+    return None
+
+
+def state_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Return $XDG_STATE_HOME/parrot-sdd/supervision, else ~/.local/state/parrot-sdd/supervision (created 0700).
+
+    A relative ``XDG_STATE_HOME`` is ignored, as the XDG base directory specification requires.
+
+    Args:
+        env: The environment to resolve from; ``os.environ`` when omitted.
+
+    Returns:
+        The absolute private state directory.
+
+    Raises:
+        OSError: The directory cannot be created, or it is a symlink or owned by another user.
+    """
+    values = os.environ if env is None else env
+    configured = values.get("XDG_STATE_HOME", "")
+    if configured and Path(configured).is_absolute():
+        state_home = Path(configured)
+    else:
+        home = Path(values.get("HOME") or Path.home())
+        state_home = home.absolute() / ".local" / "state"
+    directory = state_home / "parrot-sdd" / "supervision"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise OSError(f"state directory is not a private directory of this user: {directory}")
+    directory.chmod(0o700)
+    return directory
+
+
+def preflight(run: Runner, *, env: Mapping[str, str], platform: str = sys.platform) -> str | None:
+    """Return why supervision cannot run here, ``None`` when it can.
+
+    Refuse non-Linux, presence of any WORKER_MARKERS key (even empty), missing tmux,
+    systemctl or busctl, and any CanSuspend result other than yes.
+
+    Args:
+        run: Executes one argv and returns its completed process.
+        env: The environment of the process that would supervise.
+        platform: The ``sys.platform`` value.
+
+    Returns:
+        The refusal reason, or ``None``.
+    """
+    if platform != "linux":
+        return f"supervision needs Linux, this host is {platform}"
+    present = [key for key in WORKER_MARKERS if key in env]
+    if present:
+        return f"refusing to run inside an sdd-worker session ({', '.join(present)} is set)"
+    missing = [tool for tool in _TOOLS if shutil.which(tool, path=env.get("PATH")) is None]
+    if missing:
+        return f"missing required tools: {', '.join(missing)}"
+    try:
+        result = run(_CAN_SUSPEND)
+    except _RUN_ERRORS as exc:
+        return f"logind CanSuspend probe failed: {exc}"
+    if result.returncode != 0 or (result.stdout or "").strip() != _CAN_SUSPEND_YES:
+        return f"logind does not report that this host can suspend (exit {result.returncode}: {result.stdout!r})"
+    return None
+
+
+@contextlib.contextmanager
+def _locked(directory: Path) -> Iterator[None]:
+    """Hold the stable ``control.lock``; state files change inodes, this file never does. Do not sleep inside."""
+    import fcntl
+
+    descriptor = os.open(directory / _LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(descriptor, 0o600)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)  # closing releases the lock
+
+
+def _is_id(value: object, sigil: str) -> bool:
+    """Return True for a tmux ID such as ``$3`` or ``%7``."""
+    return isinstance(value, str) and value.startswith(sigil) and _is_decimal(value[1:])
+
+
+def _load_state(directory: Path) -> dict[str, object] | None:
+    """Read ``state.json``; ``None`` when there is none.
+
+    Raises:
+        OSError: The file cannot be read.
+        ValueError: The content is not a schema 1 state with targetable tmux IDs.
+    """
+    try:
+        descriptor = os.open(directory / _STATE_NAME, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+        state = json.load(handle)
+    valid = (
+        isinstance(state, dict)
+        and state.get("schema_version") == _SCHEMA_VERSION
+        and state.get("phase") in _PHASES
+        and isinstance(state.get("run_id"), str)
+        and _is_id(state.get("session_id"), "$")
+        and _is_id(state.get("pane_id"), "%")
+        and (state.get("pid") is None or (type(state["pid"]) is int and state["pid"] > 0))
+        and isinstance(state.get("workers"), list)
+        and all(isinstance(worker, dict) for worker in state["workers"])
+    )
+    if not valid:
+        raise ValueError(f"unrecognised supervision state in {directory / _STATE_NAME}")
+    return state
+
+
+def _save_state(directory: Path, state: dict[str, object], wall_clock: Callable[[], float]) -> None:
+    """Atomically replace ``state.json`` (0600). Call only while holding the control lock.
+
+    Raises:
+        OSError: The state could not be published.
+    """
+    from parrot.sdd.scripts.worker_notification import _write
+
+    state["updated_at"] = datetime.fromtimestamp(wall_clock(), tz=timezone.utc).isoformat()
+    if not _write(directory / _STATE_NAME, state):
+        raise OSError(f"cannot write {directory / _STATE_NAME}")
+
+
+def _remove_state(directory: Path) -> None:
+    """Delete ``state.json``. Call only while holding the control lock."""
+    (directory / _STATE_NAME).unlink(missing_ok=True)
+
+
+def _list_sessions(run: Runner) -> list[list[str]] | None:
+    """List every pane identity on the default server.
+
+    Returns:
+        The rows (empty when the server is confirmed absent), or ``None`` when the probe is inconclusive.
+    """
+    try:
+        result = run(_LIST_SESSIONS)
+    except _RUN_ERRORS as exc:
+        logger.warning("tmux probe failed: %s", exc)
+        return None
+    if result.returncode != 0:
+        return [] if _NO_SERVER.match((result.stderr or "").strip()) else None
+    rows = [line.split("\t") for line in (result.stdout or "").splitlines()]
+    return rows if all(len(row) == 5 for row in rows) else None
+
+
+def _watcher_running(pid: int, proc_root: Path) -> bool | None:
+    """Return whether ``pid`` is still a watcher process; ``None`` when proc cannot tell.
+
+    A reused PID has another command line and a zombie has none, so neither counts.
+    """
+    try:
+        arguments = (proc_root / str(pid) / "cmdline").read_bytes().split(b"\0")
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    except OSError:
+        return None
+    return _MODULE.encode() in arguments
+
+
+def _owns(row: Sequence[str], state: Mapping[str, object]) -> bool:
+    """Return whether a pane row has this run's session ID, pane ID and exact session name."""
+    return row[0] == state["session_id"] and row[1] == SESSION_NAME and row[2] == state["pane_id"]
+
+
+def _probe(state: Mapping[str, object], rows: list[list[str]] | None, proc_root: Path) -> str:
+    """Classify the owner recorded in ``state``.
+
+    Returns:
+        ``owned`` (its pane is live), ``dead`` (its pane is retained but exited), ``absent`` (confirmed
+        gone), ``ambiguous`` (something else holds part of the identity) or ``unknown`` (probe failed).
+    """
+    if rows is None:
+        return "unknown"
+    pid = state["pid"]
+    for row in rows:
+        if _owns(row, state):
+            if row[3] == "1":
+                return "dead"
+            return "owned" if pid is None or row[4] == str(pid) else "ambiguous"
+    if any(row[1] == SESSION_NAME for row in rows):
+        return "ambiguous"
+    if pid is None:
+        return "ambiguous" if any(row[0] == state["session_id"] for row in rows) else "absent"
+    running = _watcher_running(int(str(pid)), proc_root)
+    if running is None:
+        return "unknown"
+    return "ambiguous" if running else "absent"
+
+
+def _kill_session(run: Runner, session_id: str) -> bool:
+    """Kill exactly one session by ID; return whether tmux accepted the command."""
+    try:
+        return run((*_TMUX, "kill-session", "-t", session_id)).returncode == 0
+    except _RUN_ERRORS as exc:
+        logger.warning("tmux kill-session failed: %s", exc)
+        return False
+
+
+def _revoke(
+    directory: Path,
+    state: dict[str, object],
+    verdict: str,
+    *,
+    run: Runner,
+    proc_root: Path,
+    wall_clock: Callable[[], float],
+) -> str | None:
+    """Revoke a run and target its owned session. Call only while holding the control lock.
+
+    The revocation is written first, so no later watcher write or dispatch can succeed.
+
+    Returns:
+        ``None`` when exit can now be confirmed, otherwise why the run stays revoked.
+    """
+    state["phase"] = "cancelling"
+    _save_state(directory, state, wall_clock)
+    if verdict == "absent":
+        return None
+    if verdict not in ("owned", "dead"):
+        return f"cannot verify ownership of the watcher session ({verdict}); run revoked, nothing killed"
+    if _kill_session(run, str(state["session_id"])):
+        return None
+    if _probe(state, _list_sessions(run), proc_root) == "absent":
+        return None
+    return f"could not kill watcher session {state['session_id']}; run stays revoked"
+
+
+def _confirm_exit(
+    directory: Path,
+    state: Mapping[str, object],
+    *,
+    run: Runner,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    proc_root: Path,
+) -> bool:
+    """Wait outside the lock for the revoked watcher to be gone, then remove only that run's state."""
+    deadline = clock() + _EXIT_TIMEOUT_SECONDS
+    while _probe(state, _list_sessions(run), proc_root) != "absent":
+        if clock() >= deadline:
+            return False
+        sleep(_WAIT_STEP_SECONDS)
+    with _locked(directory):
+        current = _load_state(directory)
+        if current is not None and current["run_id"] == state["run_id"]:
+            _remove_state(directory)
+    return True
+
+
+def _newest_report(directory: Path) -> str | None:
+    """Return the newest report path; the UTC timestamp in the name sorts chronologically."""
+    reports = sorted(directory.glob("report-*.md"))
+    return str(reports[-1]) if reports else None
+
+
+def _worker_entries(samples: Sequence[WorkerSample]) -> list[dict[str, object]]:
+    """Build the state entries of a first poll, where quiet time and signal are not yet known."""
+    return [
+        {
+            "session_id": sample.session_id,
+            "name": sample.name,
+            "path": str(sample.path),
+            "presence": "live" if sample.panes else "dead",
+            "quiet_seconds": None,
+            "last_signal": None,
+        }
+        for sample in samples
+    ]
+
+
+def _describe_workers(state: Mapping[str, object]) -> list[str]:
+    """Render one line per worker recorded in the state."""
+    lines = []
+    for worker in state["workers"]:
+        quiet = worker.get("quiet_seconds")
+        activity = "quiet time unknown" if quiet is None else f"quiet {quiet:.0f} s"
+        lines.append(
+            f"- {worker.get('name')} ({worker.get('session_id')}): {worker.get('presence')}, {activity}, "
+            f"last signal {worker.get('last_signal') or 'none'}"
+        )
+    return lines
+
+
+def _initial_samples(run: Runner, proc_root: Path) -> list[WorkerSample] | str:
+    """Take the startup poll: the complete samples with a live worker, or why startup is refused."""
+    try:
+        samples = sample_workers(run, proc_root=proc_root)
+    except (OSError, UnicodeError) as exc:
+        return f"incomplete worker poll: {exc}"
+    if not any(sample.panes for sample in samples):
+        return "no live sdd- worker session to watch"
+    return samples
+
+
+def _launch_refusal(directory: Path, run: Runner, proc_root: Path) -> str | None:
+    """Return why a new watcher may not be launched. Call only while holding the control lock."""
+    try:
+        state = _load_state(directory)
+    except (OSError, ValueError) as exc:
+        return f"unreadable supervision state: {exc}"
+    rows = _list_sessions(run)
+    if rows is None:
+        return "cannot check for an existing watcher: tmux probe inconclusive"
+    if any(row[1] == SESSION_NAME for row in rows):
+        return f"a {SESSION_NAME} session already exists; see status, or disarm with {_CANCEL_COMMAND}"
+    if state is None or state["phase"] == "suspend-failed":
+        return None
+    verdict = _probe(state, rows, proc_root)
+    if verdict != "absent":
+        return f"an earlier watcher is not confirmed gone ({verdict}); disarm with {_CANCEL_COMMAND}"
+    return None
+
+
+def _create_session(run: Runner, argv: Sequence[str]) -> tuple[str, str] | str:
+    """Start the detached watcher session: its (session ID, pane ID), or why it failed."""
+    try:
+        result = run(argv)
+    except _RUN_ERRORS as exc:
+        return f"tmux new-session failed: {exc}"
+    if result.returncode != 0:
+        return f"tmux new-session failed with exit code {result.returncode}: {(result.stderr or '').strip()}"
+    fields = (result.stdout or "").rstrip("\n").split("\t")
+    if len(fields) != 2 or not (_is_id(fields[0], "$") and _is_id(fields[1], "%")):
+        return f"tmux new-session returned no usable IDs: {result.stdout!r}"
+    return fields[0], fields[1]
+
+
+def _arm(
+    *,
+    quiet_minutes: float,
+    grace_seconds: float,
+    dry_run: bool,
+    run: Runner = _run,
+    clock: Callable[[], float] = time.monotonic,
+    wall_clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
+    proc_root: Path = Path("/proc"),
+    env: Mapping[str, str] | None = None,
+    platform: str = sys.platform,
+) -> int:
+    """Launch one owned watcher session and wait for its ``watching`` handshake.
+
+    Args:
+        quiet_minutes: Required quiet window.
+        grace_seconds: Cancellable delay before the suspend.
+        dry_run: Never dispatch the suspend.
+        run: Executes one argv and returns its completed process.
+        clock: Monotonic clock.
+        wall_clock: UTC epoch clock.
+        sleep: Delay function, never called under the lock.
+        proc_root: The proc filesystem root.
+        env: The operator environment; ``os.environ`` when omitted.
+        platform: The ``sys.platform`` value.
+
+    Returns:
+        0 when this launch is watching, 2 on refusal, 1 on operational failure.
+    """
+    values = dict(os.environ if env is None else env)
+    reason = _duration_error(quiet_minutes, grace_seconds) or preflight(run, env=values, platform=platform)
+    if reason is not None:
+        _complain(reason)
+        return 2
+    from parrot.sdd.scripts.worker_notification import DESKTOP_KEYS
+
+    directory = state_dir(values)
+    samples = _initial_samples(run, proc_root)
+    if isinstance(samples, str):
+        _complain(samples)
+        return 2
+    run_id = secrets.token_hex(16)
+    forwarded = {key: values[key] for key in DESKTOP_KEYS if key in values}
+    forwarded["XDG_STATE_HOME"] = str(directory.parents[1])
+    forwarded[_RUN_ID_ENV] = run_id
+    argv = [*_TMUX, "new-session", "-d", "-P", "-F", _CREATED_FORMAT, "-s", SESSION_NAME, "-c", str(directory)]
+    for key, value in forwarded.items():
+        argv.extend(("-e", f"{key}={value}"))
+    argv.extend((sys.executable, "-m", _MODULE, "watch"))
+    argv.extend(("--quiet-minutes", str(quiet_minutes), "--grace-seconds", str(grace_seconds)))
+    if dry_run:
+        argv.append("--dry-run")
+
+    with _locked(directory):
+        refusal = _launch_refusal(directory, run, proc_root)
+        if refusal is not None:
+            _complain(refusal)
+            return 2
+        created = _create_session(run, argv)
+        if isinstance(created, str):
+            _complain(created)
+            return 1
+        stamp = datetime.fromtimestamp(wall_clock(), tz=timezone.utc).isoformat()
+        state: dict[str, object] = {
+            "schema_version": _SCHEMA_VERSION,
+            "pid": None,
+            "armed_at": stamp,
+            "updated_at": stamp,
+            "run_id": run_id,
+            "session_id": created[0],
+            "pane_id": created[1],
+            "phase": "starting",
+            "report_path": None,
+            "quiet_minutes": quiet_minutes,
+            "grace_seconds": grace_seconds,
+            "dry_run": dry_run,
+            "error": None,
+            "workers": _worker_entries(samples),
+        }
+        try:
+            _save_state(directory, state, wall_clock)
+        except OSError as exc:
+            _kill_session(run, created[0])
+            _complain(f"{exc}; the new watcher session was removed")
+            return 1
+    return _await_watching(
+        directory, run_id, run=run, clock=clock, wall_clock=wall_clock, sleep=sleep, proc_root=proc_root
+    )
+
+
+def _await_watching(
+    directory: Path,
+    run_id: str,
+    *,
+    run: Runner,
+    clock: Callable[[], float],
+    wall_clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    proc_root: Path,
+) -> int:
+    """Wait for this run's acknowledgement; on death or timeout revoke and clean up only this launch."""
+    deadline = clock() + _ARM_TIMEOUT_SECONDS
+    while True:
+        with _locked(directory):
+            state = _load_state(directory)
+            if state is None or state["run_id"] != run_id or state["phase"] == "cancelling":
+                _complain("the launch was cancelled or replaced before it started watching")
+                return 1
+            if state["phase"] == "watching":
+                break
+            verdict = _probe(state, _list_sessions(run), proc_root)
+            expired = clock() >= deadline
+            if expired or verdict in ("absent", "dead"):
+                failure = _revoke(directory, state, verdict, run=run, proc_root=proc_root, wall_clock=wall_clock)
+                break
+        sleep(_WAIT_STEP_SECONDS)
+
+    if state["phase"] == "watching":
+        _say(f"Supervisor armed{' (dry run)' if state['dry_run'] else ''}. Watching:")
+        for line in _describe_workers(state):
+            _say(line)
+        _say(f"Quiet: {state['quiet_minutes']:g} min, grace: {state['grace_seconds']:g} s")
+        _say(f"State directory: {directory}")
+        _say(f"Cancel with: {_CANCEL_COMMAND}")
+        return 0
+    cause = "did not acknowledge in time" if expired else "exited before watching"
+    _complain(f"the watcher {cause}")
+    if failure is None and not _confirm_exit(directory, state, run=run, clock=clock, sleep=sleep, proc_root=proc_root):
+        failure = "watcher exit unconfirmed; run stays revoked"
+    if failure is not None:
+        _complain(failure)
+    return 1
+
+
+@dataclass(frozen=True)
+class _Claim:
+    """A watcher's ownership of its run, with the initial poll that justified ``watching``."""
+
+    directory: Path
+    run_id: str
+    samples: tuple[WorkerSample, ...]
+
+
+def _claim(
+    *,
+    quiet_minutes: float,
+    grace_seconds: float,
+    dry_run: bool,
+    run: Runner = _run,
+    wall_clock: Callable[[], float] = time.time,
+    proc_root: Path = Path("/proc"),
+    env: Mapping[str, str] | None = None,
+    platform: str = sys.platform,
+    pid: int | None = None,
+) -> _Claim | None:
+    """Claim the matching ``starting`` launch once and publish ``watching``.
+
+    Returns:
+        The claim, or ``None`` for an unauthorized or unfit start (the watcher exits 2). A refusal
+        changes no state.
+    """
+    values = os.environ if env is None else env
+    own_pid = os.getpid() if pid is None else pid
+    run_id = values.get(_RUN_ID_ENV)
+    reason = _duration_error(quiet_minutes, grace_seconds) or preflight(run, env=values, platform=platform)
+    if reason is None and not run_id:
+        reason = "watch only runs as the child of an arm launch"
+    if reason is not None:
+        _complain(reason)
+        return None
+
+    directory = state_dir(values)
+    with _locked(directory):
+        try:
+            state = _load_state(directory)
+        except (OSError, ValueError) as exc:
+            _complain(f"unreadable supervision state: {exc}")
+            return None
+        expected = {
+            "run_id": run_id,
+            "phase": "starting",
+            "pid": None,
+            "quiet_minutes": quiet_minutes,
+            "grace_seconds": grace_seconds,
+            "dry_run": dry_run,
+        }
+        if state is None or any(state.get(key) != value for key, value in expected.items()):
+            _complain("no matching launch to claim")
+            return None
+        rows = _list_sessions(run) or []
+        if not any(_owns(row, state) and row[3] == "0" and row[4] == str(own_pid) for row in rows):
+            _complain("this process is not the pane of the launched watcher session")
+            return None
+        samples = _initial_samples(run, proc_root)
+        if isinstance(samples, str):
+            _complain(samples)
+            return None
+        state.update(pid=own_pid, phase="watching", workers=_worker_entries(samples))
+        _save_state(directory, state, wall_clock)
+    return _Claim(directory=directory, run_id=str(run_id), samples=tuple(samples))
+
+
+def _publish(directory: Path, run_id: str, *, wall_clock: Callable[[], float] = time.time, **changes: object) -> bool:
+    """Apply one watcher write if ``run_id`` still owns a sampling phase.
+
+    Returns:
+        False when the run was revoked, replaced or has moved on; the watcher must then stop writing.
+
+    Raises:
+        ValueError: ``changes`` asks for a phase only ownership transitions may set.
+    """
+    if changes.get("phase", "watching") not in _SAMPLING_PHASES:
+        raise ValueError(f"watcher writes cannot set phase {changes['phase']!r}")
+    with _locked(directory):
+        state = _load_state(directory)
+        if state is None or state["run_id"] != run_id or state["phase"] not in _SAMPLING_PHASES:
+            return False
+        state.update(changes)
+        _save_state(directory, state, wall_clock)
+    return True
+
+
+def _begin_dispatch(
+    directory: Path,
+    run_id: str,
+    *,
+    run: Runner = _run,
+    wall_clock: Callable[[], float] = time.time,
+    pid: int | None = None,
+) -> bool:
+    """Cross the cancellation deadline: verify ownership and record ``suspending`` under the lock.
+
+    Returns:
+        True when this caller, and only this call, may now issue the suspend. False aborts grace.
+    """
+    own_pid = os.getpid() if pid is None else pid
+    with _locked(directory):
+        state = _load_state(directory)
+        if state is None or state["run_id"] != run_id or state["pid"] != own_pid:
+            return False
+        if state["phase"] not in ("watching", "grace"):
+            return False
+        rows = _list_sessions(run) or []
+        if not any(_owns(row, state) and row[3] == "0" and row[4] == str(own_pid) for row in rows):
+            return False
+        state["phase"] = "suspending"
+        _save_state(directory, state, wall_clock)
+    return True
+
+
+def _finish(directory: Path, run_id: str) -> bool:
+    """Remove this run's state on a normal exit; never touch a revoked or replaced run."""
+    with _locked(directory):
+        state = _load_state(directory)
+        if state is None or state["run_id"] != run_id or state["phase"] == "cancelling":
+            return False
+        _remove_state(directory)
+    return True
+
+
+def _fail_suspend(directory: Path, run_id: str, error: str, *, wall_clock: Callable[[], float] = time.time) -> bool:
+    """Persist the terminal, disarmed ``suspend-failed`` record of a dispatched run."""
+    with _locked(directory):
+        state = _load_state(directory)
+        if state is None or state["run_id"] != run_id or state["phase"] != "suspending":
+            return False
+        state.update(phase="suspend-failed", error=error)
+        _save_state(directory, state, wall_clock)
+    return True
+
+
+def _status(
+    *,
+    as_json: bool,
+    run: Runner = _run,
+    proc_root: Path = Path("/proc"),
+    env: Mapping[str, str] | None = None,
+    platform: str = sys.platform,
+) -> int:
+    """Show the supervisor without destroying terminal evidence.
+
+    Stale active state is removed only once its owner is confirmed gone.
+
+    Returns:
+        0 when armed or confirmed disarmed, 1 when that cannot be established (state left intact).
+    """
+    if platform != "linux":
+        _say("null" if as_json else "Supervisor: not armed")
+        return 0
+    directory = state_dir(env)
+    problem: str | None = None
+    state: dict[str, object] | None = None
+    with _locked(directory):
+        try:
+            state = _load_state(directory)
+        except (OSError, ValueError) as exc:
+            problem = f"unreadable supervision state: {exc}"
+        if problem is None and state is None:
+            rows = _list_sessions(run)
+            if rows is None:
+                problem = "unknown: tmux probe inconclusive"
+            elif any(row[1] == SESSION_NAME for row in rows):
+                problem = f"unknown: a {SESSION_NAME} session exists without state"
+        elif state is not None and state["phase"] != "suspend-failed":
+            verdict = _probe(state, _list_sessions(run), proc_root)
+            # A retained dead pane is our own exited watcher: reap it so the next arm is not refused.
+            if verdict == "absent" or (verdict == "dead" and _kill_session(run, str(state["session_id"]))):
+                _remove_state(directory)
+                state = None
+            elif verdict != "owned":
+                problem = f"unknown: watcher ownership is {verdict}; state left intact"
+
+    if problem is not None:
+        _complain(problem)
+    if as_json:
+        if state is not None or problem is None:
+            _say(json.dumps(state))
+        return 1 if problem else 0
+    if state is None:
+        if problem is None:
+            _say("Supervisor: not armed")
+        report = _newest_report(directory)
+        if report:
+            _say(f"Newest report: {report}")
+        return 1 if problem else 0
+    terminal = state["phase"] == "suspend-failed"
+    _say(f"Supervisor: {'disarmed' if terminal else 'armed'} (phase {state['phase']})")
+    dry = "yes" if state.get("dry_run") else "no"
+    _say(f"Quiet: {state.get('quiet_minutes')} min, grace: {state.get('grace_seconds')} s, dry run: {dry}")
+    for line in _describe_workers(state):
+        _say(line)
+    if state.get("error"):
+        _say(f"Error: {state['error']}")
+    report = state.get("report_path") or _newest_report(directory)
+    if report:
+        _say(f"Report: {report}")
+    return 1 if problem else 0
+
+
+def _cancel(
+    *,
+    run: Runner = _run,
+    clock: Callable[[], float] = time.monotonic,
+    wall_clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
+    proc_root: Path = Path("/proc"),
+    env: Mapping[str, str] | None = None,
+    platform: str = sys.platform,
+) -> int:
+    """Disarm: revoke the verified run, kill only its session and confirm the exit.
+
+    Returns:
+        0 on confirmed cancellation or absence; 1 when too late, ambiguous or unconfirmed.
+    """
+    if platform != "linux":
+        _say("Supervisor: not armed")
+        return 0
+    directory = state_dir(env)
+    with _locked(directory):
+        try:
+            state = _load_state(directory)
+        except (OSError, ValueError) as exc:
+            _complain(f"unreadable supervision state, nothing cancelled: {exc}")
+            return 1
+        rows = _list_sessions(run)
+        if state is None:
+            if rows is None:
+                _complain("unknown: tmux probe inconclusive")
+                return 1
+            if any(row[1] == SESSION_NAME for row in rows):
+                _complain(f"a {SESSION_NAME} session exists without state; not killing an unverified session")
+                return 1
+            _say("Supervisor: not armed")
+            return 0
+        verdict = _probe(state, rows, proc_root)
+        if state["phase"] == "suspend-failed":
+            if verdict in ("owned", "dead"):
+                _kill_session(run, str(state["session_id"]))
+            _remove_state(directory)
+            _say("Cleared the failed suspend record")
+            return 0
+        if verdict in ("unknown", "ambiguous"):
+            _complain(f"cannot verify the watcher ({verdict}); state left intact")
+            return 1
+        if state["phase"] == "suspending" and verdict == "owned":
+            _complain("too late to cancel: the suspend has already been dispatched")
+            return 1
+        if verdict == "absent":
+            _remove_state(directory)
+            _say("Supervisor cancelled: the watcher was already gone")
+            return 0
+        failure = _revoke(directory, state, verdict, run=run, proc_root=proc_root, wall_clock=wall_clock)
+    if failure is None and not _confirm_exit(directory, state, run=run, clock=clock, sleep=sleep, proc_root=proc_root):
+        failure = "watcher exit unconfirmed; run stays revoked"
+    if failure is not None:
+        _complain(failure)
+        return 1
+    _say("Supervisor cancelled")
+    return 0

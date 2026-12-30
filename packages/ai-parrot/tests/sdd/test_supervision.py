@@ -1,10 +1,11 @@
 """Isolated tests for SDD worker supervision."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 import pytest
 from parrot.sdd.scripts import supervision, worktree_status
 
@@ -539,9 +540,7 @@ def test_worker_report_brief_index_fallback(
     """A brief worktree uses only its own index, never another brief merged into the tree."""
     write_brief(tmp_path, "add-thing", "abc123", index)
     write_brief(tmp_path, "thing", "zzz999", brief_index("thing", "done"))
-    stub_discovery(
-        monkeypatch, [worktree_report(tmp_path, flow_type="non-sdd", branch="fix-abc123-add-thing")]
-    )
+    stub_discovery(monkeypatch, [worktree_report(tmp_path, flow_type="non-sdd", branch="fix-abc123-add-thing")])
 
     assert report_for(fake_run, tmp_path)["verdict"] == verdict
 
@@ -551,9 +550,7 @@ def test_worker_report_without_matching_brief_is_unknown(
 ) -> None:
     """A finished brief of another branch never supplies a verdict; unknown health is not clean."""
     write_brief(tmp_path, "thing", "zzz999", brief_index("thing", "done"))
-    other = worktree_report(
-        tmp_path, flow_type="non-sdd", branch="fix-abc123-add-thing", dirty_unknown=True
-    )
+    other = worktree_report(tmp_path, flow_type="non-sdd", branch="fix-abc123-add-thing", dirty_unknown=True)
     stub_discovery(monkeypatch, [other])
 
     report = report_for(fake_run, tmp_path)
@@ -610,9 +607,7 @@ def test_worker_report_captures_only_the_sampled_pane(
     assert report["presence"] == "live"
 
 
-def test_worker_report_captures_a_dead_pane(
-    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_worker_report_captures_a_dead_pane(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A retained failed pane still shows its output; a failed capture is explicit."""
     stub_discovery(monkeypatch, [])
     dead = supervision.WorkerSample("$1", "sdd-a", tmp_path, {}, ("%1", "%2"))
@@ -629,9 +624,7 @@ def test_worker_report_captures_a_dead_pane(
     assert report["last_lines"] == {"%1": ["Traceback"], "%2": "unavailable"}
 
 
-def test_vanished_workers_remain_in_report(
-    fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_vanished_workers_remain_in_report(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """History survives the last worker's exit; one discovery per repository per report."""
     first, second = tmp_path / "a", tmp_path / "b"
     scanned = stub_discovery(
@@ -703,3 +696,513 @@ def test_report_failure_prevents_suspend(
 
     assert list(tmp_path.iterdir()) == []
     assert supervision.SUSPEND_COMMAND not in fake_run.calls
+
+
+WATCHER_PID = 4242
+CAN_SUSPEND = supervision._CAN_SUSPEND
+
+
+class FakeClock:
+    """Monotonic clock advanced only by the fake sleep, which also runs one scripted event per call."""
+
+    def __init__(self) -> None:
+        """Start at zero with no events."""
+        self.now = 0.0
+        self.events: list[Callable[[], object]] = []
+
+    def __call__(self) -> float:
+        """Return the fake time."""
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        """Advance time, then run the next event. The control lock must be free while sleeping."""
+        self.now += seconds
+        if self.events:
+            self.events.pop(0)()
+
+
+class Host:
+    """Strict stateful double of tmux, logind and proc for the control operations."""
+
+    def __init__(self, root: Path) -> None:
+        """One live worker, no watcher."""
+        self.proc = root / "proc"
+        self.env = {
+            "HOME": str(root / "home"),
+            "XDG_STATE_HOME": str(root / "state"),
+            "PATH": "/usr/bin",
+            "DISPLAY": "",
+        }
+        self.calls: list[tuple[str, ...]] = []
+        self.workers = [pane_row("$1", "sdd-feat-a", "%1")]
+        self.sessions: dict[str, list[str]] = {}
+        self.killed: list[str] = []
+        self.created: list[tuple[str, ...]] = []
+        self.clock = FakeClock()
+        self.can_suspend = 's "yes"\n'
+        self.broken: set[str] = set()
+        write_proc(self.proc, 100, start=5000)
+
+    @property
+    def directory(self) -> Path:
+        """The private state directory."""
+        return supervision.state_dir(self.env)
+
+    def state(self) -> dict | None:
+        """Read the published state."""
+        path = self.directory / "state.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def add_watcher(self, session_id: str = "$9", pane_id: str = "%9", pid: int = WATCHER_PID) -> None:
+        """Start a watcher pane and its proc entry."""
+        self.sessions[session_id] = [session_id, "parrot-supervision", pane_id, "0", str(pid)]
+        write_proc(self.proc, pid, start=7000)
+        (self.proc / str(pid) / "cmdline").write_bytes(b"python\0-m\0parrot.sdd.scripts.supervision\0watch\0")
+
+    def end(self, session_id: str) -> None:
+        """Remove a session and its process."""
+        row = self.sessions.pop(session_id)
+        shutil.rmtree(self.proc / row[4])
+
+    def __call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        """Answer exactly the known commands."""
+        argv = tuple(argv)
+        self.calls.append(argv)
+        code, out, err = 0, "", ""
+        if argv == CAN_SUSPEND:
+            out = self.can_suspend
+        elif argv == LIST_ARGV:
+            out = "".join(f"{row}\n" for row in self.workers)
+        elif argv == supervision._LIST_SESSIONS:
+            if "list" in self.broken:
+                code, err = 1, "server exited unexpectedly"
+            elif not self.sessions:
+                code, err = 1, "no server running on /tmp/tmux-1000/default"
+            else:
+                out = "".join("\t".join(row) + "\n" for row in self.sessions.values())
+        elif argv[:5] == (*supervision._TMUX, "new-session"):
+            self.created.append(argv)
+            self.add_watcher()
+            out = "$9\t%9\n"
+        elif argv[:5] == (*supervision._TMUX, "kill-session") and argv[5] == "-t":
+            if "kill" in self.broken:
+                code = 1
+            else:
+                self.killed.append(argv[6])
+                self.end(argv[6])
+        else:
+            raise AssertionError(f"unexpected argv {argv!r}")
+        return subprocess.CompletedProcess(list(argv), code, out, err)
+
+    def arm(self, **options: object) -> int:
+        """Arm with test doubles."""
+        values: dict = {"quiet_minutes": 30.0, "grace_seconds": 120.0, "dry_run": False}
+        values.update(options)
+        return supervision._arm(
+            run=self,
+            clock=self.clock,
+            wall_clock=lambda: 0.0,
+            sleep=self.clock.sleep,
+            proc_root=self.proc,
+            env=self.env,
+            platform=values.pop("platform", "linux"),
+            **values,
+        )
+
+    def claim(self, *, pid: int = WATCHER_PID, **options: object) -> object:
+        """Claim as the child would, with the run ID arm forwarded."""
+        values: dict = {"quiet_minutes": 30.0, "grace_seconds": 120.0, "dry_run": False}
+        values.update(options)
+        env = values.pop("env", None)
+        if env is None:
+            state = self.state()
+            env = {**self.env, supervision._RUN_ID_ENV: state["run_id"] if state else "none"}
+        return supervision._claim(
+            run=self, wall_clock=lambda: 0.0, proc_root=self.proc, env=env, platform="linux", pid=pid, **values
+        )
+
+    def watching(self) -> str:
+        """Arm with a child that acknowledges, and return the run ID."""
+        self.clock.events.append(self.claim)
+        assert self.arm() == 0
+        return self.state()["run_id"]
+
+    def cancel(self) -> int:
+        """Cancel with test doubles."""
+        return supervision._cancel(
+            run=self,
+            clock=self.clock,
+            wall_clock=lambda: 0.0,
+            sleep=self.clock.sleep,
+            proc_root=self.proc,
+            env=self.env,
+            platform="linux",
+        )
+
+    def status(self, *, as_json: bool = False) -> int:
+        """Read status with test doubles."""
+        return supervision._status(as_json=as_json, run=self, proc_root=self.proc, env=self.env, platform="linux")
+
+    def dispatch(self, run_id: str) -> bool:
+        """Ask for dispatch permission as the watcher."""
+        return supervision._begin_dispatch(self.directory, run_id, run=self, wall_clock=lambda: 0.0, pid=WATCHER_PID)
+
+
+@pytest.fixture
+def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Host:
+    """A Linux host with every tool present."""
+    monkeypatch.setattr(supervision.shutil, "which", lambda tool, path=None: f"/usr/bin/{tool}")
+    return Host(tmp_path)
+
+
+@pytest.mark.parametrize("marker", supervision.WORKER_MARKERS)
+def test_preflight_refuses_worker_markers(host: Host, marker: str) -> None:
+    """Each marker alone, even empty, refuses both arm and watch before any subprocess."""
+    host.env[marker] = ""
+    assert host.arm() == 2
+    assert host.claim(env={**host.env, supervision._RUN_ID_ENV: "x"}) is None
+    assert host.calls == []
+    assert not Path(host.env["XDG_STATE_HOME"]).exists()
+
+
+@pytest.mark.parametrize("failure", ["platform", "tmux", "systemctl", "busctl", "logind", "probe"])
+def test_preflight_refusals(host: Host, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """Non-Linux, a missing binary and unavailable logind refuse without launching."""
+    monkeypatch.setattr(
+        supervision.shutil, "which", lambda tool, path=None: None if tool == failure else f"/usr/bin/{tool}"
+    )
+    if failure == "logind":
+        host.can_suspend = 's "challenge"\n'
+
+    def run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if failure == "probe":
+            raise subprocess.TimeoutExpired(argv, 10)
+        return host(argv)
+
+    platform = "darwin" if failure == "platform" else "linux"
+    assert supervision.preflight(run, env=host.env, platform=platform) is not None
+    if failure != "probe":
+        assert host.arm(platform=platform) == 2
+    assert host.created == []
+
+
+@pytest.mark.parametrize("case", ["collision", "no-worker", "dead-worker", "bad-poll", "unknown", "owner", "corrupt"])
+def test_arm_refuses_when_armed_or_no_workers(host: Host, case: str) -> None:
+    """Exit 2 and no session started."""
+    if case == "collision":
+        host.add_watcher()
+    elif case == "no-worker":
+        host.workers = []
+    elif case == "dead-worker":
+        host.workers = [pane_row("$1", "sdd-feat-a", "%1", dead="1", pid="")]
+    elif case == "bad-poll":
+        host.workers = ["garbage"]
+    elif case == "unknown":
+        host.broken.add("list")
+    elif case == "owner":
+        host.watching()
+        host.sessions["$9"][1] = "renamed"
+        host.created.clear()
+    else:
+        (host.directory / "state.json").write_text("{not json")
+    assert host.arm() == 2
+    assert host.created == []
+    assert host.killed == []
+
+
+@pytest.mark.parametrize(
+    ("quiet", "grace"),
+    [
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (float("nan"), 1.0),
+        (float("inf"), 1.0),
+        (1.0, -1.0),
+        (1.0, float("nan")),
+        (1.0, float("inf")),
+    ],
+)
+def test_invalid_durations(host: Host, quiet: float, grace: float) -> None:
+    """Both launch paths reject bad durations before any side effect."""
+    assert host.arm(quiet_minutes=quiet, grace_seconds=grace) == 2
+    env = {**host.env, supervision._RUN_ID_ENV: "x"}
+    assert host.claim(quiet_minutes=quiet, grace_seconds=grace, env=env) is None
+    assert host.calls == []
+    assert not Path(host.env["XDG_STATE_HOME"]).exists()
+
+
+@pytest.mark.parametrize(
+    "case", ["direct", "wrong-run", "wrong-pid", "options", "duplicate", "no-worker", "cancelling"]
+)
+def test_watch_requires_owned_launch(host: Host, case: str) -> None:
+    """Unauthorized, replayed or unfit claims change no state and never dispatch."""
+    attempts: list[object] = []
+
+    def child() -> None:
+        options: dict = {}
+        if case == "direct":
+            options["env"] = dict(host.env)
+        elif case == "wrong-run":
+            options["env"] = {**host.env, supervision._RUN_ID_ENV: "stale"}
+        elif case == "wrong-pid":
+            options["pid"] = WATCHER_PID + 1
+        elif case == "options":
+            options["dry_run"] = True
+        elif case == "no-worker":
+            host.workers = []
+        elif case == "cancelling":
+            state = host.state()
+            state["phase"] = "cancelling"
+            (host.directory / "state.json").write_text(json.dumps(state))
+        elif case == "duplicate":
+            assert host.claim() is not None
+        before = (host.directory / "state.json").read_bytes()
+        attempts.append(host.claim(**options))
+        assert (host.directory / "state.json").read_bytes() == before
+
+    host.clock.events.append(child)
+    host.arm()
+    assert attempts == [None]
+    assert supervision.SUSPEND_COMMAND not in host.calls
+
+
+def test_arm_handshake(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fresh state, forwarded environment, private files, and success output only after the acknowledgement."""
+    stale = host.directory / "report-19700101T000000000000Z.md"
+    stale.write_text("old")
+
+    def child() -> None:
+        assert host.state()["phase"] == "starting"
+        assert "Supervisor armed" not in capsys.readouterr().out
+        assert host.claim() is None
+
+    host.clock.events.append(child)
+    assert host.arm(dry_run=True) == 1  # the child claims without --dry-run, so it is refused
+    assert host.killed == ["$9"]
+    assert host.state() is None
+
+    host.clock.events.append(host.claim)
+    assert host.arm() == 0
+    out = capsys.readouterr().out
+    for expected in ("sdd-feat-a", "30 min", "120 s", str(host.directory), "parrot sdd supervision cancel"):
+        assert expected in out
+    argv = host.created[-1]
+    assert argv[:4] == ("tmux", "-u", "-L", "default")
+    state = host.state()
+    forwarded = [argv[i + 1] for i, item in enumerate(argv) if item == "-e"]
+    assert f"XDG_STATE_HOME={host.env['XDG_STATE_HOME']}" in forwarded
+    assert f"PARROT_SUPERVISION_RUN_ID={state['run_id']}" in forwarded
+    assert "DISPLAY=" in forwarded and "PATH=/usr/bin" in forwarded
+    assert argv[argv.index("watch") - 2 : argv.index("watch")] == ("-m", "parrot.sdd.scripts.supervision")
+    assert (state["phase"], state["pid"], state["session_id"], state["pane_id"]) == ("watching", 4242, "$9", "%9")
+    assert host.directory.stat().st_mode & 0o777 == 0o700
+    for name in ("state.json", "control.lock"):
+        assert (host.directory / name).stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("death", ["timeout", "exit"])
+def test_arm_cleans_up_only_its_launch(host: Host, death: str) -> None:
+    """Silent or exiting children are revoked; unrelated sessions stay."""
+    host.sessions["$2"] = ["$2", "sdd-feat-a", "%1", "0", "100"]
+    if death == "exit":
+        host.clock.events.append(lambda: host.end("$9"))
+    assert host.arm() == 1
+    assert host.killed == ([] if death == "exit" else ["$9"])
+    assert list(host.sessions) == ["$2"]
+    assert host.state() is None
+    assert host.clock.now <= 11.0
+
+
+def test_concurrent_arms_have_one_owner(host: Host) -> None:
+    """Two threads racing on the stable lock start exactly one watcher."""
+    results: list[int] = []
+    barrier = threading.Barrier(2)
+
+    def arm() -> None:
+        barrier.wait()
+        results.append(
+            supervision._arm(
+                quiet_minutes=30.0,
+                grace_seconds=0.0,
+                dry_run=False,
+                run=host,
+                sleep=lambda seconds: host.claim(grace_seconds=0.0),
+                proc_root=host.proc,
+                env=host.env,
+                platform="linux",
+            )
+        )
+
+    threads = [threading.Thread(target=arm) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert sorted(results) == [0, 2]
+    assert len(host.created) == 1
+
+
+def test_cancel_serializes_with_dispatch(host: Host) -> None:
+    """Cancel first prevents dispatch and writes; dispatch first makes cancel too late."""
+    run_id = host.watching()
+    directory = host.directory
+    assert supervision._publish(directory, run_id, phase="grace") is True
+    assert host.cancel() == 0
+    assert host.killed == ["$9"]
+    assert host.dispatch(run_id) is False
+    assert supervision._publish(directory, run_id, phase="watching") is False
+    assert supervision._finish(directory, run_id) is False
+    assert supervision._fail_suspend(directory, run_id, "x") is False
+    assert host.state() is None
+
+    run_id = host.watching()
+    assert host.dispatch(run_id) is True
+    assert host.dispatch(run_id) is False
+    assert supervision._publish(directory, run_id, phase="watching") is False
+    assert host.cancel() == 1
+    assert host.state()["phase"] == "suspending"
+    assert host.killed == ["$9"]
+    assert supervision._finish(directory, run_id) is True
+    assert host.state() is None
+
+
+def test_cancel_during_startup(host: Host) -> None:
+    """A launch cancelled before its child claims cannot be claimed, and arm reports failure."""
+    claims: list[object] = []
+
+    def interrupt() -> None:
+        env = {**host.env, supervision._RUN_ID_ENV: host.state()["run_id"]}
+        assert host.cancel() == 0
+        claims.append(host.claim(env=env))
+
+    host.clock.events.append(interrupt)
+    assert host.arm() == 1
+    assert claims == [None]
+    assert host.state() is None
+    assert host.killed == ["$9"]
+
+
+@pytest.mark.parametrize("failure", ["kill", "unconfirmed", "renamed", "replaced", "unknown", "stateless"])
+def test_cancel_refuses_unverified(host: Host, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """Kill failures, unconfirmed exits and ambiguous ownership return 1 and kill nothing unrelated."""
+    run_id = host.watching()
+    if failure == "kill":
+        host.broken.add("kill")
+    elif failure == "unconfirmed":
+        monkeypatch.setattr(host, "end", lambda session_id: None)
+    elif failure == "renamed":
+        host.sessions["$9"][1] = "mine-now"
+    elif failure == "replaced":
+        host.sessions = {"$4": ["$4", "parrot-supervision", "%4", "0", "555"]}
+    elif failure == "unknown":
+        host.broken.add("list")
+    else:
+        (host.directory / "state.json").unlink()
+
+    assert host.cancel() == 1
+    if failure in ("kill", "unconfirmed"):
+        assert host.state()["phase"] == "cancelling"
+        assert host.dispatch(run_id) is False
+    else:
+        assert host.killed == []
+        if failure != "stateless":
+            assert host.state()["phase"] == "watching"
+    if failure == "kill":  # a retry completes the cleanup
+        host.broken.clear()
+        assert host.cancel() == 0
+        assert host.state() is None
+
+
+def test_dispatch_needs_a_live_pane(host: Host) -> None:
+    """An inconclusive pane probe at the deadline aborts instead of dispatching."""
+    run_id = host.watching()
+    host.broken.add("list")
+    assert host.dispatch(run_id) is False
+    assert host.state()["phase"] == "watching"
+
+
+def test_status_and_cancel_handle_stale_state(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """Stale state is removed only on confirmed exit; an uncertain probe keeps it."""
+    assert host.status(as_json=True) == 0
+    assert capsys.readouterr().out == "null\n"
+    assert host.cancel() == 0
+
+    host.watching()
+    capsys.readouterr()
+    assert host.status() == 0
+    out = capsys.readouterr().out
+    assert "phase watching" in out and "sdd-feat-a ($1): live" in out and "last signal none" in out
+
+    host.broken.add("list")
+    for as_json in (False, True):
+        assert host.status(as_json=as_json) == 1
+        assert host.state() is not None
+    host.broken.clear()
+
+    host.end("$9")
+    capsys.readouterr()
+    assert host.status(as_json=True) == 0
+    assert capsys.readouterr().out == "null\n"
+    assert host.state() is None
+
+    host.watching()
+    host.end("$9")
+    assert host.cancel() == 0
+    assert host.state() is None
+
+    host.watching()
+    host.sessions["$9"][3] = "1"  # retained dead pane
+    assert host.status() == 0
+    assert host.state() is None and host.sessions == {}
+
+
+def test_failed_suspend_survives_status(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """Reads keep the evidence; cancel clears it and a rearm replaces it."""
+    run_id = host.watching()
+    report = str(host.directory / "report-x.md")
+    assert supervision._publish(host.directory, run_id, report_path=report)
+    assert host.dispatch(run_id)
+    assert supervision._fail_suspend(host.directory, run_id, "Access denied")
+    host.end("$9")
+    capsys.readouterr()
+
+    for as_json in (False, True, False, True):
+        assert host.status(as_json=as_json) == 0
+        out = capsys.readouterr().out
+        assert "suspend-failed" in out and "Access denied" in out and report in out
+
+    assert host.arm() == 1  # the old record cannot acknowledge the silent new child
+    assert host.state() is None
+
+    run_id = host.watching()
+    assert host.state()["error"] is None
+    assert host.dispatch(run_id)
+    assert supervision._fail_suspend(host.directory, run_id, "again")
+    host.end("$9")
+    assert host.cancel() == 0
+    assert host.state() is None
+
+
+def test_state_dir_fallback_and_symlink(tmp_path: Path) -> None:
+    """A relative XDG_STATE_HOME is ignored; a symlinked state directory is refused."""
+    env = {"HOME": str(tmp_path), "XDG_STATE_HOME": "relative"}
+    assert supervision.state_dir(env) == tmp_path / ".local" / "state" / "parrot-sdd" / "supervision"
+    (tmp_path / "x" / "parrot-sdd").mkdir(parents=True)
+    (tmp_path / "x" / "parrot-sdd" / "supervision").symlink_to(tmp_path)
+    with pytest.raises(OSError):
+        supervision.state_dir({"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "x")})
+
+
+@pytest.mark.parametrize(("key", "value"), [("session_id", "sdd-feat-a"), ("pane_id", "$1"), ("pid", True)])
+def test_tampered_state_is_never_targeted(host: Host, key: str, value: object) -> None:
+    """A state file naming anything but tmux IDs and a PID is rejected before any kill."""
+    host.watching()
+    state = host.state()
+    state[key] = value
+    (host.directory / "state.json").write_text(json.dumps(state))
+
+    assert host.cancel() == 1
+    assert host.status() == 1
+    assert host.arm() == 2
+    assert host.killed == []
+    assert host.state() == state
