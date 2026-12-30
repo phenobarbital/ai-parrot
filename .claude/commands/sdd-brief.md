@@ -122,13 +122,46 @@ Ask at most five questions, as one batch, and only for decisions that research
 could not settle. With `--no-interview`, do not ask; record each unresolved
 decision beneath `## Assumptions` in the draft instead.
 
+### Private files
+
+Resolve these roots on entry, on resume and in each independent shell that uses them.
+
+```bash
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+```
+
+Before each write or move, check every selected path, including the final file.
+Reject traversal, symlinks (including dangling links) and non-directory parents.
+For research use `owner="$PRIMARY"` and for scratch use `owner="$CHECKOUT"`.
+Require an owner-relative path under the corresponding root, a successful
+`git -C "$owner" check-ignore -q -- "$relative"` and a successful
+`git -C "$owner" --literal-pathspecs ls-files -- "$relative"` with **empty** output.
+Stop on unsafe paths or Git failure and report the path without its contents.
+
+Keep resume, handoff and audit evidence in `$RESEARCH` from the start. Only disposable
+inputs may use `$SCRATCH/<run-id>/`. Create each new run with exclusive `mkdir` after
+checking its parents. The operator cleans scratch. Never copy a scratch tree, depend
+on it for resume, stage private files, send them to logs or upload them to CI.
+Restate technical facts in public documents without customer names, email addresses
+or data rows. Private paths are optional local audit information only.
+
+For both plan and draft modes create `$RESEARCH/.brief/<slug>-<RUN_ID>/` once.
+Keep the plan, source and resumable files together. Pass the exact run directory
+to the next session and reopen it from any checkout after rechecking the paths.
+Only stale intake runs are pruned automatically. The operator removes old briefs.
+Render only approved, sanitized content into the tracked worktree files below.
+
 ### 7b. Plan Lane (`--plan`)
 
 Only with `--plan`; otherwise continue at step 8. This lane has no size or severity limit: whoever passes the flag
 owns that call. Until the approval below, write nothing outside the git-ignored staging directory and provision
 no worktree.
 
-1. **Stage the plan.** Render `sdd/templates/plan.md` to `sdd/state/.brief/<slug>-<RUN_ID>/plan.md` (this replaces
+1. **Stage the plan.** Render `sdd/templates/plan.md` to `$RESEARCH/.brief/<slug>-<RUN_ID>/plan.md` (this replaces
    step 8). Number the requirements; each step cites the ones it serves and ends with a **Demo:** line naming an
    observable check. Someone who has not seen this conversation must be able to implement the change from the plan
    alone. Print the whole plan.
@@ -179,7 +212,7 @@ no worktree.
 Stage the validated draft at:
 
 ```text
-sdd/state/.brief/<slug>-<RUN_ID>/
+$RESEARCH/.brief/<slug>-<RUN_ID>/
 ```
 
 This location is git-ignored. It is staging only: do not write the committed
