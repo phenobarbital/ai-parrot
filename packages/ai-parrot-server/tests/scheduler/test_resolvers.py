@@ -136,6 +136,30 @@ async def test_crew_resolver_awaits_get_crew() -> None:
     assert await CrewResolver(TargetRegistry(), lambda: None).resolve("c") is None
 
 
+class TenantBotManager(StubBotManager):
+    """Keeps crews per tenant like ``BotManager``: no tenant means ``global``."""
+
+    async def get_crew(self, name: str, as_new: bool = False, tenant: str | None = None):
+        return self._crews.get((tenant or "global", name), (None, None))
+
+
+@pytest.mark.asyncio
+async def test_crew_resolver_uses_tenant() -> None:
+    crews = {
+        ("acme", "sales"): (object(), SimpleNamespace(crew_id="acme-1")),
+        ("global", "sales"): (object(), SimpleNamespace(crew_id="global-1")),
+        ("acme", "private"): (object(), SimpleNamespace(crew_id="acme-2")),
+    }
+    resolver = CrewResolver(TargetRegistry(), lambda: TenantBotManager(crews=crews))
+
+    acme = await resolver.resolve("sales", tenant="acme")
+    assert acme is crews[("acme", "sales")][0]
+    assert resolver.derive_target_id(acme) == "acme-1"
+    assert await resolver.resolve("sales") is crews[("global", "sales")][0]
+    assert await resolver.resolve("private") is None
+    assert await resolver.resolve("sales", tenant="other") is None
+
+
 class Crew:
     async def run_flow(self, initial_task: str) -> None: ...
     async def run_loop(self, initial_task: str) -> None: ...

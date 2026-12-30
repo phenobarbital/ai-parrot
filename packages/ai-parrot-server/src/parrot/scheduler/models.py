@@ -35,7 +35,7 @@ class ServiceSchedule(Model):
         target_kind VARCHAR NOT NULL,                 -- agent | crew | service
         target_name VARCHAR NOT NULL,
         target_id VARCHAR,
-        tenant VARCHAR,                               -- reserved; enforcement is §8 Q1
+        tenant VARCHAR,                               -- crew lookups use it; NULL means the default tenant
         prompt TEXT,
         method_name VARCHAR,
         schedule_type VARCHAR NOT NULL,

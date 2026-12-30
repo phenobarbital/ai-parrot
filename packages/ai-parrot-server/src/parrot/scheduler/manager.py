@@ -293,7 +293,7 @@ class AgentResolver:
         self._registry = registry
         self._bot_manager_getter = bot_manager_getter
 
-    async def resolve(self, name: str, *, target_id: str | None = None) -> Any | None:
+    async def resolve(self, name: str, *, target_id: str | None = None, tenant: str | None = None) -> Any | None:
         """Resolve an agent by name; never touches the BotManager's private bot map."""
         registered = self._registry.get(name, kind=self.kind)
         if registered is not None:
@@ -340,7 +340,7 @@ _CREW_PROMPT_MAP = {
 
 
 class CrewResolver:
-    """``crew`` kind: ``await bot_manager.get_crew(name)`` (async)."""
+    """``crew`` kind: ``await bot_manager.get_crew(name, tenant=...)`` (async)."""
 
     kind: str = "crew"
 
@@ -349,15 +349,18 @@ class CrewResolver:
         self._bot_manager_getter = bot_manager_getter
         self._definitions: dict[int, Any] = {}
 
-    async def resolve(self, name: str, *, target_id: str | None = None) -> Any | None:
-        """Resolve a crew by name and remember its definition for :meth:`derive_target_id`."""
+    async def resolve(self, name: str, *, target_id: str | None = None, tenant: str | None = None) -> Any | None:
+        """Resolve a crew by name within ``tenant`` (``None``: the default tenant).
+
+        The definition is remembered for :meth:`derive_target_id`.
+        """
         registered = self._registry.get(name, kind=self.kind)
         if registered is not None:
             return registered
         bot_manager = self._bot_manager_getter()
         if not bot_manager:
             return None
-        entry = await bot_manager.get_crew(name)
+        entry = await bot_manager.get_crew(name, tenant=tenant)
         if not entry:
             return None
         crew, crew_def = entry[0], entry[1]
