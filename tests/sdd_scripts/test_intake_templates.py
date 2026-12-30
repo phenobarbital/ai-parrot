@@ -231,3 +231,16 @@ def test_existing_state_files_still_validate(state_schema: dict) -> None:
 
     old_validator.validate(synthetic_state)
     new_validator.validate(synthetic_state)
+
+
+def test_intake_moves_preserve_collisions() -> None:
+    """Both the pending rename and feature handoff must stop on skipped moves."""
+    procedure = (_TPL / "intake.procedure.md").read_text(encoding="utf-8")
+    moves = [line for line in procedure.splitlines() if "mv " in line]
+    assert len(moves) == 2
+    for target, line in zip(("CONFIRMED_STAGE", "FINAL"), moves, strict=True):
+        assert f'if ! mv -nT --no-copy -- "$STAGE" "${target}"' in line
+        assert '|| [ -e "$STAGE" ]' in line
+        failure, success = procedure.split(line, 1)[1].split("fi\n", 1)
+        assert "exit 1" in failure
+        assert success.startswith(f'STAGE="${target}"')

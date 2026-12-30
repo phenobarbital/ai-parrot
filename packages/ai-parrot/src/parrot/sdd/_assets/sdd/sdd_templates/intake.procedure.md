@@ -45,7 +45,8 @@ for path in "$PRIMARY/.parrot" "$RESEARCH" "$RESEARCH/.intake"; do
   fi
 done
 for relative in .parrot/research .parrot/research/.intake; do
-  if git -C "$PRIMARY" ls-files --error-unmatch -- "$relative" >/dev/null 2>&1; then
+  tracked=$(git -C "$PRIMARY" --literal-pathspecs ls-files -- "$relative") || exit 1
+  if [ -n "$tracked" ]; then
     echo "refusing tracked research path: $relative" >&2
     exit 1
   fi
@@ -55,13 +56,13 @@ for relative in .parrot/research .parrot/research/.intake; do
   fi
 done
 
-mkdir -p "$RESEARCH/.intake"
+mkdir -p "$RESEARCH/.intake" || exit 1
 STAGE="$RESEARCH/.intake/_pending-${RUN_ID}"
 if [ -e "$STAGE" ] || [ -L "$STAGE" ]; then
   echo "intake staging directory already exists: $STAGE" >&2
   exit 1
 fi
-mkdir "$STAGE"
+mkdir "$STAGE" || exit 1
 ```
 
 The shared research root and its intake directory are **git-ignored** and must be
@@ -69,17 +70,30 @@ untracked. Do not use `$SCRATCH` for intake state: it is disposable checkout-loc
 scratch, while the handoff and audit evidence must be retained in `$RESEARCH` from
 the start.
 
-Once the slug is confirmed, rename only this run without replacement, then update
-`feature_slug` and `source.raw_path` to the confirmed path:
+Before every write, resume or rename, repeat the checks above for the selected run,
+each destination and its parents. Refuse traversal, symlinks (including dangling
+links), non-directory parents, tracked or unignored targets and failed Git checks.
+Require a direct child of the shared intake directory with the selected run ID.
+Restore that ID and the selected basename in each new shell. Use only a single
+validated path component for each placeholder. If GNU no-replace moves are
+unavailable, stop and preserve both sides.
+
+Once the slug is confirmed, rename only this run. Update `feature_slug` and
+`source.raw_path` only after success.
 
 ```bash
-CONFIRMED_STAGE="$RESEARCH/.intake/<slug>-${RUN_ID}"
-if [ -e "$CONFIRMED_STAGE" ] || [ -L "$CONFIRMED_STAGE" ]; then
-  echo "intake staging destination already exists; leaving pending run in place: $CONFIRMED_STAGE" >&2
-else
-  mv -T -- "$STAGE" "$CONFIRMED_STAGE"
-  STAGE="$CONFIRMED_STAGE"
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+STAGE="$RESEARCH/.intake/_pending-${RUN_ID:?missing intake run ID}"
+CONFIRMED_STAGE="$RESEARCH/.intake/<slug>-$RUN_ID"
+if ! mv -nT --no-copy -- "$STAGE" "$CONFIRMED_STAGE" || [ -e "$STAGE" ] || [ -L "$STAGE" ]; then
+  echo "intake move failed or destination exists; preserving both paths: $CONFIRMED_STAGE" >&2
+  exit 1
 fi
+STAGE="$CONFIRMED_STAGE"
 ```
 
 Initialize `intake.json` with phase `started`:
@@ -373,31 +387,28 @@ Reserve the FEAT-ID as usual via `parrot.sdd.scripts.reserve_ids`. Write the res
 
 ### 5f. §6 promote and commit
 
-Promote the staging directory:
+Promote only the selected run once, as part of `/sdd-spec` §6. Apply §1 checks
+to both paths and use the exact basename selected on creation or resume.
+
 ```bash
-# Move just this run into the shared feature directory, never copy or replace.
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+STAGE="$RESEARCH/.intake/<selected-run-basename>"
 FINAL="$RESEARCH/<FEAT-ID>/intake"
-if [ -L "$RESEARCH" ] || [ -L "$RESEARCH/.intake" ] || [ -L "$STAGE" ] || \
-   [ -L "$RESEARCH/<FEAT-ID>" ] || [ -L "$FINAL" ]; then
-  echo "refusing symlinked intake destination: $FINAL" >&2
+mkdir -p "$RESEARCH/<FEAT-ID>" || exit 1
+if ! mv -nT --no-copy -- "$STAGE" "$FINAL" || [ -e "$STAGE" ] || [ -L "$STAGE" ]; then
+  echo "intake move failed or destination exists; preserving both paths: $FINAL" >&2
   exit 1
 fi
-if [ -e "$FINAL" ]; then
-  echo "intake destination already exists; leaving staging run in place: $FINAL" >&2
-else
-  mkdir -p "$RESEARCH/<FEAT-ID>"
-  if [ -e "$FINAL" ] || [ -L "$FINAL" ]; then
-    echo "intake destination appeared during promotion; leaving staging run in place: $FINAL" >&2
-  else
-    mv -T -- "$STAGE" "$FINAL"
-  fi
-fi
+STAGE="$FINAL"
+parrot sdd spec commit-intake "$STAGE/intake.json" --feat-id "<FEAT-ID>" || exit 1
 ```
 
-**No overwrite**: If `.parrot/research/<FEAT-ID>/intake/` already exists, warn and leave the staging directory in place for manual review — never replace either side.
-
-Set `intake.json.phase = "committed"`. The intake remains under the ignored
-shared research root; commit only the tracked spec and other public documents.
+If stamping fails, keep the moved directory for inspection. Commit only the
+public spec and its optional Jira intent. The intake stays in the shared root.
 
 This step is bounded by G5, G7.
 
@@ -426,9 +437,9 @@ Resume directly from `$RESEARCH/.intake`; never reconstruct state from `$SCRATCH
 or require the staging directory to be in the current checkout.
 
 **Selection logic**:
-1. Find the newest `.parrot/research/.intake/<slug>-*/intake.json` for the given slug
-2. Filter to those where `phase` is NOT `committed` and NOT `handed_off`
-3. If no staging dir is given, use the newest matching one
+1. If given a staging directory, validate that exact run against §1.
+2. Otherwise select runs for the given slug, excluding `committed` and `handed_off`.
+3. If several runs qualify, ask for the exact run directory before continuing.
 
 **Validation**:
 - Validate `intake.json` against `sdd/templates/intake.schema.json`
