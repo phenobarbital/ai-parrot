@@ -54,7 +54,7 @@ FEAT-1099 blocks the read in the scheduler's `CrewResolver` only.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:e816a72b0955d4fcab519ed825e12f9a6c8f9bbe1067f372efeaec0b0b91cc67 evaluation_digest=sha256:cd728ed4c5af0ee9cdcc488a526a23eec3ec71f83ee13f8d35b61a18d4ae9501 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:529cb2d2747a3a9dfe84cb756e17546e36d2c1df331c78ea755a91bb504d2bc5 evaluation_digest=sha256:c3f5d1bef643fc16bcd5cf723b8d2230c98515d97f964de02444a266609573f7 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -169,6 +169,7 @@ tests:
 - packages/ai-parrot-server/tests/unit/test_crew_redis_snapshot.py
 - packages/ai-parrot-server/tests/unit/test_crew_redis_legacy_payloads.py
 - packages/ai-parrot-server/tests/unit/test_crew_definition_storage.py
+- packages/ai-parrot-server/tests/unit/test_crew_definition_docs.py
 - packages/ai-parrot-server/tests/manager/test_crew_storage_wiring.py
 - packages/ai-parrot-server/tests/handlers/test_crew_storage_errors.py
 markers: none
@@ -283,7 +284,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:e816a72b0955d4fcab519ed825e12f9a6c8f9bbe1067f372efeaec0b0b91cc67 evaluation_digest=sha256:cd728ed4c5af0ee9cdcc488a526a23eec3ec71f83ee13f8d35b61a18d4ae9501 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:529cb2d2747a3a9dfe84cb756e17546e36d2c1df331c78ea755a91bb504d2bc5 evaluation_digest=sha256:c3f5d1bef643fc16bcd5cf723b8d2230c98515d97f964de02444a266609573f7 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -328,10 +329,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/crew-redis-persistence-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:cd728ed4c5af0ee9cdcc488a526a23eec3ec71f83ee13f8d35b61a18d4ae9501",
+  "evaluation_digest": "sha256:c3f5d1bef643fc16bcd5cf723b8d2230c98515d97f964de02444a266609573f7",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:e816a72b0955d4fcab519ed825e12f9a6c8f9bbe1067f372efeaec0b0b91cc67",
+  "input_digest": "sha256:529cb2d2747a3a9dfe84cb756e17546e36d2c1df331c78ea755a91bb504d2bc5",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",

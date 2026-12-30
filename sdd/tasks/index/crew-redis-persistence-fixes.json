@@ -1,0 +1,114 @@
+{
+  "feature": "crew-redis-persistence-fixes",
+  "feature_id": "FEAT-1100",
+  "spec": "sdd/specs/crew-redis-persistence-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-30T16:31:28+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/unit/test_crew_redis_snapshot.py",
+          "packages/ai-parrot-server/tests/unit/test_crew_redis_legacy_payloads.py",
+          "packages/ai-parrot-server/tests/unit/test_crew_definition_storage.py",
+          "packages/ai-parrot-server/tests/unit/test_crew_definition_docs.py",
+          "packages/ai-parrot-server/tests/manager/test_crew_storage_wiring.py",
+          "packages/ai-parrot-server/tests/handlers/test_crew_storage_errors.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:2807302f0cb38898ecccb4ee1223fcb3dc20737eb0d4448199789951c9e35cdd"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "68fd7eb8e077173383f1fccd48f80625821097cd09ebcf0a30d047767e972f66",
+  "tasks": [
+    {
+      "id": "TASK-6927",
+      "slug": "crew-legacy-key-ownership",
+      "title": "Use a legacy crew key only for the default tenant's own crew",
+      "feature_id": "FEAT-1100",
+      "feature": "crew-redis-persistence-fixes",
+      "spec": "sdd/specs/crew-redis-persistence-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC4",
+        "AC5",
+        "AC6",
+        "AC10"
+      ],
+      "parallel": true,
+      "parallelism_notes": "no dependency; owns packages/ai-parrot-server/src/parrot/handlers/crew/redis_persistence.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6927-crew-legacy-key-ownership.md"
+    },
+    {
+      "id": "TASK-6928",
+      "slug": "crew-name-rule",
+      "title": "Refuse ':' in new crew names",
+      "feature_id": "FEAT-1100",
+      "feature": "crew-redis-persistence-fixes",
+      "spec": "sdd/specs/crew-redis-persistence-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC7",
+        "AC8",
+        "AC10"
+      ],
+      "parallel": true,
+      "parallelism_notes": "no dependency; owns packages/ai-parrot-server/src/parrot/handlers/crew/handler.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6928-crew-name-rule.md"
+    },
+    {
+      "id": "TASK-6929",
+      "slug": "crew-tenant-docs",
+      "title": "Documentation — crew storage and crew API pages",
+      "feature_id": "FEAT-1100",
+      "feature": "crew-redis-persistence-fixes",
+      "spec": "sdd/specs/crew-redis-persistence-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6927",
+        "TASK-6928"
+      ],
+      "acceptance_criteria": [
+        "AC9"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents `_get_owned_legacy` from TASK-6927 and `_crew_name_error` from TASK-6928",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6929-crew-tenant-docs.md"
+    }
+  ]
+}
