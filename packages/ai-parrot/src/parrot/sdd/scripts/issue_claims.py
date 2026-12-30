@@ -21,6 +21,8 @@ _Probe = Literal["active", "inactive", "unknown"]
 _MAX_ANCESTORS = 32
 _TMUX_TIMEOUT = 5
 _CLAIM_REASON_LIMIT = 4096
+#: Inode of the kernel's initial PID namespace (PROC_PID_INIT_INO).
+_INITIAL_PID_NAMESPACE = 0xEFFFFFFC
 
 
 def _storage(repo_root: Path) -> tuple[Path, Path, ClosureStore]:
@@ -101,6 +103,14 @@ def _probe_process(binding: ClaimBinding) -> _Probe:
     return "active" if start == binding.process_start else "unknown"
 
 
+def _in_initial_pid_namespace() -> bool:
+    """Tell whether an unseen PID really means a dead process on this host."""
+    try:
+        return os.stat("/proc/self/ns/pid").st_ino == _INITIAL_PID_NAMESPACE
+    except OSError:
+        return False
+
+
 def _probe_tmux(binding: ClaimBinding) -> _Probe | None:
     """Probe an explicitly bound tmux pane with a bounded argument-array call."""
     if binding.tmux_session is None and binding.tmux_pane is None:
@@ -140,7 +150,8 @@ def _probe_binding(binding: ClaimBinding) -> _Probe:
         return "active"
     if process == "unknown" or pane == "unknown":
         return "unknown"
-    return "inactive"
+    # Any sandbox or container with its own PID namespace cannot prove a host owner is gone.
+    return "inactive" if _in_initial_pid_namespace() else "unknown"
 
 
 def _supervisor_owns(binding: ClaimBinding) -> bool:
@@ -226,7 +237,18 @@ async def bind_claim(*, repo_root: Path, binding: ClaimBinding) -> ClaimBinding:
             }
             if binding.phase not in allowed[previous.phase]:
                 raise ValueError("claim binding lifecycle transition is invalid")
-            if binding.phase == previous.phase and binding.phase != "launch_pending" and binding != previous:
+            # The supervisor of a running claim may name the execution that will close it (a FEAT id).
+            rekeyed = (
+                binding.phase == "running"
+                and binding.model_copy(update={"execution_key": previous.execution_key}) == previous
+                and await asyncio.to_thread(_supervisor_owns, previous)
+            )
+            if (
+                binding.phase == previous.phase
+                and binding.phase != "launch_pending"
+                and binding != previous
+                and not rekeyed
+            ):
                 raise ValueError("claim binding cannot replace another owner in the same phase")
             if binding != previous and not await asyncio.to_thread(_supervisor_owns, previous):
                 # A dead launcher may still have a live child, so launch_pending only yields to its owner.
@@ -333,6 +355,7 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
             state: Literal["active", "inactive", "unknown", "handoff_pending", "closure_pending"] = "handoff_pending"
             release_eligible = False
             observations["binding"] = binding.phase
+            observations["if_the_launch_failed"] = f"{recovery} --reviewed-orphan"
         else:
             probe = await asyncio.to_thread(_probe_binding, binding)
             state = probe
@@ -400,7 +423,7 @@ async def release_claim(
         else:
             if stored is not None and stored.expectation != expected:
                 return GuardedMutationResult(outcome="conflict", event_id=None, detail="binding_reassigned")
-            if stored is not None and stored.phase == "launch_pending":
+            if stored is not None and stored.phase == "launch_pending" and not reviewed_orphan:
                 return GuardedMutationResult(outcome="conflict", event_id=None, detail="handoff_pending")
             probe = await asyncio.to_thread(_probe_binding, stored) if stored is not None else "unknown"
             if probe == "active":

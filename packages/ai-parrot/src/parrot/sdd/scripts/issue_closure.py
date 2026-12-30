@@ -188,6 +188,20 @@ def _prepare_inputs(
     return intent, index, recheck
 
 
+#: Exclusions that leave an issue claimed by nobody who can close it here.
+OWNERSHIP_REASONS = frozenset(
+    {
+        "claim_actor_mismatch",
+        "claim_owner_unverified",
+        "claim_bound_elsewhere",
+        "missing_inline_binding",
+        "inline_claim_actor_mismatch",
+        "inline_binding_mismatch",
+        "inline_claim_changed",
+    }
+)
+
+
 async def _require_claim_owner(
     store: ClosureStore, intent: ClosureIntent, expected: IssueExpectation, issue_id: str, actor: str | None
 ) -> None:

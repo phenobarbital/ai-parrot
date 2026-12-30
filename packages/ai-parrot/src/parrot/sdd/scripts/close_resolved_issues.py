@@ -812,10 +812,16 @@ def _exception_report(action: str, exc: BaseException) -> tuple[dict, int]:
 
 def _receipt_report(action: str, receipt: object) -> tuple[dict, int]:
     """Normalize a coordinator receipt and its operator-facing exit code."""
+    from parrot.sdd.scripts.issue_closure import OWNERSHIP_REASONS
+
     data = receipt.model_dump(mode="json")
     phase = data["phase"]
+    unowned = {issue: why for issue, why in data["issue_results"].items() if why in OWNERSHIP_REASONS}
+    if action == "prepare" and unowned:
+        data["unowned_claims"] = unowned
     if (
-        (action == "prepare" and phase == "superseded")
+        (action == "prepare" and unowned)
+        or (action == "prepare" and phase == "superseded")
         or phase == "blocked"
         or data.get("error_code") in {"closure_conflict", "stale_expectation"}
     ):

@@ -117,6 +117,7 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[_Serv
     monkeypatch.setattr(issue_claims.LedgerService, "from_root", lambda _root: service)
     monkeypatch.setattr(issue_claims, "_probe_process", lambda _binding: "inactive")
     monkeypatch.setattr(issue_claims, "_probe_tmux", lambda _binding: None)
+    monkeypatch.setattr(issue_claims, "_in_initial_pid_namespace", lambda: True)
     return service, store, tmp_path
 
 
@@ -346,3 +347,47 @@ def test_only_an_operation_for_this_claim_revision_blocks(
     [audit] = asyncio.run(issue_claims.audit_claims(repo_root=root))
     assert (audit.state == "closure_pending") is blocks
     assert asyncio.run(issue_claims._pending_closure(store, ISSUE, REVISION)) == (["a" * 64] if blocks else [])
+
+
+@pytest.mark.asyncio
+async def test_private_pid_namespace_never_proves_inactivity(
+    fake_runtime: tuple[_Service, _Store, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """issue:a46484fc3106: an owner invisible from a private PID namespace is unknown, not gone."""
+    _service, store, root = fake_runtime
+    store.binding = _binding(phase="handed_off")
+    monkeypatch.setattr(issue_claims, "_in_initial_pid_namespace", lambda: False)
+    result = await release_claim(repo_root=root, issue_id=ISSUE, expected_revision=REVISION, reason="looks dead")
+    assert result.detail == "owner_identity_unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("probe", "outcome"), [("inactive", "applied"), ("active", "conflict")])
+async def test_failed_launch_needs_a_reviewed_release(
+    fake_runtime: tuple[_Service, _Store, Path], monkeypatch: pytest.MonkeyPatch, probe: str, outcome: str
+) -> None:
+    """issue:47088ac7f341: launch_pending yields only to a reviewed release of a supervisor not seen alive."""
+    _service, store, root = fake_runtime
+    store.binding = _binding(phase="launch_pending")
+    monkeypatch.setattr(issue_claims, "_probe_process", lambda _binding: probe)
+    arguments = {"repo_root": root, "issue_id": ISSUE, "expected_revision": REVISION, "reason": "launch failed"}
+    assert (await release_claim(**arguments)).detail == "handoff_pending"
+    assert (await release_claim(**arguments, reviewed_orphan=True)).outcome == outcome
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owns", [True, False])
+async def test_only_the_supervisor_renames_the_execution_of_a_running_claim(
+    fake_runtime: tuple[_Service, _Store, Path], monkeypatch: pytest.MonkeyPatch, owns: bool
+) -> None:
+    """issue:5b8adf51723e: an SDD-lane claim is bound at once and later moved to its FEAT id."""
+    _service, store, root = fake_runtime
+    store.binding = _binding()
+    renamed = store.binding.model_copy(update={"execution_key": "FEAT-900"})
+    monkeypatch.setattr(issue_claims, "_probe_process", lambda _binding: "active")
+    monkeypatch.setattr(issue_claims, "_supervisor_owns", lambda _binding: owns)
+    if owns:
+        assert (await bind_claim(repo_root=root, binding=renamed)).execution_key == "FEAT-900"
+    else:
+        with pytest.raises(ValueError, match="another owner"):
+            await bind_claim(repo_root=root, binding=renamed)

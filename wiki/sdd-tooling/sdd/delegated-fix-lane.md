@@ -18,7 +18,9 @@ brief's issues only once the fix has merged. The invoking session only researche
 Claims are bound to an issue lifecycle revision and execution key, with host, boot, process-start and optional tmux
 pane identity. `launch_pending` protects an attempted handoff; after successful handoff the claim stays with the
 worker. The execution key is the index `feature_id`: `BRIEF-<KEY>`, `inline:<run_id>`, or `FEAT-<NNN>` for an
-SDD-lane group, which therefore binds only once that id is reserved. Closeout refuses a claim bound to any other key.
+SDD-lane group (bound under the session actor first, then renamed by the same supervisor). Closeout refuses a claim
+bound to any other key. After a failed launch, `release-claim --reviewed-orphan` frees a `launch_pending` claim
+whose supervisor is not seen alive. Outside the host's initial PID namespace no owner is reported inactive.
 Feature, brief and inline flows use the same explicit assertion, evidence, integration and guarded release
 rules. An actor string alone is not release authority.
 

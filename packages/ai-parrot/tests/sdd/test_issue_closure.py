@@ -634,3 +634,11 @@ async def test_audit_survives_one_unverifiable_claim(tmp_path: Path, monkeypatch
     audits = {row.issue_id: row for row in await audit_claims(repo_root=case.repo)}
     assert audits[case.excluded].state == "unknown" and not audits[case.excluded].release_eligible
     assert audits[case.issue].expectation is not None
+
+
+def test_prepare_with_an_unowned_claim_is_not_a_success() -> None:
+    """issue:6e61209ffe6d: a claim left out for ownership makes prepare exit 3; a partial outcome does not."""
+    for reason, code in (("claim_bound_elsewhere", 3), ("partial", 0)):
+        data = {"phase": "prepared", "error_code": None, "issue_results": {"issue:aaaaaaaaaaaa": reason}}
+        receipt = type("Receipt", (), {"model_dump": lambda self, mode, data=data: dict(data)})()
+        assert close_resolved_issues._receipt_report("prepare", receipt)[1] == code
