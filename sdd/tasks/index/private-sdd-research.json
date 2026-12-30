@@ -281,7 +281,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -297,8 +297,9 @@
       "parallelism_notes": "TASK-6894 updates the proposal and spec sources. TASK-6895 updates brief, workflow, worktree rule and Codex guide sources. TASK-6896 updates six template sources. Exclusive regeneration rewrites the shared packaged asset tree.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6897-sync-private-sdd-assets.md"
+      "completed_at": "2026-12-30T11:09:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6897-sync-private-sdd-assets.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6898",
