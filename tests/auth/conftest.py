@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 import pytest
@@ -295,3 +296,50 @@ def mock_mcp_configs():
     jira_cfg = MagicMock()
     jira_cfg.name = "jira"
     return [github_cfg, admin_cfg, jira_cfg]
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1089: validated Navigator identity and a real PDP for handler tests.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def navigator_request():
+    """Factory of requests carrying a validated Navigator cookie session.
+
+    ``grants`` is a sequence of ``(resource, action)`` allowed by a deny-by-default
+    ``PolicyEvaluator`` installed as ``app["abac"]``; ``None`` installs no PDP at all.
+    """
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+    from navigator_auth.abac.policies.abstract import PolicyEffect
+    from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+    from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+    from navigator_auth.conf import AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
+    from navigator_session.conf import SESSION_OBJECT
+
+    def build(grants=None, method: str = "GET", path: str = "/api/v1/agents"):
+        app = web.Application()
+        if grants is not None:
+            evaluator = PolicyEvaluator()
+            evaluator.load_policies(
+                [
+                    ResourcePolicy(
+                        name=f"test_allow_{index}",
+                        effect=PolicyEffect.ALLOW,
+                        resources=[resource],
+                        actions=[action],
+                        subjects={"groups": ["guest"]},
+                    )
+                    for index, (resource, action) in enumerate(grants)
+                ]
+            )
+            app["abac"] = SimpleNamespace(evaluator=evaluator)
+        request = make_mocked_request(method, path, app=app)
+        request["authenticated"] = True
+        request[AUTH_MECHANISM_KEY] = "cookie"
+        userinfo = {"user_id": "u1", "username": "u1", "programs": ["acme"], "groups": ["guest"]}
+        request[SESSION_OBJECT] = {"user_id": "u1", AUTH_SESSION_OBJECT: userinfo}
+        return request
+
+    return build

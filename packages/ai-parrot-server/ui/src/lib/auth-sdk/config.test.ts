@@ -63,6 +63,14 @@ describe("Auth config", () => {
 		expect(resolveAuthConfig({ apiBase: API }, { ...defaults, loginBase: null, hasLocalLogin: true }).loginBase).toBe(API);
 		expect(fromServer.loginBase).toBe("https://defaults.example.com");
 		expect(fromServer.standaloneDevice).toEqual({ clientId: "server-client", scope: "read" });
+
+		const replacement = resolveAuthConfig({ apiBase: API, deviceClientId: "explicit-client" }, defaults);
+		expect(replacement.standaloneDevice).toEqual({ clientId: "explicit-client", scope: "default read" });
+	});
+
+	it("uses the registered device fallback", () => {
+		const cfg = resolveAuthConfig({ apiBase: API, deviceClientId: "public-client" });
+		expect(cfg.standaloneDevice?.scope).toBe("default read");
 	});
 
 	it("explicit device scope applies to the advertised client", () => {
@@ -112,7 +120,7 @@ describe("Auth config", () => {
 						methods: ["basic", "device", "sso-unknown"],
 						loginBase: "https://login.example.com",
 						standaloneDevice: { clientId: "pub-client", scope: "read" },
-						nativeDevice: null,
+						nativeDevice: { clientId: "native-client" },
 					}),
 					{ status: 200, headers: { "content-type": "application/json" } },
 				),
@@ -125,7 +133,7 @@ describe("Auth config", () => {
 			loginBase: "https://login.example.com",
 			hasLocalLogin: false,
 			standaloneDevice: { clientId: "pub-client", scope: "read" },
-			nativeDevice: null,
+			nativeDevice: { clientId: "native-client", scope: "default read" },
 		});
 		const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
 		expect(url).toBe(`${API}/sdk/auth/v1/config.json`);

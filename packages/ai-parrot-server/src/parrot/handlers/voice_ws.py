@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from aiohttp import WSMsgType, web
+from aiohttp.http import WS_CLOSED_MESSAGE
 from navconfig.logging import logging
 from navigator_session import get_session
 from navigator_session.conf import SESSION_OBJECT, SESSION_STORAGE
@@ -29,6 +30,34 @@ WS_CLOSE_BAD_REQUEST, WS_CLOSE_UNAUTHORIZED, WS_CLOSE_FORBIDDEN, WS_CLOSE_NOT_FO
     4404,
     4503,
 )
+
+
+#: Request key holding the credential of this one connection.
+_TOKEN_KEY = "parrot.voice_ws_token"
+#: Client frames that start no new turn; any other text frame revalidates the credential first.
+_PASSIVE_FRAMES = ("ping", "cancel", "cancel_recording", "end_session", "speak_append", "speak_end")
+
+
+class _GuardedWebSocket(web.WebSocketResponse):
+    """WebSocket that runs ``turn_guard`` before handing a turn-starting frame to the reader."""
+
+    turn_guard: Optional[Callable[[], Awaitable[bool]]] = None
+
+    async def receive(self, timeout: Optional[float] = None) -> Any:
+        """Receive the next frame, reporting the socket closed when the guard refuses it."""
+        msg = await super().receive(timeout)
+        if self.turn_guard is None or msg.type != WSMsgType.TEXT:
+            return msg
+        try:
+            data = json.loads(msg.data)
+        except (ValueError, TypeError):
+            data = None
+        if isinstance(data, dict) and data.get("type") in _PASSIVE_FRAMES:
+            return msg
+        if await self.turn_guard():
+            return msg
+        await self.close(code=WS_CLOSE_UNAUTHORIZED, message=b"token_revoked")
+        return WS_CLOSED_MESSAGE
 
 
 class _MalformedHandshake(Exception):
@@ -84,7 +113,7 @@ class AuthenticatedVoiceWS:
             The prepared WebSocket response after the connection ends.
         """
         token = self._protocol_token(request)
-        ws = web.WebSocketResponse(
+        ws = _GuardedWebSocket(
             heartbeat=30.0,
             max_msg_size=self.max_msg_size,
             protocols=(JWT_SUBPROTOCOL,) if token else (),
@@ -93,7 +122,7 @@ class AuthenticatedVoiceWS:
         watcher: Optional[asyncio.Task] = None
         try:
             try:
-                user = await self._authenticate(ws, token)
+                user = await self._authenticate(ws, token, request)
             except _MalformedHandshake:
                 await ws.close(code=WS_CLOSE_BAD_REQUEST, message=b"malformed_handshake")
                 return ws
@@ -160,6 +189,7 @@ class AuthenticatedVoiceWS:
                     },
                 },
             )
+            ws.turn_guard = lambda: self._token_still_valid(request, user)
             if self.session_recheck_interval > 0:
                 watcher = asyncio.create_task(self._watch_session(request, ws, user))
             await self.serve(ctx)
@@ -170,6 +200,7 @@ class AuthenticatedVoiceWS:
             # The socket only reads the session. Left on the request, the (already "changed") object would be saved
             # by navigator-session's middleware after we return, reviving a logged-out or expired session.
             request.pop(SESSION_OBJECT, None)
+            request.pop(_TOKEN_KEY, None)
             if not ws.closed:
                 await ws.close()
         return ws
@@ -234,12 +265,14 @@ class AuthenticatedVoiceWS:
         self,
         ws: web.WebSocketResponse,
         token: Optional[str],
+        request: web.Request,
     ) -> Optional[AuthenticatedUser]:
         """Validate a protocol token or wait for a first-frame token.
 
         Args:
             ws: Prepared WebSocket response.
             token: Token extracted from the WebSocket subprotocols, if any.
+            request: Upgrade request of this connection; the presented token is kept on it.
 
         Returns:
             The authenticated user, or ``None`` on an invalid token, closure, or timeout.
@@ -248,7 +281,8 @@ class AuthenticatedVoiceWS:
             _MalformedHandshake: The first text frame is not a JSON ``auth`` object.
         """
         if token:
-            return await self.token_validator.validate(token)
+            request[_TOKEN_KEY] = token
+            return await self._validate_token(token, request)
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.auth_timeout
@@ -271,7 +305,45 @@ class AuthenticatedVoiceWS:
                 raise _MalformedHandshake from None
             if not isinstance(data, dict) or data.get("type") != "auth":
                 raise _MalformedHandshake
-            return await self.token_validator.validate(str(data.get("token", "")))
+            token = str(data.get("token", ""))
+            request[_TOKEN_KEY] = token
+            return await self._validate_token(token, request)
+
+    async def _validate_token(self, token: str, request: web.Request) -> Optional[AuthenticatedUser]:
+        """Validate a credential with exactly one backend; a rejection or failure is final.
+
+        The stock ``TokenValidator`` needs the connection's request to reach the Navigator IdP.
+        Injected validators keep their one-argument ``validate(token)`` contract.
+
+        Args:
+            token: Raw credential presented by the client.
+            request: Upgrade request of the connection presenting it.
+
+        Returns:
+            The authenticated user, or ``None``.
+        """
+        validator = self.token_validator
+        try:
+            if getattr(type(validator), "validate", None) is TokenValidator.validate:
+                return await validator.validate(token, request=request)
+            return await validator.validate(token)
+        except Exception as exc:  # noqa: BLE001 - a failing validator never admits
+            self.logger.warning("Voice WebSocket token validation failed (%s)", type(exc).__name__)
+            return None
+
+    async def _token_still_valid(self, request: web.Request, user: AuthenticatedUser) -> bool:
+        """Tell whether the connection's token is still admitted for the same user.
+
+        Args:
+            request: Upgrade request holding the connection's token.
+            user: User authenticated at the handshake.
+
+        Returns:
+            ``False`` when the token is revoked, unverifiable or names another user.
+        """
+        token = request.get(_TOKEN_KEY)
+        current = await self._validate_token(token, request) if token else None
+        return current is not None and current.user_id == user.user_id
 
     async def _watch_session(
         self,
@@ -279,7 +351,7 @@ class AuthenticatedVoiceWS:
         ws: web.WebSocketResponse,
         user: AuthenticatedUser,
     ) -> None:
-        """Close the socket when its navigator session disappears.
+        """Close the socket when its navigator session disappears or its token is revoked.
 
         Args:
             request: Request holding navigator-session storage state.
@@ -310,4 +382,8 @@ class AuthenticatedVoiceWS:
             if session is None:
                 self.logger.info("Voice WebSocket session ended for user %s", user.user_id)
                 await ws.close(code=WS_CLOSE_UNAUTHORIZED, message=b"session_expired")
+                return
+            if not await self._token_still_valid(request, user):
+                self.logger.info("Voice WebSocket token no longer admitted for user %s", user.user_id)
+                await ws.close(code=WS_CLOSE_UNAUTHORIZED, message=b"token_revoked")
                 return

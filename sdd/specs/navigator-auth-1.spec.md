@@ -265,6 +265,10 @@ delegación sin recurso esperado, cliente autorizado, revocación verificable o
 coincidencia de sujeto. Verificar la autorización del cliente para ese recurso con
 evidencia de servidor de Navigator. Un `client_id` presente por sí solo no prueba
 autorización. Integrar la lista de verificación de §7 en la guía.
+La evidencia de cliente y recurso debe proceder de una API de navigator-auth que la
+versión 1.1.1 no ofrece (`issue:5a354ef8d09f`). No sustituirla por una lista del host.
+El `user_id` local de Navigator es la identidad canónica. El `id` de los backends
+externos pertenece al proveedor y solo sirve de respaldo.
 
 ### Module 4: HTTP protegido y ejecución
 
@@ -480,6 +484,9 @@ generado de cada registro vía `PARROT_CLI_CLIENT_ID` o perfiles UI. No depender
 literal histórico `parrot-cli` en despliegues. Mantener POST básico, MFA y PKCE.
 Un token de dispositivo con `aud=user` solo sirve donde el contrato de destino lo
 admita. No usarlo para sustituir el flujo con recurso de agente o MCP.
+HTTP de agentes lo admite solo para los `client_id` exactos que el host enumera en
+`PARROT_AUTH_DEVICE_CLIENTS`, vacío por defecto. MCP nunca lo admite. Chatear exige
+pedir `write` de forma explícita.
 
 ### Module 9: Canje saliente
 
@@ -933,3 +940,4 @@ Status: skipped (entrada directa mediante informe técnico, sin brainstorm o pro
 |---|---|---|---|
 | 0.1 | 2026-12-27 | Codex | Especificación inicial derivada del informe de compatibilidad. |
 | 0.2 | 2026-12-29 | Codex | Revisión de aceptación para 1.1.1, corte coordinado, revocación por petición y turno, fixtures y selección de regresiones. |
+| 0.3 | 2026-12-30 | Claude | Decisiones del propietario: identidad local canónica, clientes de dispositivo listados por el host y evidencia de cliente por recurso desde navigator-auth. |

@@ -37,7 +37,7 @@ from parrot.handlers.ui_surfaces import SurfaceNegotiationService, UISurfacesHan
 from parrot.handlers.ui_surfaces_scope import SurfaceScope
 from parrot.outputs.a2ui.models import Component, CreateSurface
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("surface_authorization")]
 
 
 # ---------------------------------------------------------------------------

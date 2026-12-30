@@ -37,7 +37,9 @@ import pandas as pd
 import pyarrow  # noqa: F401  (declared dependency — TASK-1892; required by pd.read_parquet)
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from parrot.tools import AdhocDatasetAdapter, SectionDescriptor
+# Recipes resolves SectionDescriptor's LayoutSpec and NarrativeSpec forward references.
+from parrot.outputs.a2ui.recipes.models import SectionDescriptor
+from parrot.tools import AdhocDatasetAdapter
 from parrot.tools.infographic_sections import (
     validate_descriptor_datasets,
     validate_payload_shape,
@@ -194,6 +196,10 @@ class RenderJob(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     job_id: str
+    # Redis-only admission data. Records from before owner binding cannot be polled.
+    owner_id: str | None = None
+    tenant_id: str | None = None
+    resource_name: str | None = None
     status: Literal["pending", "running", "done", "failed"]
     result: Optional[RenderResponse] = None
     error: Optional[dict] = None

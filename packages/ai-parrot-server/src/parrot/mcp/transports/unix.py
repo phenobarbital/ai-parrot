@@ -42,6 +42,7 @@ class UnixMCPServer(RemoteMCPServerBase):
 
     async def start(self):
         """Start Unix socket server."""
+        self._require_no_authentication("Unix socket")
         # Cleanup old socket if exists
         if os.path.exists(self.socket_path):
             self.logger.warning("Removing existing socket: %s", self.socket_path)

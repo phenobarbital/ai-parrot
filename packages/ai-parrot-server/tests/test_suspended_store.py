@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
-import fakeredis.aioredis
 from datetime import datetime, timezone
 
 from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionStore
+
+from .test_hitl_web_suspend_resume import fake_redis as fake_redis
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -15,16 +16,8 @@ from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionS
 
 
 @pytest_asyncio.fixture
-async def fake_redis():
-    """Provide a fakeredis async client with decode_responses=True."""
-    client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    yield client
-    await client.aclose()
-
-
-@pytest_asyncio.fixture
 async def store(fake_redis):
-    """Provide a SuspendedExecutionStore backed by fakeredis."""
+    """Provide a SuspendedExecutionStore backed by the HITL Redis double."""
     return SuspendedExecutionStore(fake_redis)
 
 
@@ -49,12 +42,13 @@ def _make_record(**overrides) -> SuspendedExecution:
 
 
 def test_suspended_execution_has_required_fields():
-    """SuspendedExecution has exactly the 7 original fields plus FEAT-949's optional pair."""
+    """Suspensions carry tenant, dataset context and bot identity alongside the provider state."""
     fields = set(SuspendedExecution.model_fields.keys())
     assert fields == {
         "interaction_id",
         "session_id",
         "user_id",
+        "tenant_id",
         "agent_name",
         "tool_call_id",
         "messages",
@@ -63,6 +57,16 @@ def test_suspended_execution_has_required_fields():
         "dataset_context",
         "bot_name",
     }
+
+
+def test_legacy_record_cannot_match_an_authenticated_turn() -> None:
+    """Parse pre-upgrade records without inferring their tenant from the new request."""
+    legacy = _make_record().model_dump_json(exclude={"tenant_id"})
+    record = SuspendedExecution.model_validate_json(legacy)
+    assert record.tenant_id is None
+    assert not record.matches_turn(
+        interaction_id="i1", bot_name="test-agent", tenant_id="acme", user_id="u1", session_id="s1"
+    )
 
 
 def test_suspended_execution_created_at_defaults_to_utc_now():
@@ -96,7 +100,7 @@ def test_key_format():
 @pytest.mark.asyncio
 async def test_roundtrip(store, fake_redis):
     """save → load returns an equal record; TTL is applied via setex."""
-    rec = _make_record()
+    rec = _make_record(tenant_id="acme")
     await store.save(rec, ttl=120)
 
     loaded = await store.load("i1")

@@ -22,7 +22,7 @@ from parrot.outputs.a2ui.linked.service import LinkedSurfaceService
 
 from .test_linked_surfaces_e2e import _decode, _FakeAsyncDB, _get, _handler, _post, _StubResolver
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("surface_authorization")]
 REPO = Path(__file__).resolve().parents[4]
 EXAMPLE = REPO / "examples/agents/a2ui/linked_e2e"
 ACTIVITY_SLUG = "epson_e2e_activity"  # == dashboard_tool / run_e2e / seed_staging ACTIVITY_SLUG

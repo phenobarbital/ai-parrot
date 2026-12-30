@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-1097
 **Date**: 2026-12-30
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 3.1.5
 
 ---
@@ -69,7 +69,7 @@ matters is observed from outside: nothing is progressing.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:eb985510a57d5626995e546d1d6ee1f84f2762f7ce43b52f1b57332e7065d6df evaluation_digest=sha256:c810617f3cd0963681a530b6ec6a5cb9de091aa14edc83a51ef8bc532c722b14 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:5fdca13fa7c5926a000ee3dd121973e2e44a1e528cd60bfa7fa03a711913f75e evaluation_digest=sha256:2516fee10ae236aa2e1f1fc00134367370f8e3a8304bde66ef96cc3486ff2433 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -77,35 +77,62 @@ matters is observed from outside: nothing is progressing.
 
 `/sdd-supervision` is a thin slash command over a new helper, `parrot sdd supervision arm|status|cancel|watch`.
 
-- **`arm`** checks the host (Linux, `tmux`, `systemctl`, logind `CanSuspend == yes`, not inside a
-  worker sandbox, not already armed, at least one live worker), then starts
-  `parrot sdd supervision watch` in a detached tmux session named `parrot-supervision` and waits
-  until the watcher has written its state file. It prints the watched workers, the thresholds and
-  the cancel command.
-- **`watch`** is the loop. Every poll (30 s) it lists the user's worker sessions with one
-  `tmux list-panes -a` call and updates each worker's *last active* time. A worker is **active**
-  in a poll when either signal holds:
-  1. **output** — tmux `#{window_activity}` (last pane output). A working Claude Code TUI redraws
-     its spinner every second; sampled live workers showed 0–3 s here while working.
-  2. **cpu** — the CPU time of the pane's process tree (`/proc/<pid>/stat`, pane pid and all
-     descendants: shell tools, tests, MCP servers, coder seats) grew by at least 5 % of one core
-     since the previous poll.
-  A worker first seen in a poll starts its quiet window at that moment. A dead pane (worker
-  process exited) and a vanished session count as quiet.
-  When **every** worker has been quiet for `--quiet-minutes`, the watcher writes the report, sends
-  a desktop notification, and waits `--grace-seconds` (default 120) while it keeps polling. A worker
-  that turns active, or a cancel, aborts the grace period. Otherwise it runs `systemctl suspend`,
-  removes its state file and exits — so it is disarmed when the host resumes.
-- **`status`** prints whether a watcher is armed and, per worker, active or quiet-for-how-long and
-  which signal last fired. **`cancel`** kills the `parrot-supervision` session and removes the state.
-- **`--dry-run`** (on `arm`) does everything except `systemctl suspend`.
+### Ownership and cancellation
 
-Scope is the user's default tmux server, not one repository: suspend is host-wide, so a worker of
-another repository must hold it back too.
+- `arm` checks Linux, worker markers, tools, logind and a complete poll with at least one live
+  worker. Target the user's default tmux server explicitly for every operation. Refuse an
+  existing watcher or a collision with the exact session name `parrot-supervision`. Repeat
+  the collision check under the lock before creating the session.
+- Resolve `$XDG_STATE_HOME/parrot-sdd/supervision/` once (fallback
+  `~/.local/state/parrot-sdd/supervision/`). Forward the effective absolute `XDG_STATE_HOME`
+  alongside `DESKTOP_KEYS`. Use a private directory (0700), atomic state writes and private
+  files (0600). Serialize transitions with `flock` on a stable `control.lock`. Release before
+  sleeping. Locking the replaced JSON inode would leave concurrent writers unprotected.
+- Under the lock, generate a fresh random run ID, create the detached session and record its
+  tmux session and pane IDs and options in `state.json` as `starting`. Pass the run ID via
+  the child environment. The watcher takes the lock and verifies the IDs, exact session name,
+  pane PID against its own PID, run ID and options. Only this process can claim `starting`
+  once. A direct, duplicate or replayed `watch` exits 2 without changing state. Repeat
+  preflight and require a complete initial sample with a live worker before publishing `watching`.
+- `arm` waits up to 10 seconds for this run's `watching` state. On death or timeout revoke
+  only that launch and clean up its owned session. On success print workers, thresholds,
+  state directory and cancel command.
+- Each watcher write and final dispatch must revalidate the run ID and phase under the lock.
+  Verify the live pane identity again before dispatch. If this probe fails, abort grace.
+  `cancel` marks the verified run `cancelling` under the same lock, targets only the owned
+  session ID, confirms exit and removes that run's state. Retain the revocation on kill failure.
+  A revoked watcher exits without recreating state. If cancellation wins the lock before
+  dispatch it prevents suspension. Once dispatch starts, report that cancellation is too late.
+  Ambiguous ownership, failed kill or unverified exit returns 1 with a diagnostic.
 
-State lives per user in `$XDG_STATE_HOME/parrot-sdd/supervision/` (fallback
-`~/.local/state/parrot-sdd/supervision/`): `state.json` (mode 0600, rewritten atomically each poll)
-and `report-<UTC timestamp>.md`.
+### Activity and reporting
+
+1. Poll every 30 seconds with one `tmux list-panes -a -F` call across repositories. Group
+   panes by session ID. Any live active pane keeps its `sdd-` session active. A new session,
+   pane or replacement process starts a full quiet window, even on name or PID reuse. Dead
+   panes cease blocking suspension.
+2. Use monotonic time for durations and UTC wall time for timestamps. A change in
+   `#{window_activity}` or tree CPU usage of at least 5% of one core over the actual interval
+   resets quiet time. Only a complete successful listing establishes disappearance or emptiness.
+3. On an incomplete observation enter `observation-failed`, record the reason, discard grace
+   and invalidate quiet baselines. Retry next poll. The first complete poll starts fresh
+   windows for all live workers. Never count an observation gap toward quiet or grace.
+4. Keep separate report history keyed by session ID. Retain the last name, path, pane identity,
+   signal and quiet duration after disappearance. Mark the worker `vanished` and freeze its
+   duration at the last observation. Refresh task and Git data where available. Mark missing
+   output or tree health unavailable. Never capture a replacement session's output.
+5. When all live workers are quiet for `--quiet-minutes` (default 30), write a private
+   `report-<UTC timestamp>.md` covering the entire history. A write failure stops the run
+   without suspending. Notify via `notify-send` (best effort) and poll through grace (default
+   120 seconds), shortening the last sleep to the deadline. Activity or a new live worker
+   returns to `watching`.
+6. At the deadline, including zero grace, take a fresh complete poll and recheck all quiet
+   conditions. If membership or presence changed during grace, refresh the report and repeat
+   the check. Under the control lock verify ownership. A dry run skips dispatch. Otherwise
+   record `suspending` as the cancellation deadline and issue `systemctl suspend` once.
+   Release the lock before waiting for the result. Success or dry run
+   removes this run's state and exits. Failure persists a disarmed `suspend-failed` record
+   with the error and report path. Never retry suspension automatically.
 
 ### Component Diagram
 
@@ -113,11 +140,12 @@ and `report-<UTC timestamp>.md`.
 /sdd-supervision ──→ parrot sdd supervision arm ──→ tmux session "parrot-supervision"
         │                                                   │
         ├──→ … status ──→ state.json ←── writes ── parrot sdd supervision watch
-        └──→ … cancel ──→ tmux kill-session                 │  every 30 s
-                                                            ├─ tmux list-panes -a   (output age, pane pid)
-                                                            ├─ /proc/<pid>/stat     (tree CPU)
-                                              all quiet ──→ ├─ report-<ts>.md + notify-send
-                                              grace over ─→ └─ systemctl suspend → remove state → exit
+        └──→ … cancel ──→ revoke + verify exit               │  every 30 s
+                                                             ├─ incomplete → reset and retry
+                                                             ├─ active → restart quiet window
+                                                  all quiet ─→ report + notify-send → grace
+                                                             └─ final poll + ownership check
+                                                                → dry run or one suspend attempt
 ```
 
 ### Integration Points
@@ -140,19 +168,33 @@ and `report-<UTC timestamp>.md`.
   "pid": 12345,
   "armed_at": "2026-12-30T02:10:00+00:00",
   "updated_at": "2026-12-30T02:40:30+00:00",
+  "run_id": "f21aaeef306d471eb6f2a88f6684807c",
+  "session_id": "$12",
+  "pane_id": "%19",
   "phase": "watching",
+  "report_path": null,
   "quiet_minutes": 30,
   "grace_seconds": 120,
   "dry_run": false,
   "error": null,
   "workers": [
-    {"name": "sdd-feat-1096-private-sdd-research", "path": "/…/feat-FEAT-1096-private-sdd-research",
-     "dead": false, "quiet_seconds": 12, "last_signal": "output"}
+    {"session_id": "$8", "name": "sdd-feat-1096-private-sdd-research", "path": "/…/feat-FEAT-1096-private-sdd-research",
+     "presence": "live", "quiet_seconds": 12, "last_signal": "output"}
   ]
 }
 ```
 
-`phase` is `watching`, `grace` or `suspend-failed`; `last_signal` is `output`, `cpu` or `null`.
+Active phases are `starting`, `watching`, `observation-failed`, `grace` and `suspending`.
+`pid` may be null until the child claims the run. `presence` is `live`, `dead` or `vanished`.
+`last_signal` retains the last `output` or `cpu` signal across quiet polls, initially null.
+Use null for unknown quiet time. `cancelling` revokes dispatch permission and permits a
+cleanup retry. `suspend-failed` is terminal and disarmed.
+
+`status` and `status --json` preserve failure evidence across reads. Explicit `cancel` clears
+it. A new accepted launch replaces it. Remove stale active state only after confirming the
+owner is gone. For status and cancel, a confirmed absent server means no session survives.
+If the probe is inconclusive, report unknown and leave state intact. With no state and no
+watcher, JSON output is `null`.
 
 ### New Public Interfaces
 
@@ -160,12 +202,12 @@ and `report-<UTC timestamp>.md`.
 parrot sdd supervision arm [--quiet-minutes N] [--grace-seconds S] [--dry-run]
 parrot sdd supervision status [--json]
 parrot sdd supervision cancel
-parrot sdd supervision watch --quiet-minutes N --grace-seconds S [--dry-run]   # started by arm
+parrot sdd supervision watch --quiet-minutes N --grace-seconds S [--dry-run]   # internal, requires an owned launch
 /sdd-supervision [--status | --cancel] [--quiet-minutes N] [--dry-run]
 ```
 
 Exit codes: `0` success (`status` and `cancel` exit 0 also when nothing is armed); `2` refusal
-(`arm`/`watch` preflight); `1` watcher failed to start or `systemctl suspend` failed.
+(`arm`/`watch` preflight); `1` operational failure, including unverified cancellation or a failed suspend.
 
 ---
 
@@ -175,12 +217,12 @@ Exit codes: `0` success (`status` and `cancel` exit 0 also when nothing is armed
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Supervision helper | R7 | `discover_worktree_reports` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/worktree_status.py:311`; `DESKTOP_KEYS` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/worker_notification.py:21`. Nothing lists workers across repositories with their activity, or suspends: Does NOT Exist `parrot.sdd.scripts.supervision` (query: `ls packages/ai-parrot/src/parrot/sdd/scripts/supervision.py`) | G2–G5, AC1–AC14 | 1 module, 10 functions | ~330 |
+| M1: Supervision helper | R7 | `discover_worktree_reports` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/worktree_status.py:311`; `DESKTOP_KEYS` — verified: `packages/ai-parrot/src/parrot/sdd/scripts/worker_notification.py:21`. Nothing lists workers across repositories with their activity, or suspends: Does NOT Exist `parrot.sdd.scripts.supervision` (query: `ls packages/ai-parrot/src/parrot/sdd/scripts/supervision.py`) | G2–G5, AC1–AC14, AC21–AC24 | 1 module | ~550 |
 | M2: CLI mount | R6 | `VERBS` — verified: `packages/ai-parrot/src/parrot/sdd/cli.py:299` | G1, AC15 | one dict entry | ~8 |
 | M3: Slash command and host copies | R7 | layout of `/remove-worktree` — verified: `.claude/commands/remove-worktree.md:1`. Does NOT Exist `.claude/commands/sdd-supervision.md` (query: `ls .claude/commands/sdd-supervision.md`) | G1, AC16, AC17 | 3 authored markdown files; packaged copies generated | ~90 |
 | M4: Documentation | R7 | commands table — verified: `docs/sdd/WORKFLOW.md:190`. Does NOT Exist `wiki/sdd-tooling/sdd/worker-supervision.md` (query: `ls wiki/sdd-tooling/sdd/worker-supervision.md`) | AC18 | 1 wiki page, 2 table rows | ~70 |
 
-Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 3 · deferred 6 · est. new LOC 498
+Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 3 · deferred 6 · est. new LOC 718
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -192,7 +234,7 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
-| M1: Supervision helper | yes | signatures, state schema, exit codes, constants and refusal messages fixed in this spec | — |
+| M1: Supervision helper | no | §2 lifecycle and §3 sampling contracts | Requires review of CPU accounting and cancellation races, plus the §8 idle measurement. |
 | M2: CLI mount | yes | exact dict entry in the skeleton | — |
 | M3: Slash command and host copies | yes | frontmatter and steps fixed below; twins follow `sdd-status` | — |
 | M4: Documentation | yes | page outline in §10 | — |
@@ -204,8 +246,10 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Responsibility**: preflight, arm, watch loop, status, cancel, report.
 - **Depends on**: `worktree_status`, `worker_notification` (existing).
 - **Rules**: standard library only at import time (`worktree_status` is imported inside
-  `worker_report`); every external effect goes through the injected `run`, `clock` and `sleep`, so
-  tests never call tmux, `/proc` of real workers or `systemctl`.
+  `worker_report`). Pass the runner, monotonic and wall clocks, sleep, state root via environment,
+  and proc root through all paths. In tests replace the lazy worktree discovery call with a fake.
+  Its production implementation performs its own Git and proc reads. Never exercise live workers,
+  notifications or the real suspend command in automated tests.
 - **Interface Skeleton** *(signatures + docstrings only)*:
   ```python
   # packages/ai-parrot/src/parrot/sdd/scripts/supervision.py  (new)
@@ -214,7 +258,8 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   SESSION_NAME = "parrot-supervision"  # never "sdd-…": live_worker_sessions counts those as workers
                                        # verified: packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:854
   WORKER_PREFIX = "sdd-"
-  SANDBOX_ENV = "PARROT_SDD_SANDBOX_MODE"  # verified: packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py:46
+  WORKER_MARKERS = ("PARROT_SDD_SANDBOX_MODE", "PARROT_SDD_SANDBOX_BACKEND",
+                    "PARROT_SDD_SANDBOX_ROOTS", "PARROT_SDD_AGY_UNATTENDED")  # verified in §6
   POLL_SECONDS = 30.0
   BUSY_CPU_PERCENT = 5.0          # of one core, averaged between two polls
   SUSPEND_COMMAND = ("systemctl", "suspend")
@@ -225,67 +270,89 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   class WorkerSample:
       """One worker tmux session as seen in a single poll."""
 
+      session_id: str
       name: str
-      path: Path            # tmux #{session_path}: the worker's worktree
-      pane_pid: int
-      dead: bool            # tmux #{pane_dead}
-      last_output_at: float  # tmux #{window_activity}, epoch seconds
-      cpu_ticks: int        # tree_cpu_ticks(pane_pid)
+      path: Path
+      # Each live pane maps to (PID, process start ticks, window_activity epoch, tree CPU ticks).
+      # An empty mapping denotes a session with only dead panes.
+      panes: Mapping[str, tuple[int, int, int, int]]
+      dead_pane_ids: tuple[str, ...]
 
 
   def state_dir(env: Mapping[str, str] | None = None) -> Path:
       """Return $XDG_STATE_HOME/parrot-sdd/supervision, else ~/.local/state/parrot-sdd/supervision (created 0700)."""
 
   def tree_cpu_ticks(pid: int, *, proc_root: Path = Path("/proc")) -> int:
-      """Sum utime+stime of ``pid`` and all its descendants; an unreadable process counts 0; no /proc ⇒ 0."""
+      """Sum utime, stime, cutime and cstime for each live tree member once.
+
+      Include waited children to retain CPU between polls. Identify a process by PID and
+      starttime. Retry a changing tree once. Raise OSError for unreadable required data,
+      inconsistent ancestry or an unstable snapshot. Never substitute zero for missing data.
+      """
 
   def sample_workers(run: Runner, *, proc_root: Path = Path("/proc")) -> list[WorkerSample]:
-      """List the default tmux server's sessions whose name starts with ``sdd-`` (every repository).
+      """Group all sdd- panes on the default server by session ID, excluding SESSION_NAME.
 
-      One ``tmux list-panes -a -F`` call. No tmux, no server or a non-zero exit ⇒ ``[]``. A malformed
-      row is skipped. ``SESSION_NAME`` is never returned.
+      Return [] only on a complete successful listing with no workers. Raise OSError on
+      tmux failure, timeout, malformed worker or unclassifiable row, or incomplete CPU data.
       """
+
 
   def preflight(run: Runner, *, env: Mapping[str, str], platform: str = sys.platform) -> str | None:
       """Return why supervision cannot run here, ``None`` when it can.
 
-      Refuses: not Linux; ``SANDBOX_ENV`` set (worker sandbox); ``tmux`` or ``systemctl`` missing;
-      logind ``CanSuspend`` is not ``yes``.
+      Refuse non-Linux, presence of any WORKER_MARKERS key (even empty), missing tmux,
+      systemctl or busctl, and any CanSuspend result other than yes.
       """
 
   def observe(last_active: dict[str, float], previous: Mapping[str, WorkerSample],
               samples: Sequence[WorkerSample], *, now: float, elapsed: float) -> dict[str, str | None]:
       """Fold one poll into ``last_active`` and return each worker's signal (``output``, ``cpu`` or ``None``).
 
-      Drops workers that are no longer listed. A worker absent from ``previous`` gets ``last_active = now``.
-      ``cpu`` fires when the tick delta is at least ``BUSY_CPU_PERCENT`` of one core over ``elapsed``.
-      A dead pane never fires a signal.
+      Key both maps by session ID. Drop vanished sessions only from active tracking.
+      A new live pane or changed (PID, starttime) starts at now. For stable live panes
+      compare window activity and CPU deltas. A pane is busy when delta ticks reach
+      elapsed * SC_CLK_TCK * BUSY_CPU_PERCENT / 100. Read SC_CLK_TCK via os.sysconf.
+      Raise OSError on clock or counter regression or nonpositive elapsed. A dead pane
+      cannot signal. Keep the last non-null signal separately for status and reports.
       """
 
   def all_quiet(last_active: Mapping[str, float], samples: Sequence[WorkerSample], *, now: float,
                 quiet_seconds: float) -> bool:
-      """True when every live worker has been inactive for ``quiet_seconds``; also true with no worker left."""
+      """Require a known full window for every live session in a complete poll.
 
-  def worker_report(sample: WorkerSample, *, quiet_seconds: float, run: Runner) -> dict[str, object]:
-      """Describe one worker for the report: tasks done/total, dirty tree, verdict, last pane lines.
-
-      Tasks come from ``discover_worktree_reports`` for a feature worktree, else from the worktree's
-      ``sdd/briefs/*.index.json``. Verdict: ``finished`` (every task ``done``/``done-with-issues``),
-      ``unfinished`` (open tasks, or pane dead with open tasks) or ``unknown`` (no index).
+      Only a successfully observed absence of live workers qualifies immediately.
+      Never call on failed observations or before the initial live-worker check.
       """
 
-  def write_report(samples: Sequence[WorkerSample], last_active: Mapping[str, float], *, now: float,
+  def worker_report(sample: WorkerSample, *, vanished: bool, quiet_seconds: float | None,
+                    run: Runner) -> dict[str, object]:
+      """Report one last-known worker, using its worktree and exact surviving pane IDs only.
+
+      Match discover_worktree_reports by resolved worktree path. For a brief, match its own
+      sdd/briefs/<slug>.index.json. Missing, unreadable, ambiguous or empty indexes are unknown.
+      Every task done or done-with-issues means finished. Any open task means unfinished.
+      Respect dirty_unknown. Mark unavailable output explicitly, including for vanished workers.
+      """
+
+  def write_report(history: Mapping[str, WorkerSample], current_ids: set[str],
+                   quiet_seconds: Mapping[str, float | None], *, wall_now: float,
                    run: Runner, directory: Path) -> Path:
-      """Write ``report-<UTC timestamp>.md`` (one section per worker, unfinished ones marked) and return its path."""
+      """Write one section per observed session, including history IDs absent from current_ids.
+
+      Use a private atomic file. Propagate write errors so the watcher cannot suspend.
+      """
 
   def watch(*, quiet_minutes: float, grace_seconds: float, dry_run: bool, run: Runner,
-            clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
+            clock: Callable[[], float] = time.monotonic, wall_clock: Callable[[], float] = time.time,
+            sleep: Callable[[float], None] = time.sleep, proc_root: Path = Path("/proc"),
             env: Mapping[str, str] | None = None) -> int:
-      """Run the loop until the host is suspended. Returns 0 after suspend (or dry run), 1 when suspend failed, 2 on refusal.
+      """Claim the matching arm launch and implement the lifecycle in §2.
 
-      Writes ``state.json`` every poll. On all-quiet: report, ``notify-send`` (best effort), grace period
-      with polling; any active worker returns to ``watching``. Runs ``SUSPEND_COMMAND`` once, then removes
-      ``state.json``. On a non-zero suspend exit keeps ``state.json`` with ``phase: suspend-failed`` and ``error``.
+      Refuse unauthorized startup with 2. Incomplete samples abort grace and reset timing.
+      Only dispatch once after a fresh complete poll and locked owner check. A dry run
+      never dispatches. Return 0 on success or cancellation and 1 on operational failure.
+      Persist suspend-failed on command failure and never overwrite another run's state.
       """
 
   def main(argv: Sequence[str] | None = None) -> int:
@@ -303,7 +370,7 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           "arm": ("supervision", ("arm",), "Arm the worker supervisor: suspend the host once every worker is quiet."),
           "status": ("supervision", ("status",), "Show whether the supervisor is armed and each worker's activity."),
           "cancel": ("supervision", ("cancel",), "Disarm the worker supervisor."),
-          "watch": ("supervision", ("watch",), "Run the supervision loop in the foreground (started by `arm`)."),
+          "watch": ("supervision", ("watch",), "Run the internal watcher for an owned arm launch."),
       },
   ```
 
@@ -355,21 +422,31 @@ temporary `proc_root` / state directory.
 
 | Test | Module | Description |
 |---|---|---|
-| `test_sample_workers_keeps_only_worker_sessions` | M1 | `sdd-` sessions of any path are kept; other names and `parrot-supervision` are dropped; malformed rows skipped |
-| `test_sample_workers_without_tmux_server_is_empty` | M1 | non-zero tmux exit ⇒ `[]` |
-| `test_tree_cpu_ticks_sums_descendants` | M1 | parent + child + grandchild summed; unrelated and unreadable processes ignored |
-| `test_observe_output_signal_resets_quiet_window` | M1 | fresh `last_output_at` ⇒ `output` |
+| `test_sample_workers_keeps_only_worker_sessions` | M1 | Group multiple panes across repositories, exclude supervisor, distinguish dead panes from vanished sessions |
+| `test_incomplete_poll_inhibits_suspend` | M1 | Failed or timed-out tmux, malformed worker row, unreadable proc data and regressing ticks during watching, grace or final poll reset timers. A successful empty listing after startup can qualify. |
+| `test_tree_cpu_ticks_sums_descendants` | M1 | Sum parent, child and grandchild, exclude unrelated PIDs and reject unreadable required data |
+| `test_reaped_child_cpu_counts` | M1 | At 100 ticks/s a reaped child's 165 ticks over 30 s exceed 150. A live child transferring to waited totals is counted once. |
+| `test_process_replacement_resets_window` | M1 | Reused PID with new starttime, session name reuse and new pane each restart timing |
+| `test_observe_output_signal_resets_quiet_window` | M1 | Changed window activity resets monotonic quiet time. Wall-clock jumps cannot shorten quiet or grace. |
 | `test_observe_cpu_signal_resets_quiet_window` | M1 | tick delta ≥ 5 % ⇒ `cpu`; below ⇒ `None` |
 | `test_observe_new_worker_starts_full_window` | M1 | a worker first seen now is not quiet, whatever its output age |
 | `test_all_quiet_requires_every_worker` | M1 | one active worker blocks; dead pane and no workers count as quiet |
-| `test_preflight_refusals` | M1 | non-Linux, sandbox env, missing binary, `CanSuspend` ≠ `yes` each return a reason |
+| `test_preflight_refusals` | M1 | Reject each worker marker independently for arm and watch, including Claude and Google without MODE. Cover non-Linux, missing binaries and unavailable logind. |
 | `test_arm_refuses_when_armed_or_no_workers` | M1 | exit 2, no session started |
+| `test_invalid_durations` | M1 | Both launch paths reject non-finite times, nonpositive quiet minutes and negative grace before any side effects |
+| `test_watch_requires_owned_launch` | M1 | Reject direct watch, duplicate claim, wrong PID, replay and no initial live worker. No state mutation or dispatch. |
+| `test_arm_handshake` | M1 | Race two arms, ignore stale state, forward XDG state root despite stale server environment, clean up only this launch on timeout |
+| `test_cancel_serializes_with_dispatch` | M1 | Cancel during startup, grace or before final dispatch. Verify exit, prevent stale writes and refuse unrelated sessions, kill failures and late cancellation. |
+| `test_final_poll_is_required` | M1 | Zero or partial-poll grace still checks for new workers, activity and observation failure immediately before dispatch |
 | `test_watch_suspends_once_and_disarms` | M1 | all quiet → report → grace → `systemctl suspend` called once → `state.json` removed |
 | `test_watch_grace_aborts_when_worker_turns_active` | M1 | back to `watching`; suspend not called |
 | `test_watch_dry_run_never_suspends` | M1 | report written; no suspend call; exit 0 |
 | `test_watch_records_suspend_failure` | M1 | non-zero suspend ⇒ exit 1, `phase: suspend-failed` |
 | `test_worker_report_verdicts` | M1 | finished / unfinished / unknown; brief index fallback |
-| `test_status_and_cancel_handle_stale_state` | M1 | state file without a live session ⇒ "not armed", file removed |
+| `test_vanished_workers_remain_in_report` | M1 | Last worker exits successfully before or during grace. Preserve identity and task verdict, show unavailable output and avoid capturing a replacement. |
+| `test_report_failure_prevents_suspend` | M1 | Failed private report write exits 1 with no dispatch |
+| `test_status_and_cancel_handle_stale_state` | M1 | Remove stale active state only on confirmed exit. Keep state on an uncertain probe. |
+| `test_failed_suspend_survives_status` | M1 | Repeated text and JSON reads preserve the disarmed failure. Cancel clears it, rearm replaces it and stale evidence cannot satisfy startup. |
 
 M3 and M4 add markdown only (no branch, loop or parser), so they have no unit-test rows; the
 existing asset and installer tests below cover them.
@@ -398,27 +475,27 @@ markers: none
 ```python
 @pytest.fixture
 def fake_run() -> FakeRun:
-    """Records argv and answers tmux/busctl/systemctl/git from a scripted table; fails on any other binary."""
+    """Script tmux, busctl, systemctl, git and notify-send. Reject unexpected calls."""
 ```
 
 ---
 
 ## 5. Acceptance Criteria
 
-- [ ] **AC1** `parrot sdd supervision arm` starts a detached tmux session named `parrot-supervision` that runs the watch loop, and prints the watched workers, the quiet and grace thresholds and the cancel command.
-- [ ] **AC2** `arm` exits 2 without starting a session when a supervisor is already armed, when no live worker session exists, on a non-Linux host, when `tmux` or `systemctl` is missing, or when logind reports that the user cannot suspend.
-- [ ] **AC3** `arm` and `watch` exit 2 when `PARROT_SDD_SANDBOX_MODE` is set in their environment.
+- [ ] **AC1** `arm` creates one detached `parrot-supervision` session. It prints the workers, thresholds, state directory and cancel command only after a matching fresh `watching` handshake within 10 seconds.
+- [ ] **AC2** `arm` exits 2 without launching on a session collision, incomplete initial poll, no live worker, non-Linux host, missing tmux, systemctl or busctl, or a logind result other than `yes`.
+- [ ] **AC3** `arm` and `watch` exit 2 if any of `PARROT_SDD_SANDBOX_MODE`, `PARROT_SDD_SANDBOX_BACKEND`, `PARROT_SDD_SANDBOX_ROOTS` or `PARROT_SDD_AGY_UNATTENDED` is present, including an empty value.
 - [ ] **AC4** The watcher counts every tmux session of the user's default server whose name starts with `sdd-`, whatever repository it belongs to, and never counts `parrot-supervision`.
-- [ ] **AC5** A worker whose pane produced output, or whose process tree used at least 5 % of one core between two polls, within the quiet window is active, and the host is not suspended while any worker is active.
+- [ ] **AC5** Output or at least 5% of one core over a poll interval in any live pane resets the session's quiet window. CPU includes waited children. A replaced process starts a full window even if its PID is reused.
 - [ ] **AC6** A worker session that appears after arming is watched, and its quiet window starts when it is first seen.
-- [ ] **AC7** A dead worker pane and a worker session that no longer exists count as quiet.
-- [ ] **AC8** When every worker has been quiet for `--quiet-minutes` (default 30), the watcher writes `report-<UTC timestamp>.md` in the state directory with one section per worker: session name, worktree, tasks done/total, dirty or clean tree, quiet time and the last lines of the pane.
+- [ ] **AC7** Dead panes and sessions confirmed absent by a complete poll cease blocking suspension. A failed poll never establishes absence.
+- [ ] **AC8** After the quiet interval (default 30 minutes), the report includes one section per session seen during the run, including dead and vanished workers. Show name, worktree, presence, tasks done/total, tree health, quiet time and last pane lines, explicitly marking unavailable values. Report write failure prevents suspension.
 - [ ] **AC9** The report marks as unfinished every worker that has open tasks, and as unknown every worker without a readable index.
-- [ ] **AC10** After the report the watcher sends a desktop notification when `notify-send` is available and waits `--grace-seconds` (default 120); a worker that turns active during the wait returns the watcher to watching without suspending.
-- [ ] **AC11** At the end of the grace period the watcher runs `systemctl suspend` exactly once, removes `state.json` and exits 0, so no supervisor is armed when the host resumes.
+- [ ] **AC10** After writing the report, attempt desktop notification and poll through grace (default 120 seconds). New live workers or activity abort grace. A fresh complete poll must confirm quiet at the deadline, even for zero grace.
+- [ ] **AC11** After the final check, only the current owner may dispatch `systemctl suspend` once under the §2 cancellation protocol. On success remove that run's state and exit 0.
 - [ ] **AC12** With `--dry-run` the watcher writes the report and exits 0 without running `systemctl suspend`.
-- [ ] **AC13** When `systemctl suspend` exits non-zero the watcher exits 1 and `state.json` keeps `phase: suspend-failed` with the error text.
-- [ ] **AC14** `status` prints "not armed" (and the newest report path when one exists) or, when armed, the phase and one line per worker with active or quiet-for time and the last signal; `status --json` prints the state document; `cancel` ends the `parrot-supervision` session and removes `state.json`; both exit 0 when nothing is armed.
+- [ ] **AC13** A failed suspend exits 1 without retry. Both status formats preserve and display the disarmed `suspend-failed` state, error and report path until explicit cancellation or an accepted rearm.
+- [ ] **AC14** `status` displays the phase, each worker's presence, activity or quiet time and last signal, or “not armed” and the newest report path when available. `status --json` returns the state or `null`. Both status and cancel exit 0 when confirmed disarmed. An uncertain probe preserves state and exits 1.
 - [ ] **AC15** `parrot sdd supervision arm|status|cancel|watch --help` each exit 0 and `test_sdd_cli_mounts_every_helper` passes.
 - [ ] **AC16** `/sdd-supervision` exists for Claude Code, with `.agents` and `.agent` copies, declares `disable-model-invocation: true`, and `python scripts/sdd/check_asset_sync.py --check` passes.
 - [ ] **AC17** The command text never runs `systemctl` itself: every suspend goes through `parrot sdd supervision watch`.
@@ -426,6 +503,10 @@ def fake_run() -> FakeRun:
 - [ ] **AC19** Every test in the Validation Contract passes, and no existing `parrot sdd` command changes behaviour.
 - [ ] **AC20** No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
       and §7 External Dependencies (the §3 Necessity Ladder holds).
+- [ ] **AC21** Incomplete polls during watching, grace or final verification enter `observation-failed`, cancel grace and inhibit suspension. Recovery restarts full quiet windows. Wall-clock changes cannot shorten either timer.
+- [ ] **AC22** Concurrent arms produce at most one owner. A direct, duplicate, mismatched or replayed `watch` exits 2. A stale file cannot acknowledge startup. Parent and child use the same state directory even with a different tmux server environment.
+- [ ] **AC23** Successful cancellation before dispatch revokes ownership, confirms termination and prevents state recreation or suspension. Late cancellation, ambiguous ownership or unconfirmed termination returns 1. Unrelated sessions remain untouched.
+- [ ] **AC24** Before enabling real suspension, record the §8 host dry run for a full idle window and grace. Without a passing measurement keep the feature in dry-run testing and revise the signal if needed.
 
 ---
 
@@ -464,9 +545,24 @@ def live_worker_sessions(primary: Path) -> list[str]:        # line 828 — repo
 command = ["tmux", "new-session", "-d", "-s", name, "-c", str(worktree)]   # line 1246; "-e" assignments at line 1248
 
 # packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py
-MODE_ENV = "PARROT_SDD_SANDBOX_MODE"   # line 46 — set in worker sessions; absent in a host session (checked 2026-12-30)
+BACKEND_ENV = "PARROT_SDD_SANDBOX_BACKEND"  # line 41, exported at line 1511
+ROOTS_ENV = "PARROT_SDD_SANDBOX_ROOTS"      # line 45, exported through native_root_env at line 1512
+MODE_ENV = "PARROT_SDD_SANDBOX_MODE"        # line 46, optional override
 def shell_prefix_state_root() -> Path:  # line 1119 — precedent for $XDG_STATE_HOME/parrot-sdd/<name>
 ```
+
+Launcher and reuse constraints verified for M1:
+
+- `packages/ai-parrot/src/parrot/sdd/launch_cli.py:36` defaults `--sandbox` to `None`.
+  `packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:1155–1159` sets MODE for
+  explicit Claude options. Lines 1293 and 1316–1318 identify unattended Google workers via
+  `PARROT_SDD_AGY_UNATTENDED` and BACKEND. Lines 1273–1275 set `remain-on-exit failed`,
+  so a successful worker can disappear before report generation.
+- `packages/ai-parrot/src/parrot/sdd/scripts/worktree_status.py:202–235` reads real proc and Git
+  state. Stub discovery in tests and distinguish `dirty_unknown` from clean.
+- `packages/ai-parrot/src/parrot/sdd/scripts/finalize_task.py:491–502` demonstrates
+  `fcntl.flock` on a separate lock file. Its private task lock uses mode 0644. Use the
+  stdlib primitive with a 0600 per-user lock here. Import `fcntl` only after the Linux check.
 
 Host facts checked on 2026-12-30 (tmux 3.4, five live workers):
 
@@ -502,7 +598,7 @@ Host facts checked on 2026-12-30 (tmux 3.4, five live workers):
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: `29358341a8`
+Verified against: `0e733c5275`
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
@@ -534,9 +630,14 @@ Verified against: `29358341a8`
 - Helper shape: `argparse` subcommands and `main(argv) -> int`, like `remove_worktree.py`
   (`cmd_list` at `:265`, `main` at `:461`).
 - State files: mode 0600, written to a temporary file and renamed, like `worker_notification._write` (`:71`).
-- Start the watcher with `sys.executable -m parrot.sdd.scripts.supervision watch …`, and wait for
-  `state.json` (or the session's death) before reporting success, as `_await_worker_start` does
-  for workers (`feature_launcher.py:919`).
+- Start the watcher as a direct tmux pane process with `sys.executable -m parrot.sdd.scripts.supervision watch …`.
+  Use argv, exact tmux IDs and bounded subprocess timeouts. Request the new session and pane IDs
+  from `new-session -P -F`. Pass `PARROT_SUPERVISION_RUN_ID` and the resolved state home via
+  `-e`. Guard every transition as in §2. A failed launch must never leave an authorized watcher.
+- Treat non-finite durations, nonpositive quiet minutes and negative grace seconds as usage
+  errors (exit 2). On zero grace perform a distinct final poll with positive elapsed time.
+- Bound captured pane text to the last 20 lines per surviving pane. Cache discovery once per
+  repository per report. Missing Git metadata affects the report only.
 - `logging` for diagnostics; the operator-facing lines of `arm`, `status` and `cancel` go to stdout.
 - Resolve a worker's repository with `git -C <path> rev-parse --path-format=absolute --git-common-dir`.
 
@@ -545,7 +646,7 @@ Verified against: `29358341a8`
 - **Idle TUI output is not proven silent for 30 minutes.** Samples showed 27–38 s gaps at an idle
   prompt, not a full window. If an idle Claude Code session redraws periodically, the watcher never
   suspends (the safe direction) and `status` shows `last_signal: output` for that worker. The first
-  M1 task measures a 30-minute idle session with `--dry-run` and records the result; see §8.
+  M1 task must pass the host dry run in §8 before enabling the suspend path.
 - **A worker that ended its turn while a remote-model seat still runs** produces no output and
   little CPU. With the 30-minute default a seat call longer than that can be cut by the suspend.
   Suspend does not kill it; the call may fail on resume and the worker retries.
@@ -567,7 +668,7 @@ None. Host tools used at run time: `tmux`, `systemctl`, `busctl`, `git`, and `no
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:eb985510a57d5626995e546d1d6ee1f84f2762f7ce43b52f1b57332e7065d6df evaluation_digest=sha256:c810617f3cd0963681a530b6ec6a5cb9de091aa14edc83a51ef8bc532c722b14 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:5fdca13fa7c5926a000ee3dd121973e2e44a1e528cd60bfa7fa03a711913f75e evaluation_digest=sha256:2516fee10ae236aa2e1f1fc00134367370f8e3a8304bde66ef96cc3486ff2433 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -611,10 +712,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-supervision.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:c810617f3cd0963681a530b6ec6a5cb9de091aa14edc83a51ef8bc532c722b14",
+  "evaluation_digest": "sha256:2516fee10ae236aa2e1f1fc00134367370f8e3a8304bde66ef96cc3486ff2433",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:eb985510a57d5626995e546d1d6ee1f84f2762f7ce43b52f1b57332e7065d6df",
+  "input_digest": "sha256:5fdca13fa7c5926a000ee3dd121973e2e44a1e528cd60bfa7fa03a711913f75e",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -639,9 +740,13 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] Does an idle Claude Code TUI stay silent in tmux for a full 30-minute window? Measure in the
-      first M1 task with `arm --dry-run`; if it does not, replace the `output` signal with the
-      deferred transcript-age signal through a spec revision — *Owner: Jesus Lara*
+- [ ] Does an idle Claude Code TUI stay silent for the full quiet window? — *Owner: Jesus Lara*.
+      During M1, have the operator run `python -m parrot.sdd.scripts.supervision arm --dry-run`
+      on the host with one idle live worker and no other activity. Record the start time, signal
+      history, report path and outcome in the task evidence. Require 30 uninterrupted quiet
+      minutes plus 120 seconds of grace, a report, successful disarm and zero suspend calls.
+      A worker sandbox cannot perform this check. If idle redraws keep resetting the timer,
+      revise the spec to evaluate transcript age before enabling real suspension.
 - [ ] Is `disable-model-invocation: true` accepted by every check that parses command frontmatter
       (`/security-check`, installer tests)? Verify in the M3 task — *Owner: implementing task*
 - [x] Scope: one repository or the whole host? — *Resolved by the author*: the whole host (the
@@ -670,7 +775,8 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Pages**:
   - `wiki/sdd-tooling/sdd/worker-supervision.md` — create: what the supervisor does, how to arm,
     inspect and cancel it, the two activity signals, the report, the state directory, the refusals
-    and the known limits of §7.
+    and the known limits of §7. Explain incomplete polls, vanished workers, the cancellation
+    deadline, retained failures and how to clear them.
 - **API modules**:
   - `parrot.sdd.scripts.supervision`
 
@@ -694,3 +800,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-30 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-30 | Codex | Require reliable polls, owned launch and cancellation, worker guards, reaped CPU accounting, complete report history and durable suspend errors. |

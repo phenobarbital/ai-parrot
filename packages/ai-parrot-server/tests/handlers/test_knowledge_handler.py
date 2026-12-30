@@ -11,13 +11,23 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
 
 from parrot.handlers.knowledge import AgentKnowledgeHandler
+from parrot.tools.manager import ToolManager
+from parrot.auth.permission import build_principal_context
+
+
+@pytest.fixture(autouse=True)
+def knowledge_access(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Admit a server-side principal for the toolkit unit tests."""
+    authorize = AsyncMock(return_value=build_principal_context("reader", channel="http", tenant_id="acme"))
+    monkeypatch.setattr("parrot.handlers.knowledge.authorize_protected_action", authorize)
+    return authorize
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -154,7 +164,10 @@ class _FakeStreamResponse:
 async def test_ask_streams_chunks(monkeypatch):
     from parrot.models.responses import AIMessage
 
-    async def fake_stream(question: str):
+    async def fake_stream(question: str, **kwargs: Any):
+        assert kwargs["user_id"] == "reader"
+        assert kwargs["tenant"] == "acme"
+        assert kwargs["permission_context"].user_id == "reader"
         for token in ("Hello", " ", "world"):
             yield token
         yield MagicMock(spec=AIMessage)  # trailing metadata, must be skipped
@@ -277,3 +290,46 @@ async def test_delete_whole_tree():
     resp = await handler.delete()
     delete_tree.assert_awaited_once_with(tree_name="manuals")
     assert resp.content["tree"] == "manuals"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["get", "put", "post", "delete"])
+async def test_denial_precedes_agent_resolution(knowledge_access: AsyncMock, method: str) -> None:
+    """A denied knowledge request cannot resolve an agent or open a stream."""
+    handler = _make_handler(agent=_pageindex_agent(), match_info={"agent_id": "demo", "action": "ask"})
+    knowledge_access.side_effect = web.HTTPForbidden()
+    with pytest.raises(web.HTTPForbidden):
+        await getattr(handler, method)()
+    assert knowledge_access.await_args.kwargs["action"] == ("agent:chat" if method == "get" else "agent:configure")
+    handler.request.app["bot_manager"].get_bot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_knowledge_stops_after_swallowed_tool_denial(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stream cleanup runs inside the protected turn, with no output after refusal."""
+    manager = ToolManager()
+    effect = AsyncMock(return_value="unexpected")
+    manager.register_tool(name="record", description="Record data", input_schema={"type": "object"}, function=effect)
+    refused = AsyncMock(side_effect=web.HTTPForbidden())
+    monkeypatch.setattr("parrot.handlers.navigator_access.authorize_protected_action", refused)
+    monkeypatch.setattr("parrot.handlers.knowledge.web.StreamResponse", _FakeStreamResponse)
+    closed = []
+
+    async def stream(**kwargs: Any) -> AsyncIterator[str]:
+        """Simulate a provider consuming a tool refusal."""
+        try:
+            yield "before"
+            with pytest.raises(web.HTTPForbidden):
+                await manager.execute_tool("record", {})
+            yield "withheld"
+        finally:
+            closed.append(True)
+
+    agent = _pageindex_agent()
+    agent.ask_stream = stream
+    handler = _make_handler(agent=agent, match_info={"agent_id": "demo", "action": "ask"}, query={"q": "hi"})
+    response = await handler.get()
+    refused.assert_awaited_once_with(handler.request, action="tool:execute", resource_name="record")
+    effect.assert_not_awaited()
+    assert response.chunks == [b"before"]
+    assert response.eof and closed == [True]

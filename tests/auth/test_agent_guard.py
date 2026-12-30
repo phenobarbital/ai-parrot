@@ -304,14 +304,18 @@ class TestPBACAgentAccessGuardBehavior:
         assert "requires_permission" in source
         assert "navigator_auth.abac.decorators" in source
 
-    def test_agent_py_fails_open_on_missing_pbac(self):
-        """Verify agent.py returns None when security is not in app."""
-        path = _SRC_ROOT / "parrot" / "handlers" / "agent.py"
-        source = path.read_text()
-        # Should contain graceful fallback when guardian is None
-        assert "guardian is None" in source
-        assert "return None" in source
-        assert "return mcp_server_configs" in source  # MCP fail-open
+    @pytest.mark.asyncio
+    async def test_agent_py_fails_closed_on_missing_pbac(self, navigator_request):
+        """A validated caller is refused (503), not allowed, when no PDP is installed."""
+        from parrot.handlers.agent import AgentTalk
+
+        handler = AgentTalk.__new__(AgentTalk)
+        handler._request = navigator_request(grants=None)
+        handler.logger = MagicMock()
+        handler.json_response = lambda data, status=200: web.json_response(data, status=status)
+
+        denied = await handler._check_pbac_agent_access("finance_bot")
+        assert denied is not None and denied.status == 503
 
     def test_agent_py_filters_denied_tools_from_session_manager(self):
         """_filter_tools_for_user calls remove_tool for denied tools."""

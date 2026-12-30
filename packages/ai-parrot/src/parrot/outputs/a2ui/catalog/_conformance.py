@@ -58,6 +58,7 @@ from parrot.outputs.a2ui.catalog._conformance_map import (  # FEAT-982 D5 (re-ex
     _list_problem,
 )
 from parrot.outputs.a2ui.catalog.parrot import _interactions as _ix
+from parrot.outputs.a2ui.catalog.parrot._head import HEAD_PLACEHOLDERS
 from parrot.outputs.a2ui.catalog.parrot._interactions import (
     DEFINED_REACTIONS,
     EVENT_FEATURE,
@@ -101,7 +102,7 @@ COMMON_PROPS: Final[frozenset[str]] = frozenset(
 
 #: D18 gate: only components whose ``INSTRUCTIONS`` are in step with their ``SCHEMA`` are stripped.
 STRIP_COMPONENTS: Final[frozenset[str]] = frozenset(
-    {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery", "Narrative"}
+    {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery", "Narrative", "Section"}
 )
 
 _TEXT_TONES: Final[tuple[str, ...]] = ("good", "warn", "bad", "info", "neutral")
@@ -416,7 +417,8 @@ def _check_report_table(comp: dict[str, Any], findings: list[_Finding]) -> None:
         value = comp[key]
         problem = None
         allowed = ("grouped", "pivot") if key != "groupSort" and _ix._gate_open(_ix.DASHBOARD_PARITY) else ("grouped",)
-        if comp.get("variant") not in allowed:
+        ledger_label = key == "totalLabel" and comp.get("style") == "ledger" and _ix._gate_open(_ix.LEDGER_SHARE_TOTAL)
+        if comp.get("variant") not in allowed and not ledger_label:
             problem = f"{key} needs variant 'grouped'"
             if comp.get("variant") == "pivot" and key != "groupSort":
                 problem = "pivot totals need dashboard-parity"
@@ -430,6 +432,36 @@ def _check_report_table(comp: dict[str, Any], findings: list[_Finding]) -> None:
             problem = "totalLabel must be a string of at most 40 characters"
         if problem is not None:
             _drop_nested(comp, comp, key, INVALID_PROP_VALUE, problem, key, findings)
+
+
+def _check_share_of(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-1095: TableColumn.shareOf — gate, placement (ledger style or grouped variant), base column validity."""
+    columns = comp.get("columns")
+    if not isinstance(columns, list):
+        return
+    numeric_names = {
+        column["name"]
+        for column in columns
+        if isinstance(column, dict)
+        and isinstance(column.get("name"), str)
+        and column.get("type") in ("integer", "number")
+    }
+    gate_open = _ix._gate_open(_ix.LEDGER_SHARE_TOTAL)
+    for index, column in enumerate(columns):
+        if not isinstance(column, dict) or "shareOf" not in column:
+            continue
+        base = column["shareOf"]
+        path = f"columns.{index}.shareOf"
+        if not gate_open:
+            _drop_nested(comp, column, "shareOf", UNKNOWN_PROP, "unknown key 'shareOf'", path, findings)
+            continue
+        if comp.get("style") != "ledger" and comp.get("variant") != "grouped":
+            problem = "needs ledger style or grouped variant"
+        elif not isinstance(base, str) or base == column.get("name") or base not in numeric_names:
+            problem = "must name another numeric column"
+        else:
+            continue
+        _drop_nested(comp, column, "shareOf", INVALID_PROP_VALUE, problem, path, findings)
 
 
 def _check_chart_parity(comp: dict[str, Any], findings: list[_Finding]) -> None:
@@ -545,6 +577,49 @@ def _is_tile_binding(key: str, value: Any) -> bool:
     path_binding = set(value) == {"path"} and isinstance(value["path"], str) and value["path"].startswith("/")
     call_binding = isinstance(value.get("call"), str) and isinstance(value.get("args"), dict)
     return path_binding or call_binding
+
+
+_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(r"\{([^{}]*)\}")
+
+
+def _meta_problem(comp: dict[str, Any], meta: Any) -> str | None:
+    """Return why a head ``meta`` value is invalid, or ``None`` when it conforms."""
+    if not isinstance(meta, dict):
+        return "meta must be an object"
+    template = meta.get("template")
+    if not isinstance(template, str) or not template or len(template) > 40:
+        return "meta.template must be a non-empty string of at most 40 characters"
+    placeholders = set(_PLACEHOLDER_RE.findall(template))
+    unknown = placeholders - HEAD_PLACEHOLDERS
+    if unknown:
+        return f"meta.template uses unknown placeholder(s) {sorted(unknown)}"
+    aggregate = meta.get("aggregate")
+    if "value" in placeholders and aggregate is None:
+        return "meta.template uses {value} without an aggregate"
+    if aggregate is not None:
+        if not isinstance(aggregate, dict):
+            return "meta.aggregate must be an object"
+        source = aggregate.get("source")
+        if source is not None and not (isinstance(source, str) and source):
+            return "meta.aggregate.source must be a non-empty string"
+        if comp.get("component") == "Section" and source is None:
+            return "a Section meta.aggregate needs a source"
+    return None
+
+
+def _check_head_props(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-1095: head `icon` / `meta`. Closed gates drop them; open gates validate them. Soft findings only."""
+    for key, gate in (("icon", _ix.HEAD_ICON), ("meta", _ix.HEAD_META)):
+        if key in comp and not _ix._gate_open(gate):
+            _drop_nested(comp, comp, key, INVALID_PROP_VALUE, f"{key} needs the {gate} gate", key, findings)
+    icon = comp.get("icon")
+    if "icon" in comp and not (isinstance(icon, str) and _ICON_NAME_RE.match(icon)):
+        _drop_nested(comp, comp, "icon", INVALID_PROP_VALUE, "icon must be '<prefix>:<name>'", "icon", findings)
+    if "meta" not in comp:
+        return
+    problem = _meta_problem(comp, comp["meta"])
+    if problem:
+        _drop_nested(comp, comp, "meta", INVALID_PROP_VALUE, problem, "meta", findings)
 
 
 def _check_category_tiles(comp: dict[str, Any], findings: list[_Finding]) -> None:
@@ -797,15 +872,20 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_filter_items(comp, schema, findings)
     elif name == "DataTable":
         _check_column_date_format(comp, findings)
+        _check_share_of(comp, findings)
         _check_measures(comp, findings)
         _check_pivot_gate(comp, findings)
         _check_report_table(comp, findings)
         _check_pivot_v2(comp, findings)
+        _check_head_props(comp, findings)
     elif name == "Chart":
         _check_chart_parity(comp, findings)
         _check_dashboard_props(comp, name, findings)
         _check_thermometer_targets(comp, findings)
         _check_category_tiles(comp, findings)
+        _check_head_props(comp, findings)
+    elif name in ("InfoCard", "Section"):
+        _check_head_props(comp, findings)
     elif name == "KPICard":
         _check_dashboard_props(comp, name, findings)
     elif name == "Narrative":
@@ -935,6 +1015,8 @@ def _variant_problem(comp: dict[str, Any], event: str, *, allow_tiles: bool = Tr
 
     FEAT-1091: ``variant: "tiles"`` emits ``pointClick`` only (never ``blankClick``) and never drills
     (``allow_tiles=False`` from the drill check).
+    FEAT-1095: ``variant: "split"`` mirrors ``tiles`` behind ``split-click`` (``pointClick`` only, never
+    ``blankClick`` or drill).
     """
     name = comp.get("component")
     if name == "Chart":
@@ -949,7 +1031,10 @@ def _variant_problem(comp: dict[str, Any], event: str, *, allow_tiles: bool = Tr
             and comp.get("variant") == "tiles"
             and _ix._gate_open(_ix.CATEGORY_TILES)
         )
-        if comp.get("variant") is not None and not tiles_click:
+        split_click = (
+            allow_tiles and event == "pointClick" and comp.get("variant") == "split" and _ix._gate_open(_ix.SPLIT_CLICK)
+        )
+        if comp.get("variant") is not None and not (tiles_click or split_click):
             return f"a chart with variant {comp.get('variant')!r} emits no clicks"
     elif name == "DataTable" and event == "rowClick":
         variant = comp.get("variant")
@@ -1442,6 +1527,36 @@ def _check_aggregate(
     return []
 
 
+def _check_head_meta_source(
+    comp: dict[str, Any], by_id: Mapping[str, dict[str, Any]], *, complete: bool, severity: str
+) -> list[dict[str, Any]]:
+    """FEAT-1095: a head ``meta.aggregate.source`` that is a component id must name a Chart or DataTable here.
+
+    A ``/path`` source is a data-model pointer and is not checked here; on a partial update without the surface's
+    existing components (``complete`` false) an unknown id is not reported. Cosmetic: ``soft`` unless props raise.
+    """
+    meta = comp.get("meta")
+    aggregate = meta.get("aggregate") if isinstance(meta, dict) else None
+    source = aggregate.get("source") if isinstance(aggregate, dict) else None
+    if not isinstance(source, str) or not source or source.startswith("/"):
+        return []
+    owner = str(comp.get("id"))
+    target = by_id.get(source)
+    if target is None and not complete:
+        return []
+    if target is None or target.get("component") not in _AGGREGATE_SOURCES:
+        return [
+            {
+                "code": INVALID_PROP_VALUE,
+                "message": f"{comp.get('component')} {owner!r}: meta.aggregate.source {source!r} must be a Chart or "
+                "DataTable of this surface (or a '/path').",
+                "path": f"{owner}.meta",
+                "severity": severity,
+            }
+        ]
+    return []
+
+
 def overlay_chain_issues(components: Sequence[Component]) -> list[dict[str, Any]]:
     """Longest ``openOverlay.contentId`` chain through component subtrees (D7).
 
@@ -1618,6 +1733,8 @@ def validate_components(
             found = found + _check_drill(data)
         if data.get("component") == "KPICard" and "cross-filter" in _ix.ENABLED_FEATURES:
             found = found + _check_aggregate(data, dicts, data_model, complete=complete)
+        if "meta" in data and _ix._gate_open(_ix.HEAD_META):
+            found = found + _check_head_meta_source(data, dicts, complete=complete, severity=soft_severity)
         if (
             data.get("component") == "FilterBar"
             and _ix.FILTERBAR_V2 in _ix.ENABLED_FEATURES

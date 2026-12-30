@@ -200,29 +200,15 @@ class TestScenario2BotListingFilter:
     """Two bots with different policies → listing returns only allowed."""
 
     @pytest.mark.asyncio
-    async def test_get_all_returns_only_allowed_bots(self):
+    async def test_get_all_returns_only_allowed_bots(self, navigator_request):
         """ChatbotHandler._get_all() filters based on policy."""
         from parrot.handlers.bots import ChatbotHandler
 
-        # Evaluator only allows bot_a
-        evaluator = _make_mock_evaluator(allow_all=False, allowed_agents=["bot_a"])
-        app = _make_mock_app(evaluator)
-
         handler = MagicMock(spec=ChatbotHandler)
         handler.logger = MagicMock()
-
-        session = MagicMock()
-        session.get = MagicMock(return_value={
-            "username": "user", "groups": ["guest"],
-            "roles": [], "programs": [],
-        })
-        handler.request = MagicMock()
-        handler.request.session = session
-        handler.request.app = app
-
-        # Two agents: bot_a and bot_b
-        def bot_model_to_dict(agent):
-            return {"name": agent.name}
+        # The real PDP only grants bot_a
+        handler.request = navigator_request(grants=[("agent:bot_a", "agent:list")])
+        handler.query_parameters = MagicMock(return_value={})
 
         agent_a = MagicMock()
         agent_a.name = "bot_a"
@@ -230,28 +216,17 @@ class TestScenario2BotListingFilter:
         agent_b.name = "bot_b"
 
         handler._get_db_agents = AsyncMock(return_value=[agent_a, agent_b])
-        handler._bot_model_to_dict = MagicMock(side_effect=bot_model_to_dict)
+        handler._bot_model_to_dict = MagicMock(side_effect=lambda agent: {"name": agent.name})
         handler._registry = None
         handler.json_response = MagicMock(return_value={"status": 200})
-
-        handler._get_pbac_evaluator = ChatbotHandler._get_pbac_evaluator.__get__(
-            handler, ChatbotHandler
-        )
-        handler._build_eval_context = ChatbotHandler._build_eval_context.__get__(
-            handler, ChatbotHandler
-        )
         handler._get_all = ChatbotHandler._get_all.__get__(handler, ChatbotHandler)
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
-             patch('parrot.handlers.bots._ResourceType', MagicMock(AGENT='AGENT')):
-            await handler._get_all()
+        await handler._get_all()
 
         handler.json_response.assert_called_once()
         result = handler.json_response.call_args[0][0]
-        agent_names = [a["name"] for a in result["agents"]]
-        assert "bot_a" in agent_names
-        assert "bot_b" not in agent_names
+        assert [a["name"] for a in result["agents"]] == ["bot_a"]
+        assert result["total"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -325,47 +300,26 @@ class TestScenario4ToolListFilter:
     """ToolList.get() filters tools based on PBAC policy."""
 
     @pytest.mark.asyncio
-    async def test_toollist_filters_based_on_policy(self):
+    async def test_toollist_filters_based_on_policy(self, navigator_request):
         """ToolList returns only allowed tools."""
         from parrot.handlers.bots import ToolList
 
-        evaluator = _make_mock_evaluator(allow_all=False, allowed_agents=["tool_public"])
-        evaluator.filter_resources = MagicMock(return_value=MagicMock(
-            allowed=["tool_public"]
-        ))
-        app = _make_mock_app(evaluator)
-
         handler = MagicMock(spec=ToolList)
-        session = MagicMock()
-        session.get = MagicMock(return_value={
-            "username": "restricted_user", "groups": ["guest"],
-            "roles": [], "programs": [],
-        })
-        handler.request = MagicMock()
-        handler.request.session = session
-        handler.request.app = app
+        handler.request = navigator_request(grants=[("tool:tool_public", "tool:list")])
         handler.json_response = MagicMock(return_value={"status": 200})
         handler.error = MagicMock(return_value={"status": 400})
-        handler._get_pbac_evaluator = ToolList._get_pbac_evaluator.__get__(
-            handler, ToolList
-        )
-        handler._build_eval_context = ToolList._build_eval_context.__get__(
-            handler, ToolList
-        )
-        handler.get = ToolList.get.__get__(handler, ToolList)
+        get = ToolList.get
+        while hasattr(get, "__wrapped__"):
+            get = get.__wrapped__
 
         mock_tools = {"tool_public": "path.public", "tool_admin": "path.admin"}
 
-        with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
-             patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
-             patch('parrot.handlers.bots._ResourceType', MagicMock(TOOL='TOOL')), \
-             patch('parrot.handlers.bots.get_toolkit_resolver', return_value=_fake_resolver(mock_tools)):
-            await handler.get()
+        with patch("parrot.handlers.bots.get_toolkit_resolver", return_value=_fake_resolver(mock_tools)):
+            await get(handler)
 
         handler.json_response.assert_called_once()
         result = handler.json_response.call_args[0][0]
-        assert "tool_public" in result["tools"]
-        assert "tool_admin" not in result["tools"]
+        assert list(result["tools"]) == ["tool_public"]
 
 
 # ---------------------------------------------------------------------------

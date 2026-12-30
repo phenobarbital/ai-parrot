@@ -11,15 +11,10 @@ AgentTalk._get_user_session"); ``post``/``get`` are fully overridden with A2UI's
 own request/response shape — nothing else of AgentTalk's behavior is inherited
 in practice.
 
-Security note (spec §8 resolved OQ): ``AgentTalk`` never builds a
-``PermissionContext`` at all (``grep -rn "PermissionContext(" packages/*/src``
-proves it). Since G7 makes ``permission_context`` the *only* barrier before a
-renderer can invoke ANY ToolManager tool, this handler builds one via
-:func:`~parrot.auth.permission.build_principal_context`. ``roles`` defaults to
-an empty ``frozenset()`` there, so role-gated PBAC policies **deny by
-default** — the safe direction for a renderer-invocable surface, at the cost
-of requiring real role claims to be threaded in before a role-gated tool will
-work here.
+Security note: A2UI lets a renderer invoke any ToolManager tool, so dispatch
+and the event stream need ``agent:chat`` on the resolved agent, and every tool
+dispatch of the request needs ``tool:execute``. Both are decided from the
+Navigator identity of this request (:mod:`parrot.handlers.navigator_access`).
 
 Transport stays thin (spec §7): authenticate -> build context -> ``dispatch``
 -> serialize. All protocol decisions live in :class:`A2UIRuntime`.
@@ -48,9 +43,9 @@ from navconfig.logging import logging
 from parrot.handlers.caller_context import with_request_caller
 from parrot.a2a.models import A2UI_MEDIA_TYPE
 from navigator_auth.decorators import is_authenticated, user_session
-from parrot.auth.permission import build_principal_context
 from parrot.handlers.agent import AgentTalk
-from parrot.handlers.models.ui_surfaces import PgUISurfaceStore
+from parrot.handlers.navigator_access import ToolGate, authorize_protected_action
+from parrot.handlers.models.ui_surfaces import PgUISurfaceStore, UISurfaceRecord
 from parrot.handlers.ui_surfaces import (
     SurfaceNegotiationService,
     resolve_surface_access,
@@ -69,6 +64,7 @@ from parrot.outputs.a2ui.runtime.models import (
     error_envelope,
 )
 from parrot.outputs.a2ui.serialization import iter_jsonl, serialize
+from parrot.tools.manager import protected_dispatch
 
 __all__ = ["A2UIHandler"]
 
@@ -151,10 +147,19 @@ class A2UIHandler(AgentTalk):
         executor = ToolManagerExecutor(agent.tool_manager)
         return A2UIRuntime(executor=executor, surfaces=store, pending=store), store
 
+    def _denied(self, gate: ToolGate) -> web.Response:
+        """Sanitized response for a tool dispatch refused during this request."""
+        return self.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+
     @with_request_caller
     async def post(self) -> web.Response:
         """POST /api/v1/agents/{agent_id}/a2ui — dispatch one or more R->A envelopes."""
         raw_body = await self.request.text()
+        agent_id = self.request.match_info.get("agent_id", "")
+        denied = await self._check_pbac_agent_access(agent_id=agent_id, action="agent:chat")
+        if denied is not None:
+            return denied
+        context = await authorize_protected_action(self.request, action="agent:chat", resource_name=agent_id)
         agent, user_id, session_id, err = await self._authenticate(self._resolution_data())
         if err is not None:
             return err
@@ -184,40 +189,46 @@ class A2UIHandler(AgentTalk):
                 status=400,
             )
 
-        permission_context = build_principal_context(principal=user_id, channel="a2ui")
+        gate = ToolGate(self.request, context)
+
         runtime, _store = self._build_runtime(agent, user_id)
 
         messages: list[dict] = []
-        for envelope in envelopes:
-            ctx = A2UICallContext(
-                agent_id=agent.name,
-                user_id=user_id,
-                session_id=session_id,
-                transport="http",
-                streaming=False,
-                permission_context=permission_context,
-            )
-            result = await runtime.dispatch(envelope, ctx)
-
-            is_sole_error = len(result.messages) == 1 and "error" in result.messages[0] and result.user_turn is None
-            if is_sole_error and len(envelopes) == 1:
-                return self.json_response(result.messages[0], status=400)
-
-            messages.extend(result.messages)
-
-            if result.user_turn is not None:
-                # FEAT-469 TASK-2575 (spec §3 Module 8, G3): thread the
-                # surface state into this turn so tools invoked during it
-                # receive it via the reserved `_a2ui_surface_state` kwarg.
-                response = await agent.ask(
-                    question=result.user_turn,
-                    session_id=session_id,
+        with protected_dispatch(context, gate):
+            for envelope in envelopes:
+                ctx = A2UICallContext(
+                    agent_id=agent.name,
                     user_id=user_id,
-                    a2ui_surface_state=result.surface_state,
+                    session_id=session_id,
+                    transport="http",
+                    streaming=False,
+                    permission_context=context,
                 )
-                turn_envelope = getattr(response, "a2ui_envelope", None)
-                if turn_envelope is not None:
-                    messages.append(turn_envelope)
+                result = await runtime.dispatch(envelope, ctx)
+                if gate.denial is not None:
+                    return self._denied(gate)
+
+                is_sole_error = len(result.messages) == 1 and "error" in result.messages[0] and result.user_turn is None
+                if is_sole_error and len(envelopes) == 1:
+                    return self.json_response(result.messages[0], status=400)
+
+                messages.extend(result.messages)
+
+                if result.user_turn is not None:
+                    # FEAT-469 TASK-2575 (spec §3 Module 8, G3): thread the
+                    # surface state into this turn so tools invoked during it
+                    # receive it via the reserved `_a2ui_surface_state` kwarg.
+                    response = await agent.ask(
+                        question=result.user_turn,
+                        session_id=session_id,
+                        user_id=user_id,
+                        a2ui_surface_state=result.surface_state,
+                    )
+                    if gate.denial is not None:
+                        return self._denied(gate)
+                    turn_envelope = getattr(response, "a2ui_envelope", None)
+                    if turn_envelope is not None:
+                        messages.append(turn_envelope)
 
         if len(messages) == 1:
             return web.json_response(messages[0], status=200, content_type=A2UI_MEDIA_TYPE)
@@ -231,6 +242,11 @@ class A2UIHandler(AgentTalk):
         ``/capabilities`` and ``/surfaces/{surface_id}`` both return a plain
         ``web.Response``; only the default branch prepares an SSE stream.
         """
+        denied = await self._check_pbac_agent_access(
+            agent_id=self.request.match_info.get("agent_id", ""), action="agent:chat"
+        )
+        if denied is not None:
+            return denied
         if self.request.path.rstrip("/").endswith("/capabilities"):
             return await self._get_capabilities()
         if "surface_id" in self.request.match_info:
@@ -294,7 +310,19 @@ class A2UIHandler(AgentTalk):
         token = qs.get("share")
         scope = await get_scope_resolver(self.request.app).resolve(self.request)
 
-        record, error = await resolve_surface_access(self._ui_surfaces_store(), surface_id, user_id, token, scope=scope)
+        async def authorize_surface(surface: UISurfaceRecord) -> None:
+            """A different agent in the URL cannot confer access to the stored agent."""
+            if surface.agent_id and surface.agent_id != self.request.match_info.get("agent_id"):
+                current = await authorize_protected_action(
+                    self.request, action="agent:chat", resource_name=surface.agent_id
+                )
+                admitted = self._turn_context
+                if (current.user_id, current.tenant_id) != (admitted.user_id, admitted.tenant_id):
+                    raise web.HTTPForbidden(reason="Access denied")
+
+        record, error = await resolve_surface_access(
+            self._ui_surfaces_store(), surface_id, user_id, token, scope=scope, authorize=authorize_surface
+        )
         if error is not None:
             message, status = error
             return self.json_response({"status": "error", "message": message}, status=status)
@@ -322,6 +350,15 @@ class A2UIHandler(AgentTalk):
             while True:
                 delivered_any = False
                 for record in await store.list_undelivered(session_id):
+                    try:
+                        current = await authorize_protected_action(
+                            self.request, action="agent:chat", resource_name=self.request.match_info["agent_id"]
+                        )
+                    except web.HTTPException:
+                        return response
+                    admitted = self._turn_context
+                    if (current.user_id, current.tenant_id) != (admitted.user_id, admitted.tenant_id):
+                        return response
                     envelope = serialize(
                         CallRendererFunction(
                             functionCallId=record.function_call_id,
