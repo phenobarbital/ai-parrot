@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: HOTFIX-b49f3bc27d06-6
@@ -87,11 +87,11 @@ from parrot.mcp.transports.websocket import PUBLIC_ONLY_ATTR
 
 ## Acceptance Criteria
 
-- [ ] PATCH con un destino interno devuelve 403 sin guardar ni conectar.
-- [ ] Un descriptor guardado con destino interno no se conecta.
-- [ ] La conexión HTTP o SSE de una URL de usuario no alcanza una dirección interna por redirección ni por DNS.
-- [ ] URLs públicas, URLs permitidas por la política y hosts del operador siguen funcionando.
-- [ ] Pasan los comandos indicados.
+- [x] PATCH con un destino interno devuelve 403 sin guardar ni conectar.
+- [x] Un descriptor guardado con destino interno no se conecta.
+- [x] La conexión HTTP o SSE de una URL de usuario no alcanza una dirección interna por redirección ni por DNS.
+- [x] URLs públicas, URLs permitidas por la política y hosts del operador siguen funcionando.
+- [x] Pasan los comandos indicados.
 
 ## Validation Commands
 
@@ -109,4 +109,16 @@ Implementar en el sub-worktree asignado. Verificar rutas y firmas antes de edita
 
 ## Completion Note
 
-_Pending._
+Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 508s · Tokens: n/a. Sin correcciones de revisión.
+
+Los tests de `test_navigator_auth_1_session_mcp.py` y `test_session_mcp_descriptors.py` no necesitaron cambios.
+
+Verificación: los tres comandos indicados pasan (114 + 2 omitidos, 1, 26); además `test_mcp_helper_handler.py` 24 y `test_mcp_restore_hook.py` 10 (2 omitidos). Validación merge: `failed` con 36 fallos, los mismos que la ejecución final de la tarea 6.
+
+Cambios de comportamiento: una URL propia que no resuelve o resuelve a una dirección no pública devuelve 403 en PATCH y se omite, sin log, en el turno de chat y en GET.
+
+Revisión independiente: los criterios se cumplen. Sugerencias no aplicadas: registrar los descartes, limitar el tiempo de la consulta DNS, unificar la comprobación con `admit_destination`, quitar la rama `CancelledError` de `sse.py`, y faltan pruebas para `apply_to_global` y cancelación SSE. Las URLs permitidas por `mcp_endpoints` no usan sesión protegida.
+
+Hallazgo previo fuera de alcance (`issue:88b3fc8b7599`, crítico): un POST de chat con `method_name` puede llamar a `add_*_mcp_server` sin ninguno de estos controles.
+
+Reuse: R2 (`egress.resolve_check`, `guarded_session`, `PUBLIC_ONLY_ATTR`, política de tooling); nuevo solo `guard_session_destinations` y `_create_http_session`.

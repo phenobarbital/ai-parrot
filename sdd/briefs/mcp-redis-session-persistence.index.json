@@ -136,7 +136,7 @@
       "feature_id": "BRIEF-b49f3bc27d06",
       "feature": "mcp-redis-session-persistence",
       "spec": "sdd/briefs/mcp-redis-session-persistence.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -147,7 +147,7 @@
       "assigned_to": "sdd-worker",
       "file": "sdd/briefs/mcp-redis-session-persistence/tasks/HOTFIX-b49f3bc27d06-7-guard-session-mcp-destinations.md",
       "started_at": "2026-12-30T16:27:31Z",
-      "completed_at": null
+      "completed_at": "2026-12-30T16:42:28Z"
     }
   ]
 }
