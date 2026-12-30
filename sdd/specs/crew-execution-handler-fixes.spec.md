@@ -47,7 +47,7 @@ results. The issue names only `put`; `get` was found while triaging it and the o
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:208ee8ce2cd948790fb37c413334c656003dd3e4a073b69eebc7a37882db28d0 evaluation_digest=sha256:c3bd8f504e362fdb163db452535996476dde5a78a421367e2d44da90d9fb0530 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:fbc28be9710d95e26ed066d0f6a321c2932c2e99616518b86bf164af08e5d8c9 evaluation_digest=sha256:4a58d462ad19214820cc139bd86eee0622f95149bf4bc321bf6c48c01d3e15df rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -205,7 +205,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:208ee8ce2cd948790fb37c413334c656003dd3e4a073b69eebc7a37882db28d0 evaluation_digest=sha256:c3bd8f504e362fdb163db452535996476dde5a78a421367e2d44da90d9fb0530 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:fbc28be9710d95e26ed066d0f6a321c2932c2e99616518b86bf164af08e5d8c9 evaluation_digest=sha256:4a58d462ad19214820cc139bd86eee0622f95149bf4bc321bf6c48c01d3e15df rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -213,7 +213,7 @@ Findings:
 - none
 
 Diagnostics:
-- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/sdd/specs/crew-execution-handler-fixes.spec.md; message: no fenced yaml block under '## Decisions'
+- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-1098-crew-execution-handler-fixes/sdd/specs/crew-execution-handler-fixes.spec.md; message: no fenced yaml block under '## Decisions'
 
 Coverage:
 - Subsystems: auth, server
@@ -246,13 +246,13 @@ Coverage:
       "code": "SPEC_BLOCK_MISSING",
       "decision_id": null,
       "message": "no fenced yaml block under '## Decisions'",
-      "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/crew-execution-handler-fixes.spec.md"
+      "path": "/home/jesuslara/proyectos/ai-parrot/.parrot/worktrees/feat-FEAT-1098-crew-execution-handler-fixes/sdd/specs/crew-execution-handler-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:c3bd8f504e362fdb163db452535996476dde5a78a421367e2d44da90d9fb0530",
+  "evaluation_digest": "sha256:4a58d462ad19214820cc139bd86eee0622f95149bf4bc321bf6c48c01d3e15df",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:208ee8ce2cd948790fb37c413334c656003dd3e4a073b69eebc7a37882db28d0",
+  "input_digest": "sha256:fbc28be9710d95e26ed066d0f6a321c2932c2e99616518b86bf164af08e5d8c9",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
