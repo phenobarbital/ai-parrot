@@ -209,21 +209,54 @@ async def save_changes(request: web.Request, response: web.Response, session: An
         session.is_changed = False
     if not committed:
         raise web.HTTPServiceUnavailable(reason="MCP session update was not saved")
+    for key, value in changes.items():
+        adopt_clients(previous.get(key), value)
+
+
+def adopt_clients(previous: Any, current: Any) -> None:
+    """Hand the clients owned by a stored ToolManager to the manager replacing it.
+
+    Both managers keep one registry and lock, so every client is still closed exactly once, including
+    one that finishes connecting on the previous manager. Does nothing unless both are ToolManagers.
+    """
+    if not isinstance(previous, ToolManager) or not isinstance(current, ToolManager) or previous is current:
+        return
+    current._mcp_clients = previous._mcp_clients
+    current._mcp_configs = previous._mcp_configs
+    current._mcp_lock = previous._mcp_lock
+    registered = set(current.list_tools())
+    for name in previous.list_mcp_servers():
+        for tool in previous.get_mcp_tools(name):
+            if tool.name not in registered:
+                current.register_tool(tool)
 
 
 def session_manager(base: ToolManager, shared: ToolManager | None, *, clone: bool = False) -> ToolManager:
-    """Drop stale caller proxies copied by ToolManager.clone without closing inherited clients."""
+    """Drop disconnected caller proxies copied by ToolManager.clone without closing inherited clients."""
     stale = [
         name
         for name in base.list_tools()
         if isinstance(tool := base.get_tool(name), MCPToolProxy)
         and (shared is None or tool is not shared.get_tool(name))
+        and not tool.mcp_client.is_connected
     ]
     if clone or stale or base is shared or any(base.list_mcp_servers()):
         base = base.clone()
         for name in stale:
             base.unregister_tool(name)
     return base
+
+
+def shadow_servers(manager: ToolManager, shared: ToolManager | None, names: set[str]) -> None:
+    """Remove the caller's inherited proxies of *names* from a request clone, closing nothing."""
+    for name in manager.list_tools():
+        tool = manager.get_tool(name)
+        if (
+            isinstance(tool, MCPToolProxy)
+            and tool.server_name in names
+            and (shared is None or tool is not shared.get_tool(name))
+        ):
+            manager.unregister_tool(name)
 
 
 def inherited_names(manager: ToolManager | None) -> set[str]:

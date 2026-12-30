@@ -388,6 +388,11 @@ class MCPClient:
         self._connected = False
         self._available_tools = []
 
+    @property
+    def is_connected(self) -> bool:
+        """Whether the client holds a live session; ``disconnect`` clears it."""
+        return self._connected
+
     def _detect_transport(self) -> str:
         """Auto-detect transport type."""
         if self.config.transport != "auto":

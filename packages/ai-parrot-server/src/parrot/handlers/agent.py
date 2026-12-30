@@ -1734,12 +1734,19 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             else agent.tool_manager.clone()
         )
         stack.push_async_callback(manager.disconnect_all_mcp)
+        # A session descriptor takes precedence over a same-name server the session already holds.
+        session_mcp.shadow_servers(manager, getattr(agent, "tool_manager", None), {entry.name for entry in descriptors})
         if configs:
             await self._add_session_mcp_servers(agent, request_session, manager, configs)
         if getattr(agent, "enable_mcp_restore", False):
             # A denied descriptor must still shadow a saved preference of the same name.
             reserved = session_mcp.inherited_names(getattr(agent, "tool_manager", None))
             reserved.update(entry.name for entry in descriptors)
+            # A live session-owned server is not reconnected, even when it contributes no tools.
+            ref = agent_tooling_ref(agent)
+            owner = request_session.get(f"{ref}_tool_manager") if request_session is not None else None
+            if isinstance(owner, ToolManager):
+                reserved.update(owner.list_mcp_servers())
             scope = {"tenant": tenant, "reserved_names": reserved}
             await self._restore_user_mcp_servers(
                 tool_manager=manager,
@@ -1811,12 +1818,15 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 # PATCH owns the commit so mixed requests cannot write before dataset authorization.
                 self._pending_mcp_changes = {k: target[k] for k in staged_keys if k in target}
             elif manager is not base and request_session is not None:
+                session_mcp.adopt_clients(request_session.get(manager_key), manager)
                 request_session[manager_key] = manager
             return manager
         except BaseException:
             if target is request_session and request_session is not None:
-                request_session.pop(manager_key, None)
+                discarded = request_session.pop(manager_key, None)
                 request_session.pop(marker_key, None)
+                if isinstance(discarded, ToolManager):
+                    await discarded.disconnect_all_mcp()
             raise
 
     async def _apply_user_toolkit_overrides(
