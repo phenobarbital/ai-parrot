@@ -129,7 +129,9 @@ Implementación en `509e29ffd9`, formato en `d4e1cc1dca` y guardado único de PA
 
 Tras la revisión independiente se corrigieron la validación de preferencias y la reversión de cambios de contexto al rechazarse la escritura en `7335de4af6`. Revisión de código tras formato en `a8b3e45c413344cc5dfce06ca4ae45eeb995a939`.
 
-Las 18 pruebas nuevas pasaron, incluidas las dos variantes sobre Redis real con claves únicas, rechazo de una escritura obsoleta, ejecución del proxy, cancelación y limpieza tras un fallo de registro. Ruff, Black y lint de SDD sin errores. Los cinco archivos de prueba del brief suman 51 éxitos, 6 fallos y 2 omisiones previstas por importación correcta. Evidencias en `artifacts/logs/b49f3bc27d06-{baseline,final,final-lint,remediation-lint,transport-baseline,upstream-error}.log`.
+En `ddb9cbf863` se validaron también los nombres resueltos por las fábricas, se reservaron los servidores heredados y se amplió la reversión de los índices del catálogo. La revisión de implementación tras el formato es `b981c4a7c06ccc8c9aa564e764e7e67dc9d1a21b`.
+
+Las 24 pruebas nuevas pasaron, incluidas las dos variantes sobre Redis real con claves únicas, rechazo de una escritura obsoleta, ejecución del proxy, cancelación y limpieza tras un fallo de registro. Ruff, Black y lint de SDD sin errores. Los cinco archivos de prueba del brief suman 57 éxitos, 6 fallos y 2 omisiones previstas por importación correcta. Evidencias en `artifacts/logs/b49f3bc27d06-{baseline,verified-head,verified-head-lint,aggregate-lint,transport-baseline,upstream-error}.log`.
 
 Reuse Assessment | `ToolManager.clone` conserva los proxies y crea un registro de clientes independiente. Se excluyen los proxies obsoletos del usuario antes de restaurar.
 Decision | Se reutilizan las políticas MCP y de herramientas, `TenantToolingPolicy.resolve_mcp`, la pila de salida del turno y `disconnect_all_mcp`. Se comprueba el rechazo explícito de Navigator antes de confirmar PATCH.
