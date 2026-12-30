@@ -809,9 +809,7 @@ async def test_restore_route_keeps_session_clients(
 
 
 @pytest.mark.parametrize("error", [web.HTTPServiceUnavailable(), asyncio.CancelledError()])
-async def test_failed_patch_keeps_session_clients(
-    harness: Harness, session: SessionData, error: BaseException
-) -> None:
+async def test_failed_patch_keeps_session_clients(harness: Harness, session: SessionData, error: BaseException) -> None:
     """A failed ordinary PATCH discards its partial manager without closing session-owned clients."""
     original = await _activate(harness, session)
     patch = await harness.handler("PATCH", {"tools": []}, session)
