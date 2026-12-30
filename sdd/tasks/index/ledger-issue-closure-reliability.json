@@ -162,7 +162,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -174,8 +174,8 @@
       "parallelism_notes": "Consumes collect_resolution_plan/validate_closure_evidence from TASK-6468 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py), ClosureStore from TASK-6469 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py), and guarded LedgerService methods from TASK-6470 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py).",
       "assigned_to": null,
       "started_at": "2026-12-30T00:10:43+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6471-ledger-closure-coordinator.md",
+      "completed_at": "2026-12-30T01:27:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6471-ledger-closure-coordinator.md",
       "acceptance_criteria": [
         "AC3",
         "AC4",
@@ -186,7 +186,8 @@
         "AC15",
         "AC16",
         "AC23"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6472",
