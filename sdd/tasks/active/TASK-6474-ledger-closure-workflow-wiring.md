@@ -177,6 +177,9 @@ No runtime symbols are imported. Existing document anchors and template usage ar
 
 ## Implementation Notes
 
+**Produced by TASK-6468 and TASK-6469.** The validation file's `review` reference must point to a JSON object that
+contains `head_sha` equal to the validated HEAD; planning and preparation reject any other review evidence.
+
 **Owner decision (2026-12-30, spec 0.4 §2): the closeout step writes the verdict artifact.** Before `prepare`,
 every host copy must: record `git rev-parse HEAD`; run `parrot sdd tests select ... --verdict --fresh` for the
 tier the closeout already requires; stop if HEAD moved or a tracked file changed; write

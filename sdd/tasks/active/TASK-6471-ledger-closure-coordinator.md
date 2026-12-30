@@ -128,6 +128,9 @@ def _gh(wt: Path, endpoint: str, *, patch: bool = False) -> str:
 
 ## Implementation Notes
 
+**Produced by TASK-6469.** To check a claim under the binding lock, then the ledger transaction, use
+`ClosureStore._binding_lock(issue_id, revision)`; `bind_claim` takes the same lock and fails if called inside it.
+
 **Owner decision (2026-12-30, spec 0.4 §2).** Record repository identity as the symlink-resolved
 `git rev-parse --path-format=absolute --git-common-dir` and reject a stored operation whose identity differs from
 the current repository. Snapshot the verdict artifact (`application/vnd.parrot.closure-verdict+json`) with the

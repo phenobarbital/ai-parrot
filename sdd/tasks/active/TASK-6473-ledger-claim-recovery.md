@@ -102,6 +102,10 @@ def main(argv: list[str] | None = None) -> int:
 
 ## Implementation Notes
 
+**Produced by TASK-6469.** Release and handoff hold `ClosureStore._binding_lock(issue_id, revision)` before the
+ledger transaction. Inside it write with `ClosureStore._write_binding` (run off the event loop); `bind_claim` takes
+the same lock and fails there.
+
 **Voluntary withdrawal (§2).** Add `--owner-binding FILE` to release-claim only. Reject combination
 with `--reviewed-orphan`. Parse the supplied file as a bounded, strict `ClaimBinding`. Require the
 original running binding under lock and the exact actor, execution key, issue and revision. Verify
