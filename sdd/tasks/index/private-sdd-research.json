@@ -52,7 +52,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -65,8 +65,9 @@
       "parallelism_notes": "Uses repository_paths and the existing synthetic worktree fixture independently.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6888-shared-research-root.md"
+      "completed_at": "2026-12-30T00:50:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6888-shared-research-root.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6889",

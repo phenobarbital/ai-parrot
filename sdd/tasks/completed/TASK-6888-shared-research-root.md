@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -156,4 +156,14 @@ Exercise primary, linked, orphan, non-repository, file, symlink and mkdir failur
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6888
+- Feature: private-sdd-research
+- Implementation SHA: 33d20b03747a4e697d340475be8b12b86a9630e4
+- Closed at (UTC): 2026-12-30T00:50:54+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 253s · Tokens: n/a |
