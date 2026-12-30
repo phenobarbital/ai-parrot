@@ -113,7 +113,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -129,8 +129,9 @@
       "parallelism_notes": "Needs scan(), repository_id, commit_id, tree_entry and the _git timeout from TASK-6930 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py).",
       "assigned_to": null,
       "started_at": "2026-12-30T22:35:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6932-closure-preparation-lock-and-retry.md"
+      "completed_at": "2026-12-30T23:02:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6932-closure-preparation-lock-and-retry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6933",
