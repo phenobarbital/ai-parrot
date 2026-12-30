@@ -178,6 +178,9 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
    on any other launch failure keep the brief (or the filed tasks) and the claim, print the exact
    `parrot sdd launch worker … --tmux --detach` command for the owner to run, and report `launch pending`. Never
    retry the launch in a loop and never start a second worker for the same key.
+   Once the owner's worker is up, bind it (`handed_off`) as in `/sdd-brief` step 12. Until then the claim reads
+   `handoff_pending`, cannot be withdrawn while this session is alive, and must not be released as an orphan
+   while that worker's tmux session exists.
    **Fast-lane failure**: when tests, commit, push or `gh pr create` fails, KEEP the worktree,
    report its path, and withdraw every claim of that group (a prepared closure makes the withdrawal refuse:
    keep that claim and report it). Never reap a tree whose work is not on origin, and never force-push to rescue a
