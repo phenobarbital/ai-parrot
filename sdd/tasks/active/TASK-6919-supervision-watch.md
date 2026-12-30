@@ -226,6 +226,33 @@ Also extend `test_report_failure_prevents_suspend` to check exit 1 and zero disp
 3. Apply the blueprint, resolve every marked decision and run the checks above. Stage only declared changes.
 4. Commit the implementation. Use `parrot sdd task finalize` with the implementation HEAD and actual completion evidence for closeout.
 
+## Current Work: v0.2 Transcript-Age Signal (approved by the owner 2026-12-30)
+
+Steps 1-4 of the blueprint are already merged. **Implement only this section**, in the same two files.
+Do not do step 5 (operator) or step 6: `_HOST_SUSPEND_ENABLED` stays `False`.
+This section overrides the "no changes to the signal policy" line under Scope. Read spec §2 and §7 (v0.2).
+
+1. Add `transcript_mtime(worktree: Path, *, env: Mapping[str, str] | None = None) -> int | None`.
+   Directory: `<env HOME>/.claude/projects/<slug>/` (`env` defaults to `os.environ`), where `<slug>` is
+   `re.sub(r"[^A-Za-z0-9]", "-", str(worktree.resolve()))`. Return the largest `st_mtime_ns` of every
+   `*.jsonl` below it, recursively (subagent files included). Absent directory or no file: `None`.
+   A file that vanishes during the scan is skipped. Any other read error raises `OSError`.
+   Never open a transcript.
+2. `WorkerSample` gains a last field `transcript_mtime: int | None = None`.
+3. `sample_workers(run, *, proc_root=..., env=None)` fills it from the session path. Every caller that has
+   an `env` passes it. An `OSError` here makes the poll incomplete, as for proc data.
+4. `observe`: for a session whose previous and current samples both have a transcript, the progress signal
+   is `"transcript"` when the mtime differs, and window activity is ignored. With no transcript in either,
+   window activity gives `"output"` as today. A change between `None` and not `None` restarts the full
+   window. CPU stays unchanged for every session. A dead-only session still cannot signal.
+5. `_stronger` ranks `transcript`, `output`, `cpu`, none. `last_signal` may be `transcript` in state,
+   status and reports; check no validation or formatting assumes only `output`/`cpu`.
+6. Tests: add `test_redraw_does_not_reset_transcript_session` (changed window activity alone does not
+   reset; a changed mtime does) and `test_transcript_lookup` (slug, newest of main and subagent files,
+   absent directory gives `None`, unreadable entry makes the poll incomplete, source change restarts the
+   window). No test may read the real `~/.claude`: point `HOME` at a temporary directory for the whole
+   module (autouse fixture).
+
 ## Pending Host Verification
 
 Code merged and merge-tier green (150 passed); attempt `8567eefd0c38491ebabef9442c31ead9` (codex gpt-6.2-sol).
@@ -244,7 +271,7 @@ Related ledger issues: issue:48331d46c0c9 (major), issue:b93f0985a823 (minor).
   Inferred cause (not observed directly): the idle Claude Code screen redrew.
 - No report was written and the run had not finished, so AC24 is not met. No host suspend: dry run, and
   `_HOST_SUSPEND_ENABLED` stays `False`.
-- Next: revise the spec to evaluate transcript age (spec §8 risk) before repeating the dry run. Needs owner approval.
+- Spec v0.2 (transcript age) approved by the owner. Repeat the dry run after it is implemented.
 
 ## Completion Note
 
