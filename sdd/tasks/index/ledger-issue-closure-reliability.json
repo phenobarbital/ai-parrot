@@ -196,7 +196,7 @@
       "feature_id": "FEAT-1031",
       "feature": "ledger-issue-closure-reliability",
       "spec": "sdd/specs/ledger-issue-closure-reliability.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -206,11 +206,12 @@
       "parallelism_notes": "Consumes prepare_closure/confirm_closure/retry_closures from TASK-6471 (packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py); its dependency path includes the earlier packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py and packages/ai-parrot/tests/sdd/test_close_resolved_issues.py writers.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:10:43+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6472-ledger-closure-cli.md",
+      "completed_at": "2026-12-30T01:42:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6472-ledger-closure-cli.md",
       "acceptance_criteria": [
         "AC17"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6473",

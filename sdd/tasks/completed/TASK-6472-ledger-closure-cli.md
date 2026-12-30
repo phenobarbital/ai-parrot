@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1031 — Reliable Ledger Issue Closure and Claim Recovery
 **Spec**: `sdd/specs/ledger-issue-closure-reliability.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6471
@@ -183,4 +183,14 @@ Use the test scaffolds in the per-file blueprint. Complete the assertions and fi
 
 ## Completion Note
 
-Pending implementation; populated by the deterministic finalizer after evidence validation.
+- Task: TASK-6472
+- Feature: ledger-issue-closure-reliability
+- Implementation SHA: 259a2950c70932087bd999af2a8c1e5bd2c2007b
+- Closed at (UTC): 2026-12-30T01:42:12+00:00
+- Fix commits: 4c661bd763518a754e0e9699446f2f0b5ea7bda9
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 616s · Tokens: n/a |
