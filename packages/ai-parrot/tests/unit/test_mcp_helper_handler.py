@@ -1,6 +1,7 @@
 """Unit tests for parrot.handlers.mcp_helper — MCPHelperHandler endpoints."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -31,6 +32,8 @@ def _make_mock_request(
     req.match_info = match_info or {"agent_id": "test-agent"}
     req.json = AsyncMock(return_value=body or {})
     req.session = session or {}
+    resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(tenant=None)))
+    req.app = {"scope_resolver": resolver}
     return req
 
 

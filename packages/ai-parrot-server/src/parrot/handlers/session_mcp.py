@@ -172,6 +172,19 @@ def resolve_preference(config: MCPServerConfig, app: Any, tenant: str | None, us
     return config
 
 
+_ACTIVATOR_TENANT = "_activator_tenant"
+
+
+def bind_activator_tenant(config: MCPServerConfig, tenant: str | None) -> None:
+    """Record the tenant activating *config*. It travels with the registry ``adopt_clients`` shares."""
+    setattr(config, _ACTIVATOR_TENANT, tenant)
+
+
+def activator_tenant(config: MCPServerConfig) -> str | None:
+    """Return the tenant that activated *config*, or ``None`` when none was recorded."""
+    return getattr(config, _ACTIVATOR_TENANT, None)
+
+
 async def connect_server(manager: ToolManager, config: MCPServerConfig) -> list[str]:
     """Let registration settle before cancellation unwinds the owning request's cleanup stack.
 

@@ -29,7 +29,9 @@ from navigator_auth.decorators import is_authenticated, user_session
 from navigator_session import get_session
 from pydantic import ValidationError
 
+from parrot.handlers import session_mcp
 from parrot.handlers.mcp_persistence import MCPPersistenceService
+from parrot.handlers.scope import get_scope_resolver
 from parrot.handlers.vault_utils import (
     delete_vault_credential,
     store_vault_credential,
@@ -153,8 +155,10 @@ class MCPHelperHandler(BaseView):
 
         Returns:
             200 JSON with registered tool names.
-            400 if params validation fails or server already active.
+            400 if params validation fails.
+            403 if the tenant tooling policy refuses the server.
             502 if the MCP server fails to connect.
+            503 if the request scope cannot be resolved.
             500 on Vault or config-build errors.
         """
         try:
@@ -181,27 +185,6 @@ class MCPHelperHandler(BaseView):
 
         agent_id = self.request.match_info.get("agent_id", "")
 
-        # --- Duplicate-activation guard ---
-        # Fetch the ToolManager early so we can check for an already-active server
-        # before spending a Vault write + DB round-trip on a no-op activation.
-        tool_manager = await _get_tool_manager(self.request, agent_id)
-        if req.server in tool_manager.list_mcp_servers():
-            logger.debug(
-                "MCP server '%s' already active for agent='%s' — skipping re-activation.",
-                req.server,
-                agent_id,
-            )
-            active_tools: List[str] = [
-                name for name in tool_manager._tools
-                if name.startswith(f"mcp_{req.server}_")
-            ]
-            return self.json_response({
-                "server": req.server,
-                "tools": active_tools,
-                "tool_count": len(active_tools),
-                "message": "Server already active.",
-            })
-
         # Separate secret params from non-secret params
         desc = _registry.get_server(req.server)
         if desc is None:
@@ -219,6 +202,69 @@ class MCPHelperHandler(BaseView):
             k: v for k, v in validated_params.items() if k not in secret_param_names
         }
 
+        # Build the MCPClientConfig using the factory function
+        factory_kwargs = {**non_secret_params, **secret_params}
+        factory_fn = get_factory_map().get(req.server)
+
+        if factory_fn is None:
+            return self.error(
+                f"Server '{req.server}' cannot be activated via this endpoint "
+                f"(no factory function available).",
+                status=400,
+            )
+
+        try:
+            candidate = factory_fn(**factory_kwargs)
+        except Exception as exc:
+            # Neither log nor return exc — factory_kwargs contains secret
+            # values and the exception message may echo them back.
+            logger.error(
+                "Factory function failed for '%s': %s", req.server, type(exc).__name__
+            )
+            return self.error(
+                f"Failed to build server config for '{req.server}'. "
+                "Check server logs for details.",
+                status=500,
+            )
+
+        # The tenant is server-resolved, as for a chat turn; an unresolved scope fails closed.
+        try:
+            tenant = (await get_scope_resolver(self.request.app).resolve(self.request)).tenant
+        except web.HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("Scope resolution failed for MCP activation: %s", type(exc).__name__)
+            # self.error() turns a 503 into a 400.
+            return self.json_response({"message": "Scope resolution is unavailable."}, status=503)
+
+        # Apply the tenant policy before any secret, preference or client exists.
+        mcp_config = session_mcp.resolve_preference(candidate, self.request.app, tenant, user_id)
+        if mcp_config is None:
+            return self.json_response(
+                {"message": f"MCP server '{req.server}' is not permitted."}, status=403
+            )
+
+        # --- Duplicate-activation guard ---
+        # Avoid spending a Vault write + DB round-trip on a no-op activation.
+        tool_manager = await _get_tool_manager(self.request, agent_id)
+        replacing = mcp_config.name in tool_manager.list_mcp_servers()
+        if replacing and session_mcp.activator_tenant(tool_manager.get_mcp_config(mcp_config.name)) == tenant:
+            logger.debug(
+                "MCP server '%s' already active for agent='%s' — skipping re-activation.",
+                req.server,
+                agent_id,
+            )
+            active_tools: List[str] = [
+                name for name in tool_manager._tools
+                if name.startswith(f"mcp_{mcp_config.name}_")
+            ]
+            return self.json_response({
+                "server": req.server,
+                "tools": active_tools,
+                "tool_count": len(active_tools),
+                "message": "Server already active.",
+            })
+
         # Store secrets in Vault (only if there are any)
         vault_name: str | None = None
         if secret_params:
@@ -232,42 +278,23 @@ class MCPHelperHandler(BaseView):
                 logger.error("Failed to store MCP secrets in Vault: %s", exc)
                 return self.error("Failed to store credentials.", status=500)
 
-        # Build the MCPClientConfig using the factory function
-        factory_kwargs = {**non_secret_params, **secret_params}
-        factory_fn = get_factory_map().get(req.server)
+        # Another tenant's client is never reused: close it before activating this one.
+        if replacing:
+            await tool_manager.remove_mcp_server(mcp_config.name)
 
-        if factory_fn is None:
-            return self.error(
-                f"Server '{req.server}' cannot be activated via this endpoint "
-                f"(no factory function available).",
-                status=400,
-            )
-
-        try:
-            mcp_config = factory_fn(**factory_kwargs)
-        except Exception as exc:
-            # Do NOT include exc in the response — factory_kwargs contains secret
-            # values and the exception message may echo them back.
-            logger.error(
-                "Factory function failed for '%s': %s", req.server, exc, exc_info=True
-            )
-            return self.error(
-                f"Failed to build server config for '{req.server}'. "
-                "Check server logs for details.",
-                status=500,
-            )
-
-        # Register on the session ToolManager (already fetched above)
+        # Register on the session ToolManager, bound to the activating tenant
+        session_mcp.bind_activator_tenant(mcp_config, tenant)
         try:
             tool_names: List[str] = await tool_manager.add_mcp_server(mcp_config)
         except Exception as exc:
+            # A transport error can quote credentials, including host-owned ones.
             logger.warning(
                 "MCP server '%s' connection failed during activation: %s",
                 req.server,
-                exc,
+                type(exc).__name__,
             )
             return self.error(
-                f"MCP server '{req.server}' failed to connect: {exc}",
+                f"MCP server '{req.server}' failed to connect.",
                 status=502,
             )
 

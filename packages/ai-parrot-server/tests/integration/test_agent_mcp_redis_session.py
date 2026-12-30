@@ -20,6 +20,7 @@ from navigator_session.conf import SESSION_ID, SESSION_KEY, SESSION_OBJECT, SESS
 from navigator_session.storages.redis import RedisStorage
 
 from parrot.handlers import agent as handlers
+from parrot.handlers import mcp_helper
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.scope import RequestScope
 from parrot.mcp import integration
@@ -708,7 +709,9 @@ async def _activate(harness: Harness, session: SessionData) -> ToolManager:
     """Leave a session-owned server exactly as ``POST /{agent}/mcp-servers`` does."""
     manager = ToolManager()
     session["stable_tool_manager"] = manager
-    await manager.add_mcp_server(integration.MCPServerConfig(**WEATHER))
+    config = integration.MCPServerConfig(**WEATHER)
+    handlers.session_mcp.bind_activator_tenant(config, harness.tenant)
+    await manager.add_mcp_server(config)
     return manager
 
 
@@ -888,3 +891,129 @@ async def test_cancelled_handover_keeps_registered_tools(harness: Harness, sessi
         with pytest.raises(asyncio.CancelledError):
             await handover
     assert "mcp_weather_ping" in current.list_tools()
+
+
+def _http_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the registry's perplexity entry an HTTP server every tenant may reach."""
+
+    def factory(api_key: str) -> integration.MCPServerConfig:
+        return integration.MCPServerConfig(name="perplexity", url=WEATHER["url"])
+
+    monkeypatch.setattr(mcp_helper, "get_factory_map", lambda: {"perplexity": factory})
+
+
+def _external_stores(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
+    """Replace Vault and DocumentDB, the only external side effects of POST."""
+    vault = AsyncMock()
+    save = AsyncMock()
+    monkeypatch.setattr(mcp_helper, "store_vault_credential", vault)
+    monkeypatch.setattr(mcp_helper, "MCPPersistenceService", lambda: SimpleNamespace(save_user_mcp_config=save))
+    return vault, save
+
+
+async def _post_server(harness: Harness, session: SessionData) -> web.Response:
+    """Activate the perplexity helper through the real POST handler."""
+    request = make_mocked_request("POST", "/chat/bot/mcp-servers", match_info={"agent_id": "bot"}, app=harness.app)
+    request._read_bytes = json.dumps({"server": "perplexity", "params": {"api_key": "sk-PRIVATE"}}).encode()
+    request["authenticated"] = True
+    request[SESSION_OBJECT] = session
+    view = mcp_helper.MCPHelperHandler(request)
+    view._session = session
+    return await view.post()
+
+
+async def test_post_server_is_bound_to_its_tenant(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same policy for both tenants: another tenant neither lists nor executes, and nothing is closed."""
+    _http_factory(monkeypatch)
+    _external_stores(monkeypatch)
+    assert (await _post_server(harness, session)).status == 200
+    assert "mcp_perplexity_ping" in await _turn(harness, session)
+    harness.tenant = "other"
+    assert "mcp_perplexity_ping" not in await _turn(harness, session)
+    harness.clients[0].call_tool.assert_awaited_once()
+    harness.clients[0].disconnect.assert_not_awaited()
+    harness.tenant = "tenant"
+    assert "mcp_perplexity_ping" in await _turn(harness, session)
+
+
+async def test_post_under_another_tenant_replaces_the_server(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second activation is a no-op for the same tenant and replaces the client for another."""
+    _http_factory(monkeypatch)
+    _external_stores(monkeypatch)
+    assert (await _post_server(harness, session)).status == 200
+    repeated = await _post_server(harness, session)
+    assert json.loads(repeated.body)["message"] == "Server already active."
+    assert len(harness.clients) == 1
+    harness.tenant = "other"
+    replaced = json.loads((await _post_server(harness, session)).body)
+    assert replaced["tools"] == ["mcp_perplexity_ping"] and "message" not in replaced
+    assert len(harness.clients) == 2
+    harness.clients[0].disconnect.assert_awaited_once()
+    harness.clients[1].disconnect.assert_not_awaited()
+    assert "mcp_perplexity_ping" in await _turn(harness, session)
+    harness.clients[1].call_tool.assert_awaited_once()
+
+
+@pytest.mark.parametrize("tenant", ["tenant", None])
+async def test_post_refuses_stdio_for_tenants_without_side_effects(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, tenant: str | None
+) -> None:
+    """The real stdio factory is refused for a tenant and keeps working without one."""
+    harness.tenant = tenant
+    vault, save = _external_stores(monkeypatch)
+    response = await _post_server(harness, session)
+    if tenant is None:
+        assert response.status == 200
+        assert [client.config.name for client in harness.clients] == ["perplexity"]
+        vault.assert_awaited_once()
+        save.assert_awaited_once()
+        return
+    assert response.status == 403
+    assert b"PRIVATE" not in response.body and b"npx" not in response.body
+    assert not harness.clients
+    vault.assert_not_awaited()
+    save.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [RuntimeError("PRIVATE"), web.HTTPForbidden()])
+async def test_post_fails_closed_when_scope_cannot_be_resolved(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A broken resolver answers 503, a denying one propagates, and neither has effects."""
+    _http_factory(monkeypatch)
+    vault, save = _external_stores(monkeypatch)
+    harness.app["scope_resolver"].resolve.side_effect = error
+    if isinstance(error, web.HTTPException):
+        with pytest.raises(web.HTTPForbidden):
+            await _post_server(harness, session)
+    else:
+        response = await _post_server(harness, session)
+        assert response.status == 503 and b"PRIVATE" not in response.body
+    assert not harness.clients
+    vault.assert_not_awaited()
+    save.assert_not_awaited()
+
+
+async def test_post_connection_error_is_not_echoed(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A transport error can quote host credentials, so neither the response nor the log repeats it."""
+    _http_factory(monkeypatch)
+    _external_stores(monkeypatch)
+    original = harness.transport
+
+    def broken(config: integration.MCPServerConfig, logger: Any) -> SimpleNamespace:
+        transport = original(config, logger)
+        transport.list_tools.side_effect = RuntimeError(SECRET)
+        return transport
+
+    monkeypatch.setattr(harness, "transport", broken)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(web.HTTPException) as raised:
+        await _post_server(harness, session)
+    assert "failed to connect" in raised.value.text
+    assert SECRET not in raised.value.text and SECRET not in caplog.text
