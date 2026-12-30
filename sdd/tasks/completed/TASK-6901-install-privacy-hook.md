@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6899
@@ -189,4 +189,15 @@ Install twice and remove in temporary repositories. Commit from both primary and
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6901
+- Feature: private-sdd-research
+- Implementation SHA: 157a52b9d3e0666cc6eff416b6b1b1d729cb0f18
+- Closed at (UTC): 2026-12-30T02:40:55+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py :: command=pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py -q :: prerequisite=unsandboxed host shell and package index access |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 346s · Tokens: n/a |
