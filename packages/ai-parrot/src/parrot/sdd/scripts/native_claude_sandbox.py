@@ -625,6 +625,7 @@ def native_sandbox_settings(
     allow_paths.extend(_we.shared_ledger_dirs(root, git_dir))
     allow_paths.extend(_we.coder_evidence_dirs(root, git_dir))
     allow_paths.extend(_we.experience_dirs(root, git_dir))
+    allow_paths.extend(_we.research_dirs(root, git_dir))
     allow_paths.extend(_we.sandbox_extra_write_dirs(root, git_dir))
     allow_write: list[str] = []
     for path in allow_paths:
@@ -1134,6 +1135,7 @@ def _prefix_writable_roots(cwd: Path) -> tuple[Path, ...]:
         _canonical(primary / ".parrot" / "ledger"),
         _canonical(primary / "artifacts" / "logs" / "sdd-coder-usage"),
         _canonical(primary / ".parrot" / "experience"),
+        *_we.research_dirs(worktree, git_dir),
         _canonical(_we.claude_scratch_root()),
         *(_canonical(path) for path in _we.sandbox_extra_write_dirs(worktree, git_dir)),
     )

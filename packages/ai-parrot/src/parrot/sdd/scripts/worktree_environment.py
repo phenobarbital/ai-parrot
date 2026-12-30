@@ -303,19 +303,23 @@ def experience_dirs(root: Path, git_dir: Path | None) -> tuple[Path, ...]:
 
     Returns:
         The experience directory to bind writable, or an empty tuple for the
-        primary checkout, missing Git metadata, or a directory creation error.
+        primary checkout, missing Git metadata, an unsafe path, or a filesystem error.
     """
     if git_dir is None:
         return ()
     primary = git_dir.parent
     if primary == root:
         return ()
-    experience_dir = (primary / EXPERIENCE_PLANE_DIR).resolve()
+    experience_dir = primary / EXPERIENCE_PLANE_DIR
     if experience_dir.is_relative_to(root):
         return ()
     try:
+        if not _directory_components_valid(primary, experience_dir, allow_missing=True):
+            return ()
         experience_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
+        if not _directory_components_valid(primary, experience_dir):
+            return ()
+    except (OSError, RuntimeError, ValueError):
         # Never deny every Bash call because the shared plane cannot be
         # prepared. The experience CLI reports its own write failure.
         return ()

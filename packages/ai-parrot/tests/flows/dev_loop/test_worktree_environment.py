@@ -463,6 +463,7 @@ def test_real_scratchpad_survives_between_sandboxed_commands(tmp_path: Path, scr
 def test_linked_checkout_without_admin_dir_binds_nothing_extra(
     checkout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, scratch_root: Path
 ) -> None:
+    """The common Git directory is sufficient for shared grants without a worktree-root bind."""
     monkeypatch.setattr(policy.shutil, "which", lambda name: "/usr/bin/bwrap")
     worktree, env = checkout
     binds = _writable_binds(policy.protected_argv(worktree, ["true"]))
@@ -474,6 +475,18 @@ def test_linked_checkout_without_admin_dir_binds_nothing_extra(
         (env.parent / ".parrot" / "experience").resolve(),
         (env.parent / ".parrot" / "research").resolve(),
     ]
+
+
+def test_linked_checkout_without_git_metadata_has_no_shared_binds(
+    checkout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, scratch_root: Path
+) -> None:
+    """A marker pointing at pruned Git metadata cannot grant primary directories."""
+    monkeypatch.setattr(policy.shutil, "which", lambda name: "/usr/bin/bwrap")
+    worktree, env = checkout
+    (worktree / ".git").write_text("gitdir: ../pruned-admin\n")
+
+    assert _writable_binds(policy.protected_argv(worktree, ["true"])) == [scratch_root.resolve(), worktree.resolve()]
+    assert not (env.parent / ".parrot").exists()
 
 
 def test_real_feature_worktree_can_administer_worktrees_but_not_primary_checkout(tmp_path: Path) -> None:
@@ -674,6 +687,51 @@ def test_experience_dirs_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(policy.Path, "mkdir", raise_os_error)
     assert policy.experience_dirs(failed_worktree, (failed_main / ".git").resolve()) == ()
+
+
+@pytest.mark.parametrize("component", [Path(".parrot"), Path(".parrot/experience")])
+@pytest.mark.parametrize("obstruction", ["file", "sibling", "outside", "dangling"])
+def test_experience_dirs_rejects_obstructed_components(tmp_path: Path, component: Path, obstruction: str) -> None:
+    """Refuse files and redirected components without modifying their targets."""
+    main, linked = _registered_feature_worktree(tmp_path, Path("worktrees"))
+    blocked = main / component
+    blocked.parent.mkdir(exist_ok=True)
+    if obstruction == "file":
+        blocked.write_text("keep\n")
+        assert policy.experience_dirs(linked, main / ".git") == ()
+        assert blocked.read_text() == "keep\n"
+        return
+
+    target = main / "other" if obstruction == "sibling" else tmp_path / "other"
+    if obstruction != "dangling":
+        target.mkdir()
+    blocked.symlink_to(target, target_is_directory=True)
+
+    assert policy.experience_dirs(linked, main / ".git") == ()
+    assert blocked.is_symlink()
+    if obstruction == "dangling":
+        assert not target.exists()
+    else:
+        assert list(target.iterdir()) == []
+
+
+def test_experience_dirs_returns_no_grant_when_component_check_fails(
+    checkout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filesystem error during component validation must precede any creation."""
+    worktree, env = checkout
+    parrot_dir = env.parent / ".parrot"
+    original_lstat = Path.lstat
+
+    def deny_parrot_lstat(path: Path) -> os.stat_result:
+        if path == parrot_dir:
+            raise PermissionError("cannot inspect .parrot")
+        return original_lstat(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", deny_parrot_lstat)
+        assert policy.experience_dirs(worktree, env.parent / ".git") == ()
+    assert not parrot_dir.exists()
 
 
 def test_research_root_is_shared_by_worktrees(tmp_path: Path) -> None:

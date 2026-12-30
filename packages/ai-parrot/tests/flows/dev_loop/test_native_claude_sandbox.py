@@ -84,26 +84,90 @@ def test_native_allow_write_includes_coder_evidence_dir(linked: tuple[Path, Path
     assert str((main / "artifacts").resolve()) not in allow
 
 
+def _writable_bind_pairs(argv: list[str]) -> list[tuple[Path, Path]]:
+    """Return the ordered source and destination pairs for writable binds."""
+    return [(Path(argv[index + 1]), Path(argv[index + 2])) for index, token in enumerate(argv) if token == "--bind"]
+
+
 def test_protected_argv_binds_experience(
     linked: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, scratch_root: Path
 ) -> None:
-    """Bubblewrap grants the exact shared roots, including experience but excluding wiki and HOME."""
+    """Bubblewrap grants the exact shared roots, including experience and research."""
     feature, main = linked
     monkeypatch.setattr(policy.shutil, "which", lambda name: "/usr/bin/bwrap")
 
     argv = policy.protected_argv(feature, ["true"])
-    binds = [Path(argv[index + 1]) for index, token in enumerate(argv) if token == "--bind"]
-
-    assert binds == [
+    expected = [
         scratch_root.resolve(),
         (main / ".parrot" / "worktrees").resolve(),
         (main / ".git").resolve(),
         (main / ".parrot" / "ledger").resolve(),
         (main / "artifacts" / "logs" / "sdd-coder-usage").resolve(),
         (main / ".parrot" / "experience").resolve(),
+        (main / ".parrot" / "research").resolve(),
     ]
-    assert (main / ".parrot" / "wiki").resolve() not in binds
-    assert Path.home().resolve() not in binds
+    assert _writable_bind_pairs(argv) == [(path, path) for path in expected]
+
+
+def test_native_settings_allow_research_root(linked: tuple[Path, Path]) -> None:
+    """Only the validated path joins allowWrite and the prefix inventory."""
+    feature, main = linked
+    scratch = policy.CLAUDE_SCRATCH_ROOT.resolve()
+    git_dir = main / ".git"
+    ledger = main / ".parrot" / "ledger"
+    evidence = main / "artifacts" / "logs" / "sdd-coder-usage"
+    experience = main / ".parrot" / "experience"
+    research = main / ".parrot" / "research"
+
+    assert not research.exists()
+    allow = native.native_sandbox_settings(feature)["sandbox"]["filesystem"]["allowWrite"]
+    assert allow == list(map(str, (feature, git_dir, scratch, feature.parent, ledger, evidence, experience, research)))
+    assert research.is_dir()
+    assert native._prefix_writable_roots(feature) == (
+        feature, git_dir / "worktrees" / "feat", main, ledger, evidence, experience, research, scratch
+    )
+    assert not (main / "artifacts" / "private").exists()
+
+
+def test_redirected_research_is_never_writable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Redirection cannot grant access or create a missing descendant."""
+    monkeypatch.setattr(policy.shutil, "which", lambda name: "/usr/bin/bwrap")
+    scratch = policy.CLAUDE_SCRATCH_ROOT.resolve()
+    for component in (Path(".parrot"), Path(".parrot/research")):
+        for redirect in ("sibling", "external", "dangling"):
+            case = tmp_path / component.name / redirect
+            main, feature = case / "main", case / "feature"
+            git_dir = main / ".git"
+            git_admin = git_dir / "worktrees" / "feat"
+            git_admin.mkdir(parents=True)
+            (git_admin / "commondir").write_text("../..\n")
+            feature.mkdir()
+            (feature / ".git").write_text(f"gitdir: {git_admin}\n")
+            blocked = main / component
+            blocked.parent.mkdir(exist_ok=True)
+            target = (main if redirect == "sibling" else case) / "target"
+            if redirect != "dangling":
+                target.mkdir()
+            blocked.symlink_to(target, target_is_directory=True)
+
+            evidence = main / "artifacts" / "logs" / "sdd-coder-usage"
+            experience = (main / ".parrot" / "experience").resolve()
+            # Redirecting .parrot also obstructs the experience grant. The prefix retains its policy entry.
+            experience_grant = (experience,) if component.name == "research" else ()
+            allow = native.native_sandbox_settings(feature)["sandbox"]["filesystem"]["allowWrite"]
+            assert allow == list(map(str, (feature, git_dir, scratch, evidence, *experience_grant)))
+            assert native._prefix_writable_roots(feature) == (
+                feature, git_admin, main, (main / ".parrot" / "ledger").resolve(), evidence, experience, scratch
+            )
+            argv = policy.protected_argv(feature, ["true"])
+            binds = (scratch, feature, git_dir, evidence, *experience_grant)
+            assert _writable_bind_pairs(argv) == [(path, path) for path in binds]
+
+            assert blocked.is_symlink()
+            if redirect == "dangling":
+                assert not target.exists()
+            else:
+                assert list(target.iterdir()) == []
 
 
 def test_settings_are_strict_and_explicit(linked: tuple[Path, Path]) -> None:
