@@ -1725,7 +1725,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         scope: Any,
         user_id: Optional[str],
     ) -> None:
-        """Hide from this turn the session-owned servers that current policy no longer permits.
+        """Hide from this turn the session-owned servers this tenant did not activate or policy refuses.
 
         Args:
             manager: The turn's clone, which loses the refused proxies.
@@ -1741,6 +1741,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if scope is not None:
             configs = [owner.get_mcp_config(name) for name in names]
             for config in await self._filter_mcp_servers_for_user(configs):
+                if session_mcp.activator_tenant(config) != scope.tenant:
+                    continue
                 if session_mcp.resolve_preference(config, self.request.app, scope.tenant, str(user_id)) is not None:
                     permitted.add(config.name)
         session_mcp.shadow_servers(manager, shared, set(names) - permitted)
