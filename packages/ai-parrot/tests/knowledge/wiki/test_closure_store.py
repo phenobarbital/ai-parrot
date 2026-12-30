@@ -137,6 +137,87 @@ def _race_receipt(ledger: Path, ready: Barrier, receipt_json: str, expected_hash
         raise SystemExit(3) from exc
 
 
+@pytest.mark.asyncio
+async def test_scan_reports_corrupt_entries_and_keeps_healthy_ones(tmp_path: Path) -> None:
+    repo, worktree, base = _repo(tmp_path)
+    store = ClosureStore(tmp_path / "ledger")
+    intent = _intent(repo, worktree, base)
+    await store.prepare(intent, repo_root=worktree)
+    await store.bind_claim(_binding(intent), expected_binding_hash=None)
+    root = tmp_path / "ledger" / "closure"
+    damaged = intent.model_copy(update={"base_branch": "another", "operation_id": "0" * 64})
+    damaged = damaged.model_copy(update={"operation_id": ClosureStore._operation_id(damaged)})
+    await store.prepare(damaged, repo_root=worktree)
+    (root / "operations" / ("a" * 64)).mkdir()
+    (root / "operations" / ("a" * 64) / "manifest.json").write_bytes(b"bad manifest")
+    (root / "operations" / damaged.operation_id / "receipt.json").write_bytes(b"bad receipt")
+    (root / "operations" / "stray").write_bytes(b"stray")
+    binding = root / "claims" / "0123456789ab" / "000000000000.json"
+    binding.write_bytes(b"bad binding")
+    scan = await store.scan()
+    assert intent.operation_id in scan.operations
+    assert set(scan.unreadable) == {
+        f"operations/{'a' * 64}",
+        f"operations/{damaged.operation_id}",
+        "operations/stray",
+        "claims/0123456789ab/000000000000.json",
+    }
+
+
+@pytest.mark.asyncio
+async def test_quarantine_moves_only_unreadable_entries(tmp_path: Path) -> None:
+    store = ClosureStore(tmp_path / "ledger")
+    root = tmp_path / "ledger" / "closure"
+    bad = root / "operations" / "stray"
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(b"original\x00bytes")
+    for entry in ("operations/missing", "../stray"):
+        with pytest.raises(ValueError):
+            await store.quarantine(entry, reason="repair")
+    destination = await store.quarantine("operations/stray", reason="repair")
+    assert any(path.is_file() and path.read_bytes() == b"original\x00bytes" for path in destination.rglob("*"))
+    assert not bad.exists()
+
+
+@pytest.mark.asyncio
+async def test_scan_skips_incomplete_stage_and_refuses_readable_quarantine(tmp_path: Path) -> None:
+    repo, worktree, base = _repo(tmp_path)
+    store = ClosureStore(tmp_path / "ledger")
+    empty = await store.scan()
+    assert not empty.operations and not empty.unreadable
+    assert not (tmp_path / "ledger").exists()
+    intent = _intent(repo, worktree, base)
+    await store.prepare(intent, repo_root=worktree)
+    operations = tmp_path / "ledger" / "closure" / "operations"
+    (operations / f".{'c' * 64}.staging").mkdir()
+    scan = await store.scan()
+    assert set(scan.operations) == {intent.operation_id}
+    assert not scan.unreadable
+    with pytest.raises(ValueError):
+        await store.quarantine(f"operations/{intent.operation_id}", reason="readable")
+
+
+def test_shared_git_helpers(tmp_path: Path) -> None:
+    repo, worktree, _ = _repo(tmp_path)
+    head = _git(worktree, "rev-parse", "HEAD")
+    assert storage.repository_id(repo) == storage.repository_id(worktree)
+    assert storage.commit_id(worktree, "HEAD") == head
+    assert storage.tree_entry(worktree, head, "fix.md") == ("100644", _git(worktree, "rev-parse", "HEAD:fix.md"))
+    assert storage.tree_entry(worktree, head, "missing") is None
+
+
+def test_receipt_requires_phase_evidence() -> None:
+    receipt = storage._initial_receipt("a" * 64).model_dump()
+    for phase in ("confirmed", "applied", "pending_delivery", "complete"):
+        with pytest.raises(ValueError):
+            ClosureReceipt.model_validate({**receipt, "phase": phase})
+    proof = {"integration_sha": "a" * 40, "observed_base_sha": "b" * 40}
+    ClosureReceipt.model_validate({**receipt, **proof, "phase": "applied"})
+    for phase in ("pending_delivery", "complete"):
+        with pytest.raises(ValueError):
+            ClosureReceipt.model_validate({**receipt, **proof, "phase": phase})
+
+
 class TestClosureStore:
     """Exercise publication, recovery and fail-closed storage boundaries."""
 
