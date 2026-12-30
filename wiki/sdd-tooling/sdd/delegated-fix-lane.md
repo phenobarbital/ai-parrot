@@ -15,6 +15,43 @@ Now both commands stop at the plan. They write the brief, start a detached `sdd-
 builds the fix in its sandbox through its `sdd-coder` seats, and `/sdd-done` closes the ledger issues: a
 brief's issues only once the fix has merged. The invoking session only researches, claims and hands off.
 
+Claims are bound to an issue lifecycle revision and execution key, with host, boot, process-start and optional tmux
+pane identity. `launch_pending` protects an attempted handoff; after successful handoff the claim stays with the
+worker. Feature, brief and inline flows use the same explicit assertion, evidence, integration and guarded release
+rules. An actor string alone is not release authority.
+
+## Public API
+
+- [`ClaimBinding`, `ClaimAudit` and `IssueExpectation`](ref:parrot.knowledge.wiki.ledger.resolution_models) — revision-bound ownership and observations.
+- [`bind_claim`, `audit_claims` and `release_claim`](ref:parrot.sdd.scripts.issue_claims) — host binding, audit and guarded recovery.
+- [`ClosureStore`](ref:parrot.knowledge.wiki.ledger.closure_store) and [`confirm_closure`](ref:parrot.sdd.scripts.issue_closure) — durable handoff to closure.
+- [`collect_resolution_plan`](ref:parrot.sdd.scripts.close_resolved_issues) — per-issue closure candidates.
+
+## Configuration & Parameters
+
+The host CLI has ten actions: `plan`, `record-resolution`, `prepare`, `confirm`, `retry`, `supersede`, `status`,
+`bind-claim`, `audit-claims` and `release-claim`. Action-specific flags are validated; `--dry-run` is supported for
+mutations, while `status` and `audit-claims` are read-only. Results are JSON: exit 0 means success, 2 invalid input,
+3 conflict or blocked, and 4 pending. Bindings must be regular JSON files at most 2 MiB. Release reasons must be
+nonempty, trimmed and at most 4096 characters.
+
+## Usage Examples
+
+Bind on the host immediately after claiming. The invoking verified supervisor can voluntarily withdraw its own
+running claim before handoff using the saved binding and the current lifecycle revision:
+
+```bash
+parrot sdd closeout resolve-issues --action bind-claim --root "$MAIN_ROOT" --binding-file "$BINDING"
+parrot sdd closeout resolve-issues --action release-claim --root "$MAIN_ROOT" --issue "$ISSUE" --expected-revision "$REVISION" --reason "cancelled" --owner-binding "$BINDING"
+parrot sdd closeout resolve-issues --action audit-claims --root "$MAIN_ROOT"
+```
+
+For separate recovery, omit `--owner-binding` only after audit positively identifies an inactive owner. Unknown
+activity does not establish inactivity. `--reviewed-orphan` is an explicit reviewed recovery mode, not an automatic
+fallback; it cannot be combined with `--owner-binding`. A foreign binding, changed revision, pending launch,
+active handoff or pending closure refuses release. For example, a prepared closure causes `closure_pending` (exit 3):
+resolve or review/supersede that operation first, then audit and retry with the current revision.
+
 ## How it works
 
 **`/sdd-brief`.** Step 12 launches the worker unless `--inline` is given:
@@ -72,19 +109,10 @@ The orchestrator is Sonnet in both profiles. The profile changes the review dept
 A delegated issue stays claimed for the whole hand-off. `/sdd-fix` reports it as
 `handed off to /sdd-done <KEY|FEAT-ID> (tmux: <session>)` and never closes it.
 
-For a brief (the delegated Fast lane and `/sdd-brief`), `/sdd-done <KEY>` closes it in two parts:
-
-1. Before any push it runs `parrot sdd closeout resolve-issues … --dry-run` over the per-brief index, with the
-   brief's `claim_actor`. This checks the two keys for every issue the brief's tasks cite, while the diff against
-   the base is still there. It keeps the `would-close` ids and unclaims each `skipped` id with the same actor.
-2. After a confirmed merge it closes each kept id with
-   `wikitoolkit ledger close <id> … --resolved-by commit:<merge-sha> --actor <claim_actor>`. When it only opens a
-   PR, it prints one such command per id and closes nothing.
-
-A delegated SDD-lane feature is different: `/sdd-done <FEAT-ID>` closes the issues its verified tasks resolve
-during its own closeout, before it pushes, as it did before FEAT-965.
-
-A brief without `claim_actor` (written before FEAT-965) closes with `agent:sdd-brief`, as before.
+For brief and feature lanes, `/sdd-done` plans, records explicit assertions and prepares validated evidence before
+push. Confirmation closes eligible issues only after integration is proved. An opened PR remains pending; host
+retry resumes the durable operation. Excluded claims are individually handed off, released under the guard, or
+reported as blockers. A claimed issue without a binding for the index feature key is refused, including legacy claims.
 
 ## Escapes and fallbacks
 
@@ -96,11 +124,16 @@ A brief without `claim_actor` (written before FEAT-965) closes with `agent:sdd-b
 - **Any other launch failure.** The brief and the claim are kept, the exact launch command is printed for the
   owner, and the group is reported as `launch pending`. The launch is never retried in a loop, and a second
   worker is never started for the same key.
-- **A worker that dies.** Its issues stay claimed. Release them with
-  `wikitoolkit ledger unclaim <id> --reason "<why>" --actor <claim_actor>`, or run the same launch command again to
-  start a new worker. While a session for the key is alive, that command reports it and starts nothing.
+- **A worker that dies.** Its issues stay claimed. Audit on the host and use guarded recovery only when authorized;
+  a process observation that is unknown does not establish that the worker died.
 - **Protected files.** Coder seats cannot change agent, command, skill, hook or settings files. A fix that needs
   one of them has to be applied from a host session.
+
+## Gotchas
+
+Partial or deferred assertions do not close issues. A stale revision or unknown owner blocks recovery; a pending
+closure also blocks release. Event delivery may remain pending after local closure, and Jira is advisory. Coordinate
+upgrades across hosts sharing a ledger: older versions may bypass guards, and there is no distributed lease or TTL.
 
 ## Related
 
