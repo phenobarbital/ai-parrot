@@ -14,6 +14,10 @@
 
 > Why this task exists. Its role in the broader feature.
 > Reference the spec section it implements.
+>
+> Restate each necessary fact inline. Leave out customer names, email addresses and data rows.
+> Keep each claim and its minimal sanitized evidence together.
+> A local research path is optional audit information. Readers must be able to proceed without it.
 
 ---
 

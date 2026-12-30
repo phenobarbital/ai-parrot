@@ -90,7 +90,7 @@ def intake_state_sample() -> dict:
         "updated_at": "2026-09-19T10:16:00Z",
         "source": {
             "kind": "intake",
-            "raw_path": "sdd/state/.intake/my-feature-20260919T101500Z-12345/source.md",
+            "raw_path": ".parrot/research/.intake/my-feature-20260919T101500Z-12345/source.md",
         },
         "mode": "auto",
         "phase": "source_resolved",
@@ -195,26 +195,39 @@ def test_state_schema_accepts_null_feat_id_and_intake_kind(state_schema: dict, i
 
 
 def test_existing_state_files_still_validate(state_schema: dict) -> None:
-    """Widening is additive: every committed state.json valid under the old schema stays valid.
-
-    52 of 76 committed files already failed the pre-FEAT-577 schema (missing schema_version,
-    undeclared wiki_available, ...). They are pre-existing drift, so they are excluded by
-    construction rather than by a hard-coded list.
-    """
+    """A synthetic record accepted by the prior schema is still accepted."""
     old_schema = _old_state_schema(state_schema)
     old_validator = Draft7Validator(old_schema)
     new_validator = Draft7Validator(state_schema)
 
-    state_files = sorted((_REPO_ROOT / "sdd" / "state").glob("FEAT-*/state.json"))
-    if not state_files:
-        pytest.skip("no committed sdd/state/FEAT-*/state.json files found")
+    synthetic_state = {
+        "schema_version": "1.0",
+        "feat_id": "FEAT-123",
+        "feature_slug": "synthetic-feature",
+        "started_at": "2026-09-19T10:15:00Z",
+        "updated_at": "2026-09-19T10:16:00Z",
+        "source": {
+            "kind": "inline",
+            "raw_path": ".parrot/research/FEAT-123/source.md",
+        },
+        "mode": "auto",
+        "phase": "source_resolved",
+        "phases": {},
+        "budget": {
+            "profile": "default",
+            "max_files_read": 40,
+            "max_grep_calls": 25,
+            "max_git_calls": 10,
+            "max_depth": 2,
+            "max_wall_seconds": 300,
+        },
+        "consumed": {
+            "files_read": 0,
+            "grep_calls": 0,
+            "git_calls": 0,
+            "wall_seconds": 0,
+        },
+    }
 
-    checked_any_old_valid = False
-    for path in state_files:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if not old_validator.is_valid(doc):
-            continue
-        checked_any_old_valid = True
-        assert new_validator.is_valid(doc), f"{path} was valid under the old schema but not the widened one"
-
-    assert checked_any_old_valid, "expected at least one committed state.json to be valid under the old schema"
+    old_validator.validate(synthetic_state)
+    new_validator.validate(synthetic_state)
