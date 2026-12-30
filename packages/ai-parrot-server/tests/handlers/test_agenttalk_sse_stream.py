@@ -230,7 +230,7 @@ def _post_handler(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], acce
 
     async def check_access(agent_id: str, action: str = "agent:chat") -> None:
         """Authorize the resolved agent and bind the context to this request; denials propagate."""
-        handler._request["permission_context"] = await authorize_protected_action(
+        handler._turn_context = await authorize_protected_action(
             handler._request, action=action, resource_name=agent_id
         )
 
@@ -315,7 +315,7 @@ async def test_post_denied_agent_never_reaches_the_bot(monkeypatch) -> None:
     """The fixture's access double denies an agent without a grant, and binds the context otherwise."""
     handler, bot = _post_handler(monkeypatch, {"query": "hello"})
     await handler.post()
-    assert handler._request["permission_context"].tenant_id == "acme"
+    assert handler._turn_context.tenant_id == "acme"
 
     handler, bot = _post_handler(monkeypatch, {"query": "hello"})
     handler._request.app["abac"].evaluator.grants.clear()

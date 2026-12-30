@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from parrot.auth.permission import build_principal_context
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from navigator_session.conf import SESSION_OBJECT
@@ -237,6 +238,7 @@ def _agenttalk(data: dict[str, Any]) -> tuple[Any, Any]:
         logger=MagicMock(),
         query_parameters=lambda request: {},
         _check_pbac_agent_access=AsyncMock(return_value=None),
+        _turn_context=build_principal_context("user-1", channel="http", tenant_id="acme"),
         handle_upload=AsyncMock(return_value=({}, data)),
         _get_user_session=AsyncMock(side_effect=_ReachedIdentity()),
     )

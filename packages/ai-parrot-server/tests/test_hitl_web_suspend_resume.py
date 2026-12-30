@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from fnmatch import fnmatch
 import pytest
+from parrot.auth.permission import build_principal_context
 from aiohttp import web
 import pytest_asyncio
 from datetime import datetime, timezone
@@ -374,7 +375,8 @@ async def test_e2e_suspend_returns_paused(manager, sus_store, fake_redis, monkey
     talk._speak_text_to_avatar = AsyncMock()
     talk._turn_auth_requirement = MagicMock(return_value=None)
     talk._format_response = MagicMock(return_value=web.json_response({"status": "success"}))
-    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+    context = build_principal_context("user-1", channel="http", tenant_id="acme")
+    monkeypatch.setattr(agent_module, "authorize_protected_action", AsyncMock(return_value=context))
 
     # 4. Run the pause path under an active recorder, as _run_agent_request does.
     with capture_turn_performance(boundary="agent_talk", streaming=False) as recorder:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +32,9 @@ from parrot.mcp.agent_mount import AgentMCPMount
 from parrot.mcp.agent_tools import mcp_tool
 from parrot.mcp.config import AgentMCPMountConfig, AuthMethod, MCPServerConfig
 from parrot.mcp.transports.base import RemoteMCPServerBase
+from parrot.tools.manager import ToolManager
+
+from ..handlers.test_agenttalk_sse_stream import _post_handler
 
 
 class _Request(dict):
@@ -792,3 +797,100 @@ async def test_mounted_navigator_delegation(
         store.is_revoked.side_effect = RuntimeError("unavailable")
         assert (await client.post(path, headers=headers, json=call)).status == 503
         assert agent.calls == ["once"]
+
+
+def _counted_tools(effects: list[str]) -> ToolManager:
+    """Expose the same function to concurrent requests using one manager."""
+    manager = ToolManager()
+
+    async def record(value: str) -> str:
+        """Count a real dispatch."""
+        effects.append(value)
+        return value
+
+    manager.register_tool(
+        name="record", description="Record one value", input_schema={"type": "object"}, function=record
+    )
+    return manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("framing", ["sse", "chunked"])
+async def test_agenttalk_stops_after_swallowed_tool_denial(monkeypatch: pytest.MonkeyPatch, framing: str) -> None:
+    """Even a provider continuing after a refusal cannot send its next chunk or success."""
+    effects: list[str] = []
+    tools = _counted_tools(effects)
+    payload = {"query": "q", "tenant": "forged", "permission_context": {}, "stream": True, "stream_format": framing}
+    talk, bot = _post_handler(monkeypatch, payload)
+    del talk._check_pbac_agent_access
+    grants = talk.request.app["abac"].evaluator.grants
+    grants["tool:execute"].add("record")
+    await talk._filter_tools_for_user(tools)
+    assert tools.list_tools() == ["record"]
+
+    async def stream(**kwargs: object) -> AsyncIterator[str]:
+        """Simulate a provider returning text after a failed tool invocation."""
+        assert kwargs["permission_context"] is talk._turn_context
+        assert kwargs["tenant"] == "acme"
+        yield "before"
+        grants["tool:execute"].clear()
+        with pytest.raises(web.HTTPForbidden):
+            await tools.execute_tool("record", {"value": "forbidden"})
+        yield "withheld"
+
+    bot.ask_stream = stream
+    response = await talk.post()
+    assert response.eof
+    assert b"before" in response.body
+    assert b"Internal streaming error" in response.body
+    assert b"withheld" not in response.body and b"event: done" not in response.body
+    assert effects == []
+
+
+@pytest.mark.asyncio
+async def test_agenttalk_cancelled_dispatch_is_not_reusable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A child task must lose admission on cancellation without revoking a concurrent turn."""
+    effects: list[str] = []
+    tools = _counted_tools(effects)
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    child: asyncio.Task[object] | None = None
+
+    async def deferred() -> object:
+        """Wait for the parent turn to end before attempting a dispatch."""
+        await release.wait()
+        return await tools.execute_tool("record", {"value": "late"})
+
+    async def pause(**kwargs: object) -> None:
+        """Start a child in the admitted context."""
+        nonlocal child
+        child = asyncio.create_task(deferred())
+        ready.set()
+        await release.wait()
+
+    first, first_bot = _post_handler(monkeypatch, {"query": "first"})
+    second, second_bot = _post_handler(monkeypatch, {"query": "second"})
+    for talk in (first, second):
+        del talk._check_pbac_agent_access
+        talk.request.app["abac"].evaluator.grants["tool:execute"].add("record")
+
+    async def valid(**kwargs: object) -> object:
+        """Run once on the same manager from a separate request."""
+        await tools.execute_tool("record", {"value": "valid"})
+        return second_bot.message
+
+    first_bot.ask = pause
+    second_bot.ask = valid
+    turn = asyncio.create_task(first.post())
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=5)
+        assert (await second.post()).status == 200
+    finally:
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        release.set()
+    assert child is not None
+    with pytest.raises(PermissionError):
+        await child
+    assert effects == ["valid"]

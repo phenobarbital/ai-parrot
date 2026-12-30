@@ -37,7 +37,7 @@ except ImportError:
     requires_permission = None
     ResourceType = None
 from navigator.views import BaseView
-from parrot.handlers.caller_context import permission_context_for, with_request_caller
+from parrot.handlers.caller_context import with_request_caller
 from ..bots.abstract import AbstractBot
 from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
@@ -2363,7 +2363,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         Endpoint: POST /api/v1/agents/chat/{agent_id}
 
         Access is checked against PBAC policies for ``agent:chat`` action.
-        If PBAC is not configured, access is allowed (backward compatible).
+        Missing authorization or an unavailable PDP prevents the turn.
 
         Request body::
 
@@ -2419,16 +2419,15 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if pbac_denied is not None:
             return pbac_denied
 
-        # Every tool of this turn (ask, stream, method call, HITL resume) needs tool:execute.
-        gate = ToolGate(self.request, getattr(self, "_turn_context", None))
-        with protected_dispatch(gate.context, gate):
-            response = await self._post_admitted()
-        if gate.denial is not None and not getattr(response, "prepared", False):
-            return self.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
-        return response
+        context = getattr(self, "_turn_context", None)
+        if context is None:
+            raise web.HTTPServiceUnavailable(reason="Agent authorization context unavailable")
+        gate = ToolGate(self.request, context)
+        with protected_dispatch(context, gate):
+            return await self._post_admitted(gate)
 
-    async def _post_admitted(self):
-        """The POST turn, after ``agent:chat`` was granted and with tool dispatch protected."""
+    async def _post_admitted(self, gate: ToolGate) -> web.Response:
+        """Keep preparation, lease acquisition and dispatch under the same authorization."""
         qs = self.query_parameters(self.request)
         method_name = self.request.match_info.get("method_name", None)
         await enforce_agent_talk_rate_limit(self.request)
@@ -2468,6 +2467,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
             continuation = self._run_agent_request(
                 agent,
+                gate=gate,
                 data=data,
                 attachments=attachments,
                 qs=qs,
@@ -2666,21 +2666,45 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         """Build the HTTP ``UserContext`` (channel ``"http"``, server-resolved tenant) and lease the scope.
 
         Returns None for a user bot or when no BotManager is installed. The tenant comes only from
-        ``resolve_request_tenant(app, request)``; a denying resolver's ``HTTPException`` propagates.
+        the admitted context or, for a separate runner, the host scope resolver.
         """
         if is_user_bot:
             return None
         manager = self.request.app.get("bot_manager")
         if manager is None:
             return None
-        tenant = await resolve_request_tenant(self.request.app, self.request)
+        admitted = getattr(self, "_turn_context", None)
+        tenant = (
+            admitted.tenant_id if admitted is not None else await resolve_request_tenant(self.request.app, self.request)
+        )
         user_context = UserContext(channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant)
         return await manager.lease_scoped_bot(agent, user_context)
 
     async def _post_with_agent(
+        self, agent: AbstractBot, *, gate: ToolGate | None = None, **kwargs: Any
+    ) -> web.Response:
+        """Keep direct callers and HTTP turns protected through stream iteration and cleanup."""
+        if gate is None:
+            context = await authorize_protected_action(self.request, action="agent:chat", resource_name=agent.name)
+            if context is None:
+                raise web.HTTPServiceUnavailable(reason="Agent authorization context unavailable")
+            gate = ToolGate(self.request, context)
+        elif gate.context is not getattr(self, "_turn_context", None):
+            raise web.HTTPServiceUnavailable(reason="Agent authorization context unavailable")
+
+        # A background method can outlive the POST acknowledgement. Scope it to the locked turn.
+        with protected_dispatch(gate.context, gate):
+            response = await self._run_authorized_turn(agent, gate=gate, **kwargs)
+        # A completed stream has already sent its terminal frame, even when prepared is now false.
+        if gate.denial is not None and isinstance(response, web.Response):
+            return web.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+        return response
+
+    async def _run_authorized_turn(
         self,
         agent: AbstractBot,
         *,
+        gate: ToolGate,
         data: Dict[str, Any],
         attachments: Dict[str, Any],
         qs: Dict[str, Any],
@@ -2690,7 +2714,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         request_session: Any,
         is_user_bot: bool,
     ) -> web.Response:
-        """Continue a parsed request while holding the shared agent's lock."""
+        """Continue with the exact caller and tenant authorized at admission."""
         app = self.request.app
         session_id = user_session
         agent_name = agent.name
@@ -2708,22 +2732,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             return self.error(str(exc), status=404)
         except ValueError as exc:
             return self.error(str(exc), status=400)
-        tenant = await resolve_request_tenant(app, self.request)
-        # FEAT-1003: the server-resolved caller identity for every bot turn (never from the body,
-        # which had its `permission_context` dropped above). Mirrors with_request_caller.
-        try:
-            permission_context = await permission_context_for(
-                self.request, await get_scope_resolver(app).resolve(self.request)
-            )
-        except web.HTTPException:
-            raise
-        except Exception:  # noqa: BLE001 - identity failures must not widen access
-            self.logger.warning(
-                "Caller identity for agent %s could not be resolved; continuing as anonymous",
-                agent_name,
-                exc_info=True,
-            )
-            permission_context = None
+        permission_context = gate.context
+        tenant = permission_context.tenant_id
 
         repl_key = None
         login = getattr(request_session, "session_id", None)
@@ -2789,6 +2799,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         # Validate before JSON-only and HITL branches too: invalid selectors are always HTTP 400.
         stream_format = data.pop("stream_format", None)
         data.pop("sse", None)
+        data.pop("tool_gate", None)
         try:
             stream_framing = self._resolve_stream_format(stream_format)
         except ValueError as exc:
@@ -2981,6 +2992,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         avatar_bifurcate=avatar_bifurcate,
                         suggestions_trailer=suggestions_trailer,
                         sse=(stream_framing == "sse"),
+                        tool_gate=gate,
                         permission_context=permission_context,
                         tenant=tenant,
                         **data,
@@ -3022,6 +3034,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         tenant=tenant,
                         **data,
                     )
+                if gate.denial is not None:
+                    return web.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
                 turn_auth = self._turn_auth_requirement(response)
         except SessionDeletedError as exc:
             turn_error = exc
@@ -3909,6 +3923,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         suggestions_trailer: bool = False,
         tenant: Optional[str] = None,
         sse: bool = False,
+        tool_gate: ToolGate | None = None,
         **kwargs,
     ) -> web.StreamResponse:
         """Stream the bot response as chunked ``text/plain`` or Server-Sent Events.
@@ -3985,6 +4000,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     defer_suggestions=suggestions_trailer,
                     **kwargs,
                 ):
+                    if tool_gate is not None and tool_gate.denial is not None:
+                        raise tool_gate.denial
                     if isinstance(chunk, AIMessage):
                         ai_message = chunk
                     else:
@@ -4012,6 +4029,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                             continue
                         if avatar_speaker is not None:
                             avatar_speaker.feed(chunk)
+                if tool_gate is not None and tool_gate.denial is not None:
+                    raise tool_gate.denial
                 if flush_tool_events is not None:
                     # FEAT-952: every tool_event precedes the message frame (AC11).
                     await flush_tool_events()

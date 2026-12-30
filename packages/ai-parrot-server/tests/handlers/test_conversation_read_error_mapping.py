@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from parrot.auth.permission import build_principal_context
 from aiohttp import web
 
 import parrot.handlers.agent as agent_module
@@ -67,7 +68,8 @@ def _agenttalk_talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
     handler._speak_text_to_avatar = AsyncMock()
     handler._turn_auth_requirement = MagicMock(return_value=None)
     handler._format_response = MagicMock(return_value=web.json_response({"status": "success"}))
-    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+    context = build_principal_context("user-1", channel="http", tenant_id="acme")
+    monkeypatch.setattr(agent_module, "authorize_protected_action", AsyncMock(return_value=context))
     return handler
 
 
@@ -161,7 +163,7 @@ def test_every_storage_write_of_the_chat_handlers_maps_storage_errors():
 
 
 def test_conversation_creates_and_the_direct_thread_write_map_storage_errors():
-    for filename, cls in (("threads.py", "ThreadListView"), ("chat_interaction.py", None)):
+    for filename, _cls in (("threads.py", "ThreadListView"), ("chat_interaction.py", None)):
         tree = ast.parse((SRC / filename).read_text(encoding="utf-8"))
         guarded = set()
         for node in ast.walk(tree):
