@@ -264,7 +264,22 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
     audits: list[ClaimAudit] = []
     for row in claims:
         issue_id = row["issue_id"]
-        expectation = await service.issue_expectation(issue_id)
+        try:
+            expectation = await service.issue_expectation(issue_id)
+        except ValueError as exc:
+            # One unverifiable claim must not hide, or block binding, every other claim.
+            audits.append(
+                ClaimAudit(
+                    issue_id=issue_id,
+                    expectation=None,
+                    binding=None,
+                    state="unknown",
+                    observed_at=observed_at,
+                    observations={"host": socket.gethostname(), "error": str(exc)},
+                    release_eligible=False,
+                )
+            )
+            continue
         binding = bindings.get((issue_id, expectation.lifecycle_event_id))
         recovery = (
             "parrot sdd closeout resolve-issues --action release-claim "

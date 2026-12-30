@@ -337,11 +337,23 @@ def _assertions(index: dict[str, object], associations: set[str]) -> dict[str, I
 
 
 def _git(worktree: Path, *args: str) -> str:
-    """Run Git against literal paths and underlying object IDs."""
+    """Run Git against literal paths and underlying object IDs of exactly this worktree."""
+    env = os.environ.copy()
+    # An inherited selector (for example from a hook) would silently point at another repository.
+    for name in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
+        env.pop(name, None)
     return subprocess.run(
         ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(worktree), *args],
         capture_output=True,
         check=True,
+        env=env,
     ).stdout.decode("utf-8", errors="surrogateescape")
 
 
@@ -1103,7 +1115,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"close_resolved_issues: {exc}\n")
             return 2
         report, code = _exception_report(args.action or "plan", exc)
-    except (OSError, ValueError, subprocess.CalledProcessError, RuntimeError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError) as exc:
         if migration_warning:
             sys.stderr.write(f"close_resolved_issues: {exc}\n")
             return 2

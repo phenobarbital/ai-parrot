@@ -21,7 +21,8 @@ from parrot.knowledge.wiki.ledger.resolution_models import (
     ClosureValidation,
 )
 from parrot.knowledge.wiki.ledger.service import LedgerService
-from parrot.sdd.scripts import issue_closure
+from parrot.sdd.scripts import close_resolved_issues, issue_closure
+from parrot.sdd.scripts.issue_claims import audit_claims
 from parrot.sdd.scripts.issue_closure import confirm_closure, prepare_closure, retry_closures, supersede_closure
 
 _ACTOR = "agent:temporary-test"
@@ -594,3 +595,42 @@ async def test_unreadable_remote_blocks_supersede(tmp_path: Path, monkeypatch: p
     with pytest.raises(ValueError, match="supersede pending"):
         await supersede_closure(repo_root=case.repo, operation_id=prepared.operation_id, reason="stale")
     assert await case.store.pending() == [prepared.operation_id]
+
+
+def test_cli_reports_a_git_timeout_as_pending(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """A bounded Git call that times out yields the JSON report, never a traceback."""
+
+    def stuck(*_args: object, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(["git"], 15)
+
+    monkeypatch.setattr(close_resolved_issues, "_dispatch_action", stuck)
+    assert close_resolved_issues.main(["--action", "retry", "--root", "."]) == 4
+    assert json.loads(capsys.readouterr().out)["status"] == "pending"
+
+
+def test_planner_git_ignores_inherited_repository_selectors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GIT_DIR from a caller cannot redirect planning to another repository."""
+    for name in ("wanted", "other"):
+        (tmp_path / name).mkdir()
+        _git(tmp_path / name, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other" / ".git"))
+    top = close_resolved_issues._git(tmp_path / "wanted", "rev-parse", "--show-toplevel").strip()
+    assert Path(top) == (tmp_path / "wanted").resolve()
+
+
+@pytest.mark.asyncio
+async def test_audit_survives_one_unverifiable_claim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One claim without readable history is listed as unknown beside the others."""
+    case = await _case(tmp_path, monkeypatch)
+    assert await case.service.claim(case.excluded, _ACTOR)
+    original = LedgerService.issue_expectation
+
+    async def unreadable(self: LedgerService, issue_id: str):
+        if issue_id == case.excluded:
+            raise ValueError("lifecycle history is unavailable")
+        return await original(self, issue_id)
+
+    monkeypatch.setattr(LedgerService, "issue_expectation", unreadable)
+    audits = {row.issue_id: row for row in await audit_claims(repo_root=case.repo)}
+    assert audits[case.excluded].state == "unknown" and not audits[case.excluded].release_eligible
+    assert audits[case.issue].expectation is not None
