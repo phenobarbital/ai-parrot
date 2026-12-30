@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-b49f3bc27d06
 **Spec**: `sdd/briefs/mcp-redis-session-persistence.brief.md`
-**Status**: blocked
+**Status**: in-progress
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: HOTFIX-b49f3bc27d06-1
@@ -23,7 +23,12 @@ Restaurar las herramientas en una sesión fría y cerrar los clientes por petici
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | Integrar PATCH, POST y listado con la política y el ciclo de vida de la petición. |
 | `packages/ai-parrot-server/src/parrot/handlers/user_objects.py` | MODIFY | Evitar persistencia duplicada de credenciales y conexiones de tool_config. |
 | `packages/ai-parrot-server/src/parrot/handlers/session_mcp.py` | MODIFY | Integrar almacenamiento y ciclo de vida de los descriptores. |
-| `packages/ai-parrot-server/tests/integration/test_agent_mcp_redis_session.py` | CREATE | PATCH y POST con sesiones diferentes reconstruidas desde Redis. |
+| `packages/ai-parrot-server/tests/integration/test_agent_mcp_redis_session.py` | MODIFY | PATCH y POST con sesiones diferentes reconstruidas desde Redis; regresiones de cierre y de logs. |
+| `packages/ai-parrot/src/parrot/mcp/integration.py` | MODIFY | Cerrar el transporte si falla la conexión y no registrar el texto del error remoto. |
+| `packages/ai-parrot/src/parrot/tools/mcp_mixin.py` | MODIFY | No registrar el texto del error remoto al añadir, limpiar o desconectar servidores. |
+| `packages/ai-parrot/tests/unit/test_mcp_restore_hook.py` | MODIFY | Usar un doble asíncrono para el filtro de permisos MCP. |
+
+Ampliación de alcance aprobada por el propietario el 2026-12-30 (issue:430b7cc2b487, issue:9e9c7ea2105a, issue:974559a3cc33). El código de la primera entrega ya está en la rama; quedan estos cambios.
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -74,7 +79,19 @@ El dev de referencia todavía carece de AgentTalk._add_session_mcp_servers. Sess
     },
     {
       "path": "packages/ai-parrot-server/tests/integration/test_agent_mcp_redis_session.py",
-      "action": "CREATE"
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/mcp/integration.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/mcp_mixin.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/tests/unit/test_mcp_restore_hook.py",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
@@ -88,7 +105,10 @@ El dev de referencia todavía carece de AgentTalk._add_session_mcp_servers. Sess
     "sym:packages/ai-parrot-server/src/parrot/handlers/agent.py#AgentTalk._filter_mcp_servers_for_user",
     "sym:packages/ai-parrot-server/src/parrot/handlers/user_objects.py#UserObjectsHandler.configure_tool_manager",
     "sym:packages/ai-parrot/src/parrot/tools/mcp_mixin.py#MCPToolManagerMixin.remove_mcp_server",
-    "sym:packages/ai-parrot/src/parrot/tools/spec.py#agent_tooling_ref"
+    "sym:packages/ai-parrot/src/parrot/tools/spec.py#agent_tooling_ref",
+    "sym:packages/ai-parrot/src/parrot/mcp/integration.py#MCPClient.connect",
+    "sym:packages/ai-parrot/src/parrot/mcp/integration.py#MCPClient.disconnect",
+    "sym:packages/ai-parrot/src/parrot/tools/mcp_mixin.py#MCPToolManagerMixin.add_mcp_server"
   ]
 }
 ```
@@ -99,6 +119,15 @@ El dev de referencia todavía carece de AgentTalk._add_session_mcp_servers. Sess
 2. Preparar el cambio en un gestor exclusivo del llamante, propagar fallos de conexión y confirmar la escritura con la API de sesión instalada. Tratar un rechazo explícito del backend como error. Evitar doble guardado por el middleware. No confirmar una actualización fallida ni perder la configuración previa.
 3. En POST, tras recuperar los toolkits OAuth, leer la configuración del ámbito actual aunque haya un gestor parcial. Revalidar permisos antes de cada reconexión y filtrar herramientas antes de ejecutar. Hacer coherente el listado GET sin exponer parámetros. Respetar la restauración de preferencias persistentes y no duplicar servidores.
 4. Cerrar solo clientes creados por la petición al concluir su uso, también en error, cancelación, cambio de configuración y fin de streaming. No cerrar clientes heredados del agente ni dejar referencias compartidas. Verificar los puntos de salida de PATCH y POST.
+
+### Ampliación (trabajo pendiente)
+
+Los pasos 1 a 4 ya están implementados en la rama. Implementar solo lo siguiente, sin refactorizar nada más.
+
+5. `MCPClient.connect` (integration.py): si `list_tools` falla tras `session.connect()`, el `disconnect()` actual vuelve sin hacer nada porque `_connected` es False. Cerrar la sesión exactamente una vez también en ese caso y en una cancelación (`asyncio.CancelledError`), y relanzar el error original aunque el cierre falle. Un `disconnect()` posterior no debe cerrar de nuevo.
+6. Logs: en los fallos de conexión, alta, limpieza y desconexión de `MCPClient.connect` y de `MCPToolManagerMixin` (mcp_mixin.py), registrar el nombre del servidor y `type(e).__name__`, nunca el texto de la excepción ni `exc_info`. Revisar también los registros de `MCPEnabledMixin.add_mcp_server` y de la ejecución de `MCPToolProxy` en integration.py. La excepción propagada no cambia.
+7. `test_mcp_restore_hook.py`: en `_make_self`, definir `_filter_mcp_servers_for_user` como `AsyncMock` que devuelve las configuraciones recibidas. No debilitar aserciones.
+8. Añadir en `test_agent_mcp_redis_session.py` regresiones que fallen sin el arreglo: fallo de `list_tools` cierra la sesión una sola vez, y un error con un secreto simulado no aparece en los logs.
 
 ## Acceptance Criteria
 
