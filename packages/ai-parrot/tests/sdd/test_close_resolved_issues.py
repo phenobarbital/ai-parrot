@@ -407,6 +407,23 @@ def test_confirm_and_retry_propagate_phase_exit_precedence(
     assert retry_output["status"] == "conflict"
 
 
+@pytest.mark.parametrize(("action", "code"), [("prepare", 0), ("confirm", 4)])
+def test_completed_preparation_is_not_reported_as_pending(action: str, code: int) -> None:
+    receipt = ClosureReceipt(
+        operation_id="a" * 64,
+        phase="prepared",
+        issue_results={},
+        event_ids={},
+        pr_number=None,
+        integration_sha=None,
+        observed_base_sha=None,
+        error_code=None,
+        detail="",
+    )
+
+    assert closeout_cli._receipt_report(action, receipt)[1] == code
+
+
 def test_status_is_read_only_and_uses_its_report_exit_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

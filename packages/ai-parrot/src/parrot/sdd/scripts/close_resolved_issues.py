@@ -760,6 +760,8 @@ def _receipt_report(action: str, receipt: object) -> tuple[dict, int]:
     phase = data["phase"]
     if phase == "blocked" or data.get("error_code") in {"closure_conflict", "stale_expectation"}:
         code = 3
+    elif action == "prepare" and phase == "prepared" and not data.get("error_code"):
+        code = 0
     elif phase in {"prepared", "pending_merge", "confirmed", "applied", "pending_delivery"}:
         code = 4
     else:
