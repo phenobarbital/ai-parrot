@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 SCOPE_RESOLVER_APP_KEY = "scope_resolver"
 LEGACY_SCOPE_RESOLVER_APP_KEY = "ui_surfaces_scope_resolver"
+SUPERUSER_GROUP = "superuser"
 VISIBILITY_LEVELS: frozenset[str] = frozenset({"private", "tenant", "groups"})
 VisibilityLevel = Literal["private", "tenant", "groups"]
 ActiveProgramSelector = Callable[[str, str], Awaitable[str | None]]
@@ -30,6 +31,7 @@ __all__ = [
     "NavigatorTenantResolver",
     "RequestScope",
     "SCOPE_RESOLVER_APP_KEY",
+    "SUPERUSER_GROUP",
     "ScopeResolver",
     "SessionScopeResolver",
     "VISIBILITY_LEVELS",
@@ -37,6 +39,7 @@ __all__ = [
     "get_scope_resolver",
     "has_installed_resolver",
     "install_navigator_tenant_resolver",
+    "is_superuser_session",
     "normalize_visibility",
     "resolve_request_tenant",
     "scope_grants",
@@ -108,6 +111,30 @@ class ScopeResolver(Protocol):
     async def resolve(self, request: web.Request) -> RequestScope:
         """Resolve the caller's scope for this request."""
         ...
+
+
+def is_superuser_session(userinfo: dict, user: Any = None) -> bool:
+    """Derive admin/superuser status, mirroring ``navigator_auth.decorators._check_superuser``.
+
+    Args:
+        userinfo: The session's ``AUTH_SESSION_OBJECT`` dict.
+        user: The decoded session user object, if any.
+
+    Returns:
+        True when ``superuser``/``is_superuser`` is True, or the caller belongs to the superuser group.
+    """
+    if userinfo.get("superuser") is True or userinfo.get("is_superuser") is True:
+        return True
+    groups = userinfo.get("groups")
+    # Membership only on a real collection: `in` on a str is substring matching.
+    if isinstance(groups, (list, tuple, set, frozenset)) and SUPERUSER_GROUP in groups:
+        return True
+    if user is not None and hasattr(user, "groups"):
+        for group in user.groups:
+            name = getattr(group, "group", None) or getattr(group, "group_name", None)
+            if name == SUPERUSER_GROUP:
+                return True
+    return False
 
 
 def _session_memberships(session: SessionData | None) -> tuple[list[str], frozenset[str], bool]:
@@ -194,6 +221,16 @@ class NavigatorTenantResolver:
                 return EMPTY_SCOPE
             programs, groups, is_superuser = _session_memberships(session)
             tenants = frozenset(program for program in programs if program.strip())
+            userinfo = session.get(AUTH_SESSION_OBJECT) if session is not None else None
+            if isinstance(userinfo, dict):
+                # Studio replaces its own derivation with this flag once a resolver is installed.
+                user = None
+                if hasattr(session, "decode"):
+                    try:
+                        user = session.decode("user")
+                    except (AttributeError, KeyError, TypeError, RuntimeError):
+                        user = None
+                is_superuser = is_superuser_session(userinfo, user)
             selected = None
             if session is not None:
                 # Authorization and dispatch can resolve the same HTTP request independently.
