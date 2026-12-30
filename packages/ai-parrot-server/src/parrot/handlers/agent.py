@@ -2093,7 +2093,19 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         continue
 
                 # Build MCP config and register on ToolManager
-                factory_kwargs = session_mcp.declared_params(config.server_name, {**config.params, **secret_params})
+                saved_params = {**config.params, **secret_params}
+                factory_kwargs = session_mcp.declared_params(config.server_name, saved_params)
+                if dropped := sorted(set(saved_params) - set(factory_kwargs)):
+                    # Connecting without a saved tool restriction would grant more than the record allows.
+                    restricted = {"allowed_tools", "blocked_tools", "require_confirmation"}.intersection(dropped)
+                    self.logger.warning(
+                        "MCP restore: unsupported parameters %s of '%s'%s",
+                        dropped,
+                        config.server_name,
+                        ", skipping" if restricted else " ignored",
+                    )
+                    if restricted:
+                        continue
                 if not session_mcp.valid_account_id(config.server_name, factory_kwargs):
                     self.logger.warning("MCP restore: destination of '%s' refused, skipping", config.server_name)
                     continue

@@ -1409,6 +1409,29 @@ async def test_restore_drops_undeclared_saved_params(
     assert "/bin/sh" not in target and "169.254" not in target
 
 
+@pytest.mark.parametrize(
+    "restriction", [{"allowed_tools": ["read"]}, {"blocked_tools": ["ping"]}, {"require_confirmation": True}]
+)
+async def test_restore_skips_a_record_whose_tool_restriction_cannot_apply(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, restriction: dict[str, Any]
+) -> None:
+    """A saved restriction the catalog does not declare is never silently widened."""
+    harness.tenant = None
+    harness.bot.enable_mcp_restore = True
+    saved = [
+        UserMCPServerConfig(
+            user_id="user", agent_id="bot", server_name="perplexity", params={"api_key": "k", **restriction}
+        )
+    ]
+    monkeypatch.setattr(handlers._MCPPersistenceService, "load_user_mcp_configs", AsyncMock(return_value=saved))
+    monkeypatch.setattr("parrot.security.vault_utils.get_vault_keyring", lambda: object())
+    ordinary = await harness.handler("PATCH", {"tools": []}, session)
+    assert (await ordinary.patch()).status == 200
+    post = await harness.handler("POST", QUERY, session)
+    assert (await post.post()).status == 200
+    assert not harness.clients
+
+
 @pytest.mark.parametrize("public_only", [True, False])
 async def test_websocket_transport_guards_user_destinations(monkeypatch: pytest.MonkeyPatch, public_only: bool) -> None:
     """A marked config cannot reach an internal address, literal or resolved; operator configs connect as before."""
