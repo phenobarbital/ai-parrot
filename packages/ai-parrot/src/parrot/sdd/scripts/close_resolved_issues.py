@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import os
@@ -25,7 +26,9 @@ _ISSUE_MENTION_RE = re.compile(r"(?<![\w-])issue:[^\s`,;\"'<>\[\](){}]*")
 _TASK_ID_RE = re.compile(r"(?:TASK|HOTFIX-[A-Za-z0-9][A-Za-z0-9._-]*)-[0-9]{1,5}")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _INLINE_KEY_RE = re.compile(r"inline:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_OPERATION_ID_RE = re.compile(r"[0-9a-f]{64}")
 _VERDICT_MEDIA_TYPE = "application/vnd.parrot.closure-verdict+json"
+_ACTIONS = ("plan", "record-resolution", "prepare", "confirm", "retry", "status")
 
 #: A task file's link line: ``**Discovered-from**: ...`` or ``discovered_from: ...``.
 _DISCOVERED_RE = re.compile(r"^\W*discovered[-_]from\W*:(.*)$", re.IGNORECASE | re.MULTILINE)
@@ -682,30 +685,292 @@ def close_resolved_issues(
     return report
 
 
-def main(argv: list[str] | None = None) -> int:
-    """CLI entry point; prints the JSON report."""
-    parser = argparse.ArgumentParser(description="Plan ledger issue resolution from explicit evidence.")
-    parser.add_argument("--worktree", type=Path, required=True, help="Feature worktree root.")
-    parser.add_argument("--index", type=Path, required=True, help="Per-spec index (relative to the worktree).")
-    parser.add_argument("--base", required=True, help="Diff base ref, e.g. origin/dev.")
-    parser.add_argument("--feature-id", default=None)
-    parser.add_argument("--actor", default="agent:sdd-done")
-    parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args(argv)
-    try:
+def _read_cli_json(path: Path) -> object:
+    """Read one strict JSON input file without changing it."""
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
+
+
+def _index_for_cli(worktree: Path, index_path: Path) -> tuple[Path, dict]:
+    """Resolve and validate the one index allowed for a CLI action."""
+    root = worktree.resolve(strict=True)
+    path = _index_file(root, index_path)
+    return path, _read_closure_index(root, path)
+
+
+def _require_action_args(action: str, values: argparse.Namespace) -> str | None:
+    """Return a concise usage error when an action's exact arguments are absent."""
+    requirements = {
+        "plan": ("worktree", "index", "base"),
+        "record-resolution": ("worktree", "index", "resolution_file"),
+        "prepare": ("worktree", "index", "base", "validation_file"),
+        "confirm": ("root", "operation"),
+        "retry": ("root",),
+        "status": ("root",),
+    }
+    missing = [name.replace("_", "-") for name in requirements[action] if getattr(values, name) is None]
+    if missing:
+        return f"--action {action} requires " + ", ".join(f"--{name}" for name in missing)
+    return None
+
+
+def _reject_action_args(action: str, values: argparse.Namespace) -> str | None:
+    """Reject flags that belong to a different action instead of silently ignoring them."""
+    allowed = {
+        "plan": {"worktree", "index", "base", "feature_id", "actor", "dry_run"},
+        "record-resolution": {"worktree", "index", "resolution_file", "feature_id", "actor", "dry_run"},
+        "prepare": {"worktree", "index", "base", "validation_file", "feature_id", "actor", "dry_run"},
+        "confirm": {"root", "operation", "pr", "dry_run"},
+        "retry": {"root", "operation", "dry_run"},
+        "status": {"root"},
+    }
+    provided = {
+        name
+        for name in vars(values)
+        if name not in {"action"} and (getattr(values, name) is not None and getattr(values, name) is not False)
+    }
+    unexpected = sorted(provided - allowed[action])
+    if unexpected:
+        return f"--action {action} does not accept " + ", ".join(f"--{name.replace('_', '-')}" for name in unexpected)
+    return None
+
+
+def _invalid_cli_report(action: str, detail: str) -> tuple[dict, int]:
+    """Build the stable JSON shape for invalid CLI input."""
+    return {"action": action, "status": "invalid", "error": detail}, 2
+
+
+def _exception_report(action: str, exc: BaseException) -> tuple[dict, int]:
+    """Map a bounded coordinator failure to the documented exit precedence."""
+    detail = str(exc) or type(exc).__name__
+    lowered = detail.casefold()
+    if any(token in lowered for token in ("conflict", "stale", "ambiguous", "contradictory", "already_terminal")):
+        status, code = "conflict", 3
+    elif isinstance(exc, (TimeoutError, subprocess.TimeoutExpired, BlockingIOError)) or any(
+        token in lowered for token in ("pending", "transient", "network", "lock", "retry", "incomplete")
+    ):
+        status, code = "pending", 4
+    else:
+        status, code = "invalid", 2
+    return {"action": action, "status": status, "error": detail}, code
+
+
+def _receipt_report(action: str, receipt: object) -> tuple[dict, int]:
+    """Normalize a coordinator receipt and its operator-facing exit code."""
+    data = receipt.model_dump(mode="json")
+    phase = data["phase"]
+    if phase == "blocked" or data.get("error_code") in {"closure_conflict", "stale_expectation"}:
+        code = 3
+    elif phase in {"prepared", "pending_merge", "confirmed", "applied", "pending_delivery"}:
+        code = 4
+    else:
+        code = 0
+    return {"action": action, "status": phase, "phase": phase, "receipt": data, **data}, code
+
+
+def _plan_report(action: str, plan: ResolutionPlan, *, migration_warning: bool = False) -> dict:
+    """Normalize a read-only planner result."""
+    report = {"action": action, "status": "planned", "plan": plan.model_dump(mode="json")}
+    if migration_warning:
+        report["warning"] = "--action was omitted; this invocation is read-only planning only."
+        report["next_command"] = "parrot sdd closeout resolve-issues --action plan"
+    return report
+
+
+def _closure_store_for_cli(root: Path) -> tuple[object | None, Path]:
+    """Locate closure storage without creating its directory or store records."""
+    from parrot.knowledge.wiki.ledger.closure_store import ClosureStore
+    from parrot.knowledge.wiki.project import find_shared_root, load_effective_config
+
+    shared = find_shared_root(root) or root
+    ledger_dir = load_effective_config(shared).config.ledger_path(shared)
+    closure_root = ledger_dir / "closure"
+    if not closure_root.is_dir():
+        return None, closure_root
+    return ClosureStore(ledger_dir), closure_root
+
+
+def _operation_ids(operations: Path) -> list[str]:
+    """Enumerate regular closure operation names without following symlinks."""
+    if not operations.is_dir():
+        return []
+    result = []
+    for path in sorted(operations.iterdir(), key=lambda item: item.name):
+        name = path.name
+        operation_id = name[1:-8] if name.startswith(".") and name.endswith(".staging") else name
+        if not _OPERATION_ID_RE.fullmatch(operation_id):
+            raise ValueError(f"invalid closure operation entry: {name}")
+        if path.is_symlink():
+            raise ValueError(f"closure operation entry is a symlink: {name}")
+        result.append(operation_id)
+    return sorted(set(result))
+
+
+def _status_report(root: Path) -> tuple[dict, int]:
+    """Read every visible closure receipt without opening a create-on-read store."""
+    store, closure_root = _closure_store_for_cli(root.resolve(strict=True))
+    if store is None:
+        return {"action": "status", "status": "empty", "operations": [], "pending": [], "counts": {}}, 0
+    operation_ids = _operation_ids(closure_root / "operations")
+
+    async def load_all() -> list[tuple[str, object]]:
+        """Load a stable read-only receipt snapshot."""
+        return [(operation_id, (await store.load(operation_id))[1]) for operation_id in operation_ids]
+
+    receipts = asyncio.run(load_all())
+    rows = [{"operation_id": operation_id, **receipt.model_dump(mode="json")} for operation_id, receipt in receipts]
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row["phase"]] = counts.get(row["phase"], 0) + 1
+    pending = [row["operation_id"] for row in rows if row["phase"] not in {"complete", "blocked", "superseded"}]
+    code = 3 if any(row["phase"] == "blocked" for row in rows) else 4 if pending else 0
+    status = "conflict" if code == 3 else "pending" if code == 4 else "ready"
+    return {"action": "status", "status": status, "operations": rows, "pending": pending, "counts": counts}, code
+
+
+def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tuple[dict, int]:
+    """Execute one of the six closure actions, importing mutators only when selected."""
+    action = args.action or "plan"
+    unexpected = _reject_action_args(action, args)
+    if unexpected:
+        return _invalid_cli_report(action, unexpected)
+    missing = _require_action_args(action, args)
+    if missing:
+        return _invalid_cli_report(action, missing)
+
+    if migration_warning:
+        root = args.worktree.resolve(strict=True)
         report = close_resolved_issues(
-            worktree=args.worktree.resolve(),
+            worktree=root,
             index_path=args.index,
             base=args.base,
             feature_id=args.feature_id,
-            actor=args.actor,
-            dry_run=args.dry_run,
+            actor=args.actor or "agent:sdd-done",
+            dry_run=True,
         )
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-        sys.stderr.write(f"close_resolved_issues: {exc}\n")
-        return 2
-    print(report.model_dump_json(indent=2))  # noqa: T201 — CLI output contract
-    return 0
+        return {
+            "action": "plan",
+            "status": "planned",
+            "feature_id": report.feature_id,
+            "base": report.base,
+            "issues": [issue.model_dump(mode="json") for issue in report.issues],
+            "jira": report.jira,
+            "jira_detail": report.jira_detail,
+            "warning": "--action was omitted; this invocation is read-only planning only.",
+            "next_command": "parrot sdd closeout resolve-issues --action plan",
+        }, 0
+
+    if action == "status":
+        return _status_report(args.root)
+
+    if action == "plan":
+        root = args.worktree.resolve(strict=True)
+        _, index = _index_for_cli(root, args.index)
+        plan = collect_resolution_plan(root, index, base_sha=_commit(root, args.base), head_sha=_commit(root, "HEAD"))
+        return _plan_report(action, plan, migration_warning=migration_warning), 0
+
+    if action == "record-resolution":
+        root = args.worktree.resolve(strict=True)
+        index_path, _ = _index_for_cli(root, args.index)
+        payload = _read_cli_json(args.resolution_file)
+        if not isinstance(payload, dict):
+            raise ValueError("resolution file must contain a JSON object")
+        expected_hash = payload.pop("expected_index_hash", None)
+        raw_resolution = payload.pop("resolution", payload)
+        if not isinstance(raw_resolution, dict):
+            raise ValueError("resolution must be a JSON object")
+        resolution = IssueResolution.model_validate(raw_resolution)
+        if expected_hash is None:
+            expected_hash = hashlib.sha256(index_path.read_bytes()).hexdigest()
+        if not isinstance(expected_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+            raise ValueError("expected_index_hash must be 64 lowercase hexadecimal characters")
+        if args.dry_run:
+            return {
+                "action": action,
+                "status": "would-record",
+                "resolution": resolution.model_dump(mode="json"),
+                "expected_index_hash": expected_hash,
+            }, 0
+        record_resolution(root, args.index, resolution, expected_index_hash=expected_hash)
+        return {"action": action, "status": "recorded", "resolution": resolution.model_dump(mode="json")}, 0
+
+    if action == "prepare":
+        root = args.worktree.resolve(strict=True)
+        _, index = _index_for_cli(root, args.index)
+        validation = ClosureValidation.model_validate(_read_cli_json(args.validation_file))
+        if args.dry_run:
+            plan = collect_resolution_plan(root, index, base_sha=_commit(root, args.base), head_sha=_commit(root, "HEAD"))
+            checked = validate_closure_evidence(root, plan, validation)
+            return {"action": action, "status": "would-prepare", "plan": checked.model_dump(mode="json")}, 0
+        from parrot.sdd.scripts.issue_closure import prepare_closure
+
+        receipt = asyncio.run(prepare_closure(worktree=root, index_path=args.index, base=args.base, validation=validation))
+        return _receipt_report(action, receipt)
+
+    root = args.root.resolve(strict=True)
+    if action == "confirm":
+        if args.dry_run:
+            store, _ = _closure_store_for_cli(root)
+            if store is None:
+                raise FileNotFoundError(f"closure operation not found: {args.operation}")
+            receipt = asyncio.run(store.load(args.operation))[1]
+            return _receipt_report(action, receipt)
+        from parrot.sdd.scripts.issue_closure import confirm_closure
+
+        receipt = asyncio.run(confirm_closure(repo_root=root, operation_id=args.operation, pr_number=args.pr))
+        return _receipt_report(action, receipt)
+
+    if args.dry_run:
+        store, closure_root = _closure_store_for_cli(root)
+        if store is None:
+            return {"action": action, "status": "would-retry", "operations": []}, 0
+        operation_ids = [args.operation] if args.operation else _operation_ids(closure_root / "operations")
+        return {"action": action, "status": "would-retry", "operations": operation_ids}, 0
+    from parrot.sdd.scripts.issue_closure import retry_closures
+
+    receipts = asyncio.run(retry_closures(repo_root=root, operation_id=args.operation))
+    reports = [receipt.model_dump(mode="json") for receipt in receipts]
+    code = 3 if any(row["phase"] == "blocked" for row in reports) else 4 if any(
+        row["phase"] in {"prepared", "pending_merge", "confirmed", "applied", "pending_delivery"} for row in reports
+    ) else 0
+    status = "conflict" if code == 3 else "pending" if code == 4 else "complete"
+    return {"action": action, "status": status, "receipts": reports}, code
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Dispatch bounded closure actions, returning one JSON report and meaningful exit status."""
+    parser = argparse.ArgumentParser(description="Plan and coordinate ledger issue closure from explicit evidence.")
+    parser.add_argument("--action", default=None)
+    parser.add_argument("--worktree", type=Path, default=None, help="Feature worktree root.")
+    parser.add_argument("--root", type=Path, default=None, help="Repository root for host closure operations.")
+    parser.add_argument("--index", type=Path, default=None, help="Per-spec index (relative to the worktree).")
+    parser.add_argument("--base", help="Diff base ref, e.g. origin/dev.")
+    parser.add_argument("--feature-id", default=None)
+    parser.add_argument("--actor", default=None)
+    parser.add_argument("--resolution-file", type=Path, default=None)
+    parser.add_argument("--validation-file", type=Path, default=None)
+    parser.add_argument("--operation", default=None)
+    parser.add_argument("--pr", type=int, default=None)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    if args.action is not None and args.action not in _ACTIONS:
+        report, code = _invalid_cli_report(args.action, f"unsupported action: {args.action}")
+        print(json.dumps(report, indent=2, sort_keys=True))  # noqa: T201 — CLI output contract
+        return code
+    migration_warning = args.action is None
+    try:
+        report, code = _dispatch_action(args, migration_warning=migration_warning)
+    except IndexReadError as exc:
+        if migration_warning:
+            sys.stderr.write(f"close_resolved_issues: {exc}\n")
+            return 2
+        report, code = _exception_report(args.action or "plan", exc)
+    except (OSError, ValueError, subprocess.CalledProcessError, RuntimeError) as exc:
+        if migration_warning:
+            sys.stderr.write(f"close_resolved_issues: {exc}\n")
+            return 2
+        report, code = _exception_report(args.action or "plan", exc)
+    print(json.dumps(report, indent=2, sort_keys=True, default=str))  # noqa: T201 — CLI output contract
+    return code
 
 
 if __name__ == "__main__":

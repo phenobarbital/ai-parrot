@@ -18,6 +18,9 @@ from parrot.sdd.scripts.close_resolved_issues import (
     collect_links,
     main,
 )
+from parrot.knowledge.wiki.ledger.resolution_models import ClosureReceipt
+from parrot.sdd.scripts import close_resolved_issues as closeout_cli
+from parrot.sdd.scripts import issue_closure
 
 ISSUE_A = "issue:aaaaaaaaaaaa"
 ISSUE_B = "issue:bbbbbbbbbbbb"
@@ -306,6 +309,111 @@ def test_close_resolved_issues_raises_index_read_error(tmp_path: Path) -> None:
     assert isinstance(error.value, ValueError)
     assert error.value.path == tmp_path / "sdd/missing.json"
     assert isinstance(error.value.__cause__, FileNotFoundError)
+
+
+def test_omitted_action_is_a_read_only_migration_preview(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write(tmp_path / INDEX, json.dumps({"feature_id": "FEAT-1", "tasks": []}))
+
+    assert _run_main(tmp_path, INDEX) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["action"] == "plan"
+    assert "omitted" in output["warning"]
+    assert "--action plan" in output["next_command"]
+
+
+@pytest.mark.parametrize("action", ["plan", "record-resolution", "prepare", "confirm", "retry", "status"])
+def test_each_action_reports_missing_required_arguments(action: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--action", action]) == 2
+    output = json.loads(capsys.readouterr().out)
+    assert output["action"] == action
+    assert output["status"] == "invalid"
+
+
+def test_record_resolution_dry_run_reads_the_confined_index_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    index_path = tmp_path / INDEX
+    resolution_path = tmp_path / "resolution.json"
+    _write(index_path, json.dumps({"feature_id": "FEAT-1", "tasks": []}))
+    _write(
+        resolution_path,
+        json.dumps(
+            {
+                "issue_id": ISSUE_A,
+                "outcome": "deferred",
+                "reason": "not ready",
+                "task_ids": [],
+                "commit_shas": [],
+                "resolution_files": [],
+            }
+        ),
+    )
+    original = index_path.read_bytes()
+
+    assert (
+        main(
+            [
+                "--action",
+                "record-resolution",
+                "--worktree",
+                str(tmp_path),
+                "--index",
+                INDEX,
+                "--resolution-file",
+                str(resolution_path),
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    output = json.loads(capsys.readouterr().out)
+    assert output["status"] == "would-record"
+    assert output["resolution"]["issue_id"] == ISSUE_A
+    assert index_path.read_bytes() == original
+
+
+def test_confirm_and_retry_propagate_phase_exit_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    operation = "a" * 64
+    pending = ClosureReceipt(
+        operation_id=operation,
+        phase="pending_merge",
+        issue_results={},
+        event_ids={},
+        pr_number=None,
+        integration_sha=None,
+        observed_base_sha=None,
+        error_code="integration_pending",
+        detail="retry after merge",
+    )
+    blocked = pending.model_copy(update={"phase": "blocked", "error_code": "closure_conflict"})
+
+    async def fake_confirm(**_: object) -> ClosureReceipt:
+        return pending
+
+    async def fake_retry(**_: object) -> list[ClosureReceipt]:
+        return [pending, blocked]
+
+    monkeypatch.setattr(issue_closure, "confirm_closure", fake_confirm)
+    monkeypatch.setattr(issue_closure, "retry_closures", fake_retry)
+
+    assert main(["--action", "confirm", "--root", str(tmp_path), "--operation", operation]) == 4
+    confirm_output = json.loads(capsys.readouterr().out)
+    assert confirm_output["phase"] == "pending_merge"
+
+    assert main(["--action", "retry", "--root", str(tmp_path)]) == 3
+    retry_output = json.loads(capsys.readouterr().out)
+    assert retry_output["status"] == "conflict"
+
+
+def test_status_is_read_only_and_uses_its_report_exit_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    seen: list[Path] = []
+
+    def fake_status(root: Path) -> tuple[dict, int]:
+        seen.append(root)
+        return {"action": "status", "status": "pending", "operations": [], "pending": ["a" * 64]}, 4
+
+    monkeypatch.setattr(closeout_cli, "_status_report", fake_status)
+    assert main(["--action", "status", "--root", str(tmp_path)]) == 4
+    assert seen == [tmp_path]
+    assert json.loads(capsys.readouterr().out)["status"] == "pending"
 
 
 def test_jira_helper_timeout_is_reported(worktree: Path) -> None:
