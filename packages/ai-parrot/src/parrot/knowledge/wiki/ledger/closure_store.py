@@ -12,9 +12,11 @@ import stat
 import subprocess
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict
 
@@ -49,6 +51,14 @@ class _Snapshot(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     content_base64: str
+
+
+@dataclass(frozen=True)
+class ClosureScan:
+    """Readable operations and paths of records that could not be read."""
+
+    operations: dict[str, tuple[ClosureIntent, ClosureReceipt]]
+    unreadable: dict[str, str]
 
 
 def _digest(data: bytes) -> str:
@@ -154,7 +164,7 @@ def _locked(path: Path) -> Iterator[None]:
         os.close(fd)
 
 
-def _git(directory: Path, *args: str, git_dir: bool = False, input_text: str | None = None) -> str:
+def _git(directory: Path, *args: str, git_dir: bool = False, input_text: str | None = None, timeout: float = 15) -> str:
     """Run a bounded local Git command with explicit repository selection."""
     env = os.environ.copy()
     for name in (
@@ -174,9 +184,35 @@ def _git(directory: Path, *args: str, git_dir: bool = False, input_text: str | N
         check=True,
         input=input_text,
         text=True,
-        timeout=15,
+        errors="surrogateescape",
+        timeout=timeout,
         env=env,
     ).stdout
+
+
+def repository_id(root: Path) -> Path:
+    """Resolve the Git directory shared by every linked worktree."""
+    return Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n")).resolve(strict=True)
+
+
+def commit_id(root: Path, ref: str) -> str:
+    """Resolve an exact commit without accepting ref text as an option."""
+    sha = _git(root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").strip()
+    if not re.fullmatch(r"[a-f0-9]{40}", sha):
+        raise ValueError("Expected a full SHA-1 commit ID.")
+    return sha
+
+
+def tree_entry(root: Path, commit: str, path: str) -> tuple[str, str] | None:
+    """Read one literal file's Git mode and blob, or None when absent."""
+    entry = _git(root, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path)
+    if not entry:
+        return None
+    mode, kind, oid = entry.split("\t", 1)[0].split()
+    if kind != "blob" or mode not in {"100644", "100755"}:
+        raise ValueError(f"{path!r} is not a regular Git file at {commit}.")
+    _git(root, "cat-file", "-e", f"{oid}^{{blob}}")
+    return mode, oid
 
 
 def _pins(repository: Path, intent: ClosureIntent) -> None:
@@ -478,6 +514,98 @@ class ClosureStore:
     async def load(self, operation_id: str) -> tuple[ClosureIntent, ClosureReceipt]:
         """Validate an operation without changing its receipt, evidence or refs."""
         return await asyncio.to_thread(self._load_visible, operation_id)
+
+    def _scan(self) -> ClosureScan:
+        """Read bounded operation and binding snapshots, isolating corrupt entries."""
+        operations: dict[str, tuple[ClosureIntent, ClosureReceipt]] = {}
+        unreadable: dict[str, str] = {}
+
+        def report(path: Path, exc: Exception) -> None:
+            unreadable[path.relative_to(self._root).as_posix()] = str(exc)
+
+        for path in _entries(self._operations):
+            stage = re.fullmatch(r"\.([a-f0-9]{64})\.staging", path.name)
+            operation_id = stage.group(1) if stage else path.name
+            try:
+                self._operation_dir(operation_id)
+                if stage:
+                    if not stat.S_ISDIR(_check_path(path).lstat().st_mode):
+                        raise ValueError(f"invalid closure staging directory: {path}")
+                    if not _check_path(path / "manifest.json").exists() and not self._operation_dir(operation_id).exists():
+                        continue
+                for attempt in range(2):
+                    try:
+                        operations[operation_id] = self._load_visible(operation_id)
+                        break
+                    except FileNotFoundError:
+                        if attempt:
+                            raise
+            except FileNotFoundError:
+                if path.exists():
+                    report(path, ValueError("closure record is incomplete"))
+            except (OSError, ValueError) as exc:
+                report(path, exc)
+
+        remaining = _ENUMERATION_LIMIT
+        for directory in _entries(self._claims):
+            try:
+                if not _REVISION_ID.fullmatch(directory.name):
+                    raise ValueError(f"invalid claim directory: {directory}")
+                entries = _entries(directory, remaining)
+                remaining -= len(entries)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as exc:
+                report(directory, exc)
+                continue
+            for path in entries:
+                try:
+                    if re.fullmatch(r"\.[a-f0-9]{12}\.json\.[a-f0-9]{32}\.tmp", path.name):
+                        _check_path(path)
+                        continue
+                    for attempt in range(2):
+                        try:
+                            self._read_binding(path)
+                            break
+                        except FileNotFoundError:
+                            if attempt:
+                                raise
+                except FileNotFoundError:
+                    continue
+                except (OSError, ValueError) as exc:
+                    report(path, exc)
+        return ClosureScan(operations=operations, unreadable=unreadable)
+
+    async def scan(self) -> ClosureScan:
+        """Read a bounded snapshot without creating storage."""
+        return await asyncio.to_thread(self._scan)
+
+    def _quarantine(self, entry: str, reason: str) -> Path:
+        """Move one unreadable entry under the lock its writers use."""
+        if not isinstance(entry, str) or entry not in self._scan().unreadable:
+            raise ValueError("unknown or readable closure entry")
+        path = self._root / entry
+        parts = Path(entry).parts
+        if parts[0] == "operations":
+            match = re.fullmatch(r"\.([a-f0-9]{64})\.staging", path.name)
+            lock = self._operation_lock(match.group(1) if match else path.name)
+        else:
+            lock = self._binding_lock_path(path)
+        with _locked(lock):
+            if entry not in self._scan().unreadable:
+                raise ValueError("unknown or readable closure entry")
+            now = datetime.now(timezone.utc)
+            destination = self._root / "quarantine" / f"{now.strftime('%Y%m%dT%H%M%S%fZ')}-{uuid4().hex}-{path.name}"
+            _mkdir_durable(destination)
+            _atomic_write_bytes(destination / "note.json", _json_bytes({"entry": entry, "reason": reason, "time": now.isoformat()}))
+            path.rename(destination / path.name)
+            _fsync_directory(path.parent)
+            _fsync_directory(destination)
+            return destination
+
+    async def quarantine(self, entry: str, *, reason: str) -> Path:
+        """Set one unreadable record aside; ValueError when it is readable or unknown."""
+        return await asyncio.to_thread(self._quarantine, entry, reason)
 
     def _pending(self) -> list[str]:
         """Return nonterminal IDs and report malformed operation entries."""
