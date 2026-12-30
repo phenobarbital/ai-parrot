@@ -538,7 +538,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -557,8 +557,9 @@
       "parallelism_notes": "TASK-6906 adds the wiki regression to the same test_state_tracking.py file. TASK-6897 regenerates the packaged flow documents inspected here. TASK-6891 defines repository and installer ignore rules. TASK-6890 provides the sandbox grants asserted by the scratch test.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6907-verify-research-lifetimes.md"
+      "completed_at": "2026-12-30T11:11:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6907-verify-research-lifetimes.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6908",

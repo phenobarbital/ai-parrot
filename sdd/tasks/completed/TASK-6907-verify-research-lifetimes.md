@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6906, TASK-6897, TASK-6891, TASK-6890
@@ -130,4 +130,14 @@ Scan only declared command, skill and template sources and twins. Distinguish ru
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6907
+- Feature: private-sdd-research
+- Implementation SHA: 26529f9a5d945c93a32d636dd16e788b224029d8
+- Closed at (UTC): 2026-12-30T11:11:21+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| verification | Verified both ignore policies, exact research grant, scratch removal and checkpoint survival. Checked host and package parity and staging. All 16 state tests passed on host. |
