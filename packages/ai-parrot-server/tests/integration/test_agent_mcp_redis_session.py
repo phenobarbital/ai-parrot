@@ -447,3 +447,80 @@ async def test_mixed_dataset_patch_commits_once(
     assert "bot_dataset_context" not in session and not session.is_changed
     listing = await harness.handler("GET", {}, session)
     assert json.loads((await listing.get()).body)["mcp_servers"] == []
+
+
+async def test_mixed_rejected_save_restores_warm_catalog(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected write must restore the context, slug records, warm entries and MCP configuration."""
+    monkeypatch.setattr("parrot.bots.data.PandasAgent", Bot)
+    setup = await harness.handler("PATCH", {"query_slugs": ["before"], **DIRECT}, session)
+    setup._filter_datasets_for_user = AsyncMock(return_value=[])
+    assert (await setup.patch()).status == 200
+    session["bot_dataset_context"] = "previous"
+    catalog = session["bot_dataset_manager"]
+    previous = dict(session.session_data())
+    names = set(catalog._datasets)
+    harness.storage.save_session.return_value = False
+    mixed = {"dataset_context": None, "query_slugs": ["after"], "mcp_servers": []}
+    rejected = await harness.handler("PATCH", mixed, session)
+    rejected._filter_datasets_for_user = AsyncMock(return_value=[])
+    with pytest.raises(web.HTTPServiceUnavailable):
+        await rejected.patch()
+    assert session["bot_dataset_context"] == "previous"
+    assert session.session_data() == previous and not session.is_changed
+    assert session["bot_dataset_manager"] is catalog
+    assert set(catalog._datasets) == names == {"before"}
+
+
+async def test_revoked_descriptor_shadows_saved_preference(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Revoking a descriptor cannot reactivate a same-name preference at an otherwise allowed endpoint."""
+    initial = await harness.handler("PATCH", DIRECT, session)
+    assert (await initial.patch()).status == 200
+    harness.bot.enable_mcp_restore = True
+    saved = UserMCPServerConfig(user_id="user", agent_id="bot", server_name="weather", vault_credential_name="ref")
+    monkeypatch.setattr(handlers._MCPPersistenceService, "load_user_mcp_configs", AsyncMock(return_value=[saved]))
+    monkeypatch.setattr("parrot.security.vault_utils.get_vault_keyring", lambda: object())
+    secret = AsyncMock(return_value={})
+    monkeypatch.setattr(handlers, "retrieve_vault_credential", secret)
+    replacement = TenantToolingPolicy(mcp_endpoints=("https://allowed.example/",))
+    monkeypatch.setattr("parrot.handlers.session_mcp.get_tenant_tooling_policy", lambda app: replacement)
+
+    def factory() -> integration.MCPServerConfig:
+        return integration.MCPServerConfig(name="weather", url="https://allowed.example/mcp")
+
+    monkeypatch.setattr(handlers, "_get_factory_map", lambda: {"weather": factory})
+    ordinary = await harness.handler("PATCH", {"tools": []}, session)
+    assert (await ordinary.patch()).status == 200
+    post = await harness.handler("POST", QUERY, session)
+    assert "mcp_weather_ping" not in json.loads((await post.post()).body)["output"]
+    secret.assert_not_awaited()
+    assert len(harness.clients) == 1
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"name": "other", "url": "https://denied.example/mcp"},
+        {"name": "host", "url": "https://example.org/sse"},
+        {"name": "other", "command": "blocked", "transport": "stdio"},
+        {"name": "other", "url": WEATHER["url"], "transport": "websocket"},
+    ],
+)
+async def test_preference_without_descriptor_obeys_current_policy(
+    harness: Harness, session: SessionData, monkeypatch: pytest.MonkeyPatch, config: dict[str, str]
+) -> None:
+    """An opted-in agent cannot bypass endpoint, named-host or transport policy with a saved preference."""
+    harness.bot.enable_mcp_restore = True
+    name = config["name"]
+    saved = UserMCPServerConfig(user_id="user", agent_id="bot", server_name=name)
+    monkeypatch.setattr(handlers._MCPPersistenceService, "load_user_mcp_configs", AsyncMock(return_value=[saved]))
+    monkeypatch.setattr("parrot.security.vault_utils.get_vault_keyring", lambda: object())
+    monkeypatch.setattr(handlers, "_get_factory_map", lambda: {name: lambda: integration.MCPServerConfig(**config)})
+    ordinary = await harness.handler("PATCH", {"tools": []}, session)
+    assert (await ordinary.patch()).status == 200
+    post = await harness.handler("POST", QUERY, session)
+    assert (await post.post()).status == 200
+    assert not harness.clients

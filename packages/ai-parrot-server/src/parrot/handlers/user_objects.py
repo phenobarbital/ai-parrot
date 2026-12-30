@@ -91,6 +91,36 @@ class UserObjectsHandler:
         key = self.get_session_key(agent_name, "dataset_manager")
         return f"{key}:{context}" if context else key
 
+    def dataset_rollback(self, session: Any, agent_name: str) -> Callable[[], None]:
+        """Capture the pointer, reassigned slug records and warm registries touched by a mixed PATCH."""
+        pointer = self.get_session_key(agent_name, "dataset_context")
+        base = self.get_dataset_session_key(agent_name)
+
+        def keys() -> set[str]:
+            return {
+                key for key in session
+                if key in (pointer, base, f"{base}_query_slugs") or key.startswith(f"{base}:")
+            }
+
+        previous = {key: session[key] for key in keys()}
+        catalogs = [
+            (manager, dict(manager._datasets), set(manager._inherited_names))
+            for manager in previous.values() if isinstance(manager, DatasetManager)
+        ]
+
+        def restore() -> None:
+            # A rejected Navigator save has already disabled middleware retries.
+            dirty = session.is_changed
+            for key in keys() - previous.keys():
+                session.pop(key, None)
+            session.update(previous)
+            for manager, datasets, inherited in catalogs:
+                manager._datasets = datasets
+                manager._inherited_names = inherited
+            session.is_changed = dirty
+
+        return restore
+
     def get_active_dataset_context(self, request_session: Any, agent_name: str) -> Optional[str]:
         """Return the session's last activated dataset context for an agent, if present."""
         if request_session is None:

@@ -1720,6 +1720,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         request_session: Any,
         base: ToolManager | None,
         configs: list[dict[str, Any]],
+        tenant: str | None,
+        descriptors: list[session_mcp.SessionServer],
     ) -> ToolManager:
         """Attach authorized servers to an isolated manager and release only this request's clients."""
         manager = (
@@ -1731,8 +1733,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if configs:
             await self._add_session_mcp_servers(agent, request_session, manager, configs)
         if getattr(agent, "enable_mcp_restore", False):
+            # A denied descriptor must still shadow a saved preference of the same name.
+            scope = {"tenant": tenant, "reserved_names": {entry.name for entry in descriptors}}
             await self._restore_user_mcp_servers(
-                tool_manager=manager, request_session=request_session, agent_name=agent.name
+                tool_manager=manager,
+                request_session=request_session,
+                agent_name=agent.name,
+                **(scope if descriptors or tenant is not None else {}),
             )
         return manager
 
@@ -1751,8 +1758,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         config_key = f"{ref}_tool_config"
         marker_key = f"{ref}_toolkit_overrides_rev"
         target = request_session
-        if updates is not None:
+        if updates is not None or getattr(agent, "enable_mcp_restore", False):
             key, tenant = await self._mcp_scope(request_session, agent, user_id)
+        if updates is not None:
             configs = await self._authorized_mcp_servers(updates, tenant, user_id, writing=True)
             # Stage ordinary tools and overrides too. A failed connection or CAS must leave
             # the previous manager, marker and configuration untouched.
@@ -1782,7 +1790,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 manager = base
                 if updates is not None or (getattr(agent, "enable_mcp_restore", False) and base is not None):
                     manager = await self._request_mcp_tools(
-                        stack, agent, request_session, base, configs if updates is not None else []
+                        stack, agent, request_session, base, configs if updates is not None else [],
+                        tenant, session_mcp.read_servers(target, key)
                     )
                 await self._restrict_configured_tools(manager)
                 if manager is not None:
@@ -1898,6 +1907,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         tool_manager: Any,
         request_session: Any,
         agent_name: str,
+        *,
+        tenant: str | None = None,
+        reserved_names: set[str] | None = None,
     ) -> None:
         """Restore previously-saved MCP server configurations from persistence.
 
@@ -1919,6 +1931,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 the ``user_id``.
             agent_name: Agent name used as the session key prefix (also the
                 ``agent_id`` for persisted configs).
+            tenant: Server-resolved tenant whose current policy governs the factory destination.
+            reserved_names: Session descriptor names, including those now denied by policy.
         """
         if tool_manager is None:
             return
@@ -1968,6 +1982,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             [{"name": config.server_name} for config in saved_configs]
         )
         allowed_names = {server["name"] for server in allowed_servers}
+        allowed_names.difference_update(reserved_names or ())
         if isinstance(tool_manager, ToolManager):
             allowed_names.difference_update(tool_manager.list_mcp_servers())
         saved_configs = [config for config in saved_configs if config.server_name in allowed_names]
@@ -2018,7 +2033,11 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
                 # Build MCP config and register on ToolManager
                 factory_kwargs = {**config.params, **secret_params}
-                mcp_config = factory_fn(**factory_kwargs)
+                mcp_config = session_mcp.resolve_preference(
+                    factory_fn(**factory_kwargs), config.server_name, self.request.app, tenant, user_id
+                )
+                if mcp_config is None:
+                    continue
                 tools = await session_mcp.connect_server(tool_manager, mcp_config)
                 self.logger.info(
                     "MCP restore: restored '%s' with %d tool(s) for user='%s'",
@@ -2920,7 +2939,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 if descriptors or getattr(agent, "enable_mcp_restore", False):
                     configs = await self._authorized_mcp_servers(descriptors, scope.tenant, user_id)
                     user_tool_manager = await self._request_mcp_tools(
-                        turn_scope, agent, request_session, user_tool_manager, configs
+                        turn_scope, agent, request_session, user_tool_manager, configs, scope.tenant, descriptors
                     )
 
             # Filter after reconnecting, inside the scope that owns cleanup on all exits.
@@ -3386,16 +3405,19 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             if isinstance(tool_manager, ToolManager):
                 summary["tools"] = self._configured_tool_names
                 summary["tool_count"] = len(summary["tools"])
-            if dataset_request is not None:
-                # Committed only after the tool branch succeeded, so a failed PATCH leaves no dataset state.
-                dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
-                if isinstance(dataset_result, web.Response):
-                    return dataset_result
-                summary.update({key: value for key, value in dataset_result.items() if key not in ("agent", "message")})
+            with contextlib.ExitStack() as rollback:
+                if dataset_request is not None:
+                    if self._pending_mcp_changes is not None:
+                        rollback.callback(self.user_objects_handler.dataset_rollback(request_session, agent.name))
+                    dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
+                    if isinstance(dataset_result, web.Response):
+                        return dataset_result
+                    summary.update({key: value for key, value in dataset_result.items() if key not in ("agent", "message")})
 
-            response = self.json_response(summary, status=200)
-            if self._pending_mcp_changes is not None:
-                await session_mcp.save_changes(self.request, response, request_session, self._pending_mcp_changes)
+                response = self.json_response(summary, status=200)
+                if self._pending_mcp_changes is not None:
+                    await session_mcp.save_changes(self.request, response, request_session, self._pending_mcp_changes)
+                rollback.pop_all()
             return response
 
         # --- Refresh data branch (original behaviour) ---

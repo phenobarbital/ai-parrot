@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, fie
 from parrot.mcp.integration import MCPServerConfig, MCPToolProxy
 from parrot.tools.manager import ToolManager
 from parrot.tools.spec import agent_tooling_ref
-from parrot.tools.tooling_policy import TenantToolingRefused, ToolingSubject, get_tenant_tooling_policy
+from parrot.tools.tooling_policy import TenantToolingRefused, ToolingSubject, detect_transport, get_tenant_tooling_policy
 
 Identifier = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$")]
 
@@ -137,6 +137,37 @@ def resolve_servers(
         if config["name"] == server.name:
             result.append(config)
     return result
+
+
+def resolve_preference(
+    config: MCPServerConfig, name: str, app: Any, tenant: str | None, user_id: str
+) -> MCPServerConfig | None:
+    """Check the factory's actual destination after PBAC and vault hydration, before opening a client."""
+    policy = get_tenant_tooling_policy(app)
+    if tenant is None and not policy.apply_to_global and name not in policy.mcp_servers:
+        return config
+    if config.name != name:
+        return None
+    subject = ToolingSubject(tenant=tenant, agent_id=None, actor=user_id, phase="execute")
+    # Keep secrets out of the endpoint check. Any local execution options must still be rejected.
+    target = {
+        key: value
+        for key in ("name", "url", "transport", "command", "args", "env", "socket_path", "base_path", "events_path")
+        if (value := getattr(config, key))
+    }
+    try:
+        if name in policy.mcp_servers:
+            # Named hosts are authoritative. Never let a factory override their connection settings.
+            host = policy.resolve_mcp({"name": name}, subject=subject)
+            if host["name"] != name or detect_transport(host) != detect_transport(target):
+                return None
+            if any(host.get(key) != target.get(key) for key in ("url", "command", "args", "socket_path")):
+                return None
+            return MCPServerConfig(**host)
+        policy.resolve_mcp(target, subject=subject)
+    except TenantToolingRefused:
+        return None
+    return config
 
 
 async def connect_server(manager: ToolManager, config: MCPServerConfig) -> list[str]:
