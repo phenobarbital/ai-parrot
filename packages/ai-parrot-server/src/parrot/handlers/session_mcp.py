@@ -144,9 +144,7 @@ def resolve_servers(
     return result
 
 
-def resolve_preference(
-    config: MCPServerConfig, app: Any, tenant: str | None, user_id: str
-) -> MCPServerConfig | None:
+def resolve_preference(config: MCPServerConfig, app: Any, tenant: str | None, user_id: str) -> MCPServerConfig | None:
     """Check the factory's actual destination after PBAC and vault hydration, before opening a client."""
     name = config.name
     policy = get_tenant_tooling_policy(app)
