@@ -234,6 +234,18 @@ Do not close this task before the dry run evidence is recorded here.
 The watcher imports the main checkout unless the tmux server has `PYTHONPATH=<worktree>/packages/ai-parrot/src`.
 Related ledger issues: issue:48331d46c0c9 (major), issue:b93f0985a823 (minor).
 
+### Dry run result (2026-12-30): FAILED
+
+- `arm --dry-run`, armed 2026-12-30T16:46:38Z, run_id `4c192e0608035f50d142b23e60c4d60d`, 30 min quiet + 120 s grace.
+  Five workers at arm time; from about 19:30Z only this feature's session was live.
+- Operator's `status` loop (local time, UTC+1): quiet 723 s at 22:54:00, climbing about 60 s per minute to 1385 s at
+  23:05:01, `last signal output`. So the pane last produced output at about 22:42.
+- The session log has no entries between 20:36 and 23:06, and the operator states they did not touch the laptop.
+  Inferred cause (not observed directly): the idle Claude Code screen redrew.
+- No report was written and the run had not finished, so AC24 is not met. No host suspend: dry run, and
+  `_HOST_SUSPEND_ENABLED` stays `False`.
+- Next: revise the spec to evaluate transcript age (spec §8 risk) before repeating the dry run. Needs owner approval.
+
 ## Completion Note
 
 Reserved for the SDD finalizer.
