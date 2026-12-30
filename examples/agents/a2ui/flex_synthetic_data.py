@@ -1,11 +1,10 @@
 """Synthetic six-alias Flex frames for the offline demo (FEAT-491 TASK-2699).
 
-Mirrors the `flex_frames` fixture in `packages/ai-parrot/tests/unit/bots/
-conftest.py` (same dirty shapes — currency strings, the three date-grain
-conventions, the `catagory` typo — sourced from `sdd/state/FEAT-517/
-source.md`'s sample rows plus a few extra rows for month-series/filter
-variety), reimplemented here as builder functions so
-`examples/agents/a2ui/flex_dashboard_demo.py` does not import test code.
+The builders match the `flex_frames` test fixture's data shapes: currency
+strings, month-end finance dates, month-start/end hours dates, BOP/EOP
+utilization dates, and the legacy `catagory` column in rep utilization.
+The inline rows cover multiple months, pay codes and stores so the demo can
+exercise month series and filters with no test imports.
 """
 
 from __future__ import annotations

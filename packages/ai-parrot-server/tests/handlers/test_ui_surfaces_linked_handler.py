@@ -15,7 +15,7 @@ from parrot.handlers.ui_surfaces import UISurfacesHandler
 from parrot.outputs.a2ui.catalog.base import CatalogValidationError
 from parrot.outputs.a2ui.linked.service import LinkedSurfaceService, RefreshOutcome, SnapshotError
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("surface_authorization")]
 
 
 class _FakeRequest:

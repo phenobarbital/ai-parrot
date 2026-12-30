@@ -218,11 +218,12 @@ PARITY = [
 
 @pytest.mark.parametrize("case", PARITY, ids=[c[0] for c in PARITY])
 def test_source_resolution_parity(filterbar_v2, case):
-    """FEAT-967 Q2 parity cases (sdd/state/FEAT-967/source-parity.md). Provisional until TASK-6098 records them
-    against the merged FEAT-1078 renderer (R2).
+    """Check FEAT-967 Q2 source resolution against the expected renderer behavior.
 
-    Recorded divergence P11: source-parity.md says "soft finding (parrot)" but spec §2 defines no soft code and
-    says an unresolvable source is not an error, so no FILTER_* issue is asserted.
+    The cases above cover normalization, precedence and inference. Parity is
+    provisional until TASK-6098 compares them against the merged FEAT-1078
+    renderer (R2). The spec allows P11's unresolved source to degrade without
+    an error, so the case expects no FILTER_* finding.
     """
     _, filters, data_model, lanes, extra, key, kind, codes = case
     envelope = _envelope(filters, data_model, lanes=lanes, extra=extra)

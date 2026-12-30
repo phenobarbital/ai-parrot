@@ -421,7 +421,9 @@ entries:
 
 > Independent design opinion from the `codex` seat over the **accepted exploration
 > doc** (never over this spec). Model: `<model>` · Status: completed | skipped (<reason>)
-> · Transcript: `sdd/state/<FEAT-ID>/design_research/`
+> Restate each necessary fact inline. Leave out customer names, email addresses and data rows.
+> A local research path is optional audit information. Readers must be able to proceed without it.
+> Replace any transcript citation with an inline disposition and rationale.
 > Every row is a suggestion the reviewer made; the disposition is the spec author's
 > call (CONFIRM = folded into the spec, REJECT = reason recorded, ESCALATE = §8 question).
 

@@ -68,11 +68,10 @@ MemoryCitation/CheckedPattern), §3 M1 (grade schema freeze), M3 eligibility, §
 
 ## Limitations (carried from REPORT.md)
 
-- **No real trace coverage.** This worktree has no coder-review/coder-feedback ledger data (no
-  `sdd/state/**/*.jsonl` review log, no episodic-store backend snapshot) to mine real outcomes
-  from; the 50-item corpus is **100% synthetic**, hand-constructed so each item exercises exactly
-  one grade-table branch (again / easy-via-citation / easy-via-overlap-capped-to-good / hard / good
-  / no-review-unverified / no-review-irrelevant-success) and one attribution edge case (cross-scope
+- **No real trace coverage.** No coder-review or coder-feedback records or episodic-store snapshots
+  were available for the evaluation. The 50-item corpus is **100% synthetic**. Each item exercises
+  one grade-table branch (again / easy-via-citation / easy-via-overlap-capped-to-good / hard / good /
+  no-review-unverified / no-review-irrelevant-success) and one attribution edge case (cross-scope
   citation, prose-equivalent-but-structurally-unlinked recovery, token-overlap collision). Per
   spec §3 G3 this is an explicit, declared gate limitation: the precision/false-reinforcement
   numbers above characterize the candidate strategies' *behavior on controlled scenarios*, not

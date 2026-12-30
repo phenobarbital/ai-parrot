@@ -53,7 +53,7 @@ __all__ = [
 DEFAULT_CATALOG_ID = "https://parrot.dev/catalogs/v1"
 
 #: Version of the Parrot catalog schema; rides in the exported document's ``title`` (FEAT-950 D12).
-PARROT_CATALOG_VERSION: Final[str] = "1.9.0"
+PARROT_CATALOG_VERSION: Final[str] = "1.10.0"
 
 # ---------------------------------------------------------------------------
 # Validation error codes (spec §2/§7 — v1.0 catalog validation, Module 2)
@@ -203,7 +203,7 @@ class BasicNode(BaseModel):
         component: Basic Catalog (or Parrot) component name.
         child: A single nested child (for single-child primitives like
             ``Card``/``Button``).
-        children: Nested children (for multi-child primitives like
+        children: Nested children or existing component id strings (for multi-child primitives like
             ``Column``/``Row``/``List``), OR a ``ChildTemplate`` referencing
             ``template_source`` by its id.
         template_source: When ``children`` is a ``ChildTemplate``, the
@@ -218,7 +218,7 @@ class BasicNode(BaseModel):
     id: str | None = None
     component: str
     child: BasicNode | None = None
-    children: list[BasicNode] | ChildTemplate | None = None
+    children: list[BasicNode | str] | ChildTemplate | None = None
     template_source: BasicNode | None = None
     tabs: list[TabSpec] | None = None
     metadata: ComponentMetadata | None = None
@@ -276,7 +276,7 @@ def to_components(tree: BasicNode, *, id_prefix: str = "blk") -> list[Component]
 
         children_value: list[str] | ChildTemplate | None = None
         if isinstance(node.children, list):
-            children_value = [_walk(child) for child in node.children]
+            children_value = [child if isinstance(child, str) else _walk(child) for child in node.children]
         elif node.children is not None:
             children_value = node.children  # a ChildTemplate — passed through
 

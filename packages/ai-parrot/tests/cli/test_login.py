@@ -44,6 +44,11 @@ class _FakeAuthorizationServer:
         self.base_url = "https://auth.example.test"
         self.include_device_endpoint = True
         self.reject_client = False
+        self.expected_client = "parrot-cli"
+        self.expected_scope = "default read"
+        self.granted_scope = "default read"
+        self.reject_scope = False
+        self.device_requests = 0
         self.polls = 0
         self.refreshes = 0
         self.revocations = 0
@@ -72,12 +77,15 @@ class _FakeAuthorizationServer:
     def post(self, url: str, data: Dict[str, str]) -> _FakeResponse:
         """Handle device, token, refresh, and revocation requests."""
         if url == f"{self.base_url}/device":
-            assert data["client_id"] == "parrot-cli"
-            assert data["scope"] == "openid profile email"
+            self.device_requests += 1
+            assert data["client_id"] == self.expected_client
+            assert data["scope"] == self.expected_scope
             assert data["code_challenge"]
             assert data["code_challenge_method"] == "S256"
             if self.reject_client:
                 return _FakeResponse(400, {"error": "invalid_client"})
+            if self.reject_scope:
+                return _FakeResponse(400, {"error": "invalid_scope"})
             return _FakeResponse(
                 200,
                 {
@@ -89,7 +97,7 @@ class _FakeAuthorizationServer:
                 },
             )
         if url == f"{self.base_url}/token" and data["grant_type"] == "urn:ietf:params:oauth:grant-type:device_code":
-            assert data["client_id"] == "parrot-cli"
+            assert data["client_id"] == self.expected_client
             assert data["device_code"] == "device-secret"
             assert data["code_verifier"]
             self.polls += 1
@@ -104,7 +112,7 @@ class _FakeAuthorizationServer:
                     "refresh_token": "refresh-secret",
                     "token_type": "Bearer",
                     "expires_in": 3600,
-                    "scope": "openid profile email",
+                    "scope": self.granted_scope,
                 },
             )
         if url == f"{self.base_url}/token" and data["grant_type"] == "refresh_token":
@@ -198,26 +206,63 @@ def test_login_store_roundtrip_0600_and_lock(tmp_path, login_record):
         store.load_optional(expected_uid=os.getuid() + 1)
 
 
-def test_login_device_grant_happy_path(monkeypatch, tmp_path):
-    """The login command completes PKCE device polling and saves the Navigator identity."""
+@pytest.mark.parametrize(
+    ("client_id", "scope_option", "expected_scope", "granted_scope", "reject_scope"),
+    [
+        pytest.param(None, None, "default read", "default read", False, id="default-scopes"),
+        pytest.param("registered-client", "read", "read", "read", False, id="explicit-client-and-scope"),
+        pytest.param(None, None, "default read", "default read", True, id="invalid-scope"),
+        pytest.param(None, None, "default read", "read", False, id="reduced-grant"),
+    ],
+)
+def test_login_device_grant_happy_path(
+    monkeypatch,
+    tmp_path,
+    client_id: Optional[str],
+    scope_option: Optional[str],
+    expected_scope: str,
+    granted_scope: str,
+    reject_scope: bool,
+) -> None:
+    """Exercise device requests, PKCE polling, and persistence of granted scopes."""
     server = _FakeAuthorizationServer()
+    if client_id is not None:
+        server.expected_client = client_id
+    server.expected_scope = expected_scope
+    server.granted_scope = granted_scope
+    server.reject_scope = reject_scope
+    store = LoginStore(tmp_path / "login.json")
+    args = ["--server", server.base_url, "--no-browser"]
+    if scope_option is not None:
+        args.extend(["--scopes", scope_option])
 
-    async def no_wait(_delay):
+    async def no_wait(_delay: float) -> None:
+        """Let the polling loop advance without waiting between requests."""
         return None
 
     monkeypatch.setattr(login_module.aiohttp, "ClientSession", server.session_factory)
     monkeypatch.setattr(login_module, "poll_device_token", _poll_without_wait(no_wait))
     result = CliRunner().invoke(
         login,
-        ["--server", server.base_url, "--no-browser"],
-        env={"PARROT_LOGIN_FILE": str(tmp_path / "login.json")},
+        args,
+        env={"PARROT_LOGIN_FILE": str(store.path), "PARROT_CLI_CLIENT_ID": client_id},
     )
+
+    assert server.device_requests == 1
+    if reject_scope:
+        assert result.exit_code == 2, result.output
+        assert "invalid_scope" in result.output
+        assert server.polls == 0
+        assert not store.path.exists()
+        return
 
     assert result.exit_code == 0, result.output
     assert server.polls == 4
     assert "ABCD-EFGH" in result.output
-    saved = LoginStore(tmp_path / "login.json").load_optional()
+    saved = store.load_optional()
     assert saved is not None
+    assert saved.client_id == server.expected_client
+    assert saved.scopes == granted_scope.split()
     assert saved.user_id == "1042"
     assert saved.email == "jlara@example.com"
     assert saved.cache_key != "k" * 43

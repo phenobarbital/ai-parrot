@@ -24,7 +24,8 @@ from pydantic import BaseModel, ValidationError
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 from rich.panel import Panel
 from navconfig.logging import logging
-from navigator_session import get_session
+from navigator_session import SessionData, get_session
+from navigator_session.conf import SESSION_STORAGE
 from navigator_auth.decorators import is_authenticated, user_session
 
 try:
@@ -37,7 +38,7 @@ except ImportError:
     requires_permission = None
     ResourceType = None
 from navigator.views import BaseView
-from parrot.handlers.caller_context import permission_context_for, with_request_caller
+from parrot.handlers.caller_context import with_request_caller
 from ..bots.abstract import AbstractBot
 from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
@@ -46,15 +47,24 @@ from ..models.responses import AIMessage, AgentResponse
 from ..models.datasets import DatasetContextRequest
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
+from ..mcp.transports.websocket import PUBLIC_ONLY_ATTR
 from ..tools.context_bound import local_attributes, tool_manager_targets
 from ..tools.manager import ToolManager, get_toolkit_owner
 from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
-from .client_input import restrict_llm_override, sanitize_search_params
+from .client_input import is_mcp_server_mutation, restrict_llm_override, sanitize_search_params
 from .dataset_policy import POLICY_ERROR_MESSAGE, DatasetPolicyError, filter_datasets_for_request
+from . import session_mcp
 from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant, get_scope_resolver
 from .agent_rate_limit import enforce_agent_talk_rate_limit
+from .navigator_access import (
+    ToolGate,
+    authorize_protected_action,
+    filter_protected_resources,
+    method_invocation_action,
+)
+from parrot.tools.manager import protected_dispatch
 from .agenttalk_cors import AgentTalkCorsMixin
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
@@ -478,134 +488,87 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         self,
         agent_id: str,
         action: str = "agent:chat",
-    ) -> web.Response:
-        """Check PBAC policy for agent access. Returns 403 response if denied.
+    ) -> web.Response | None:
+        """Solo una autorización explícita permite continuar con el agente.
 
-        Uses ``PolicyEvaluator.check_access()`` from the PDP for real-time
-        policy evaluation.  Returns ``None`` if access is allowed or if PBAC
-        is not configured (graceful degradation — fail open).
+        Delegates to :func:`authorize_protected_action` with the resolved agent and
+        the received action, using the identity bound to this request only. Returns
+        ``None`` only when the PDP grants the action explicitly. Every denial and
+        every failure (missing identity, scope, PDP or malformed decision) returns a
+        sanitized :class:`web.Response`, so the caller never reaches the agent session.
+        Exception text is never sent to the client.
 
         Args:
             agent_id: The agent identifier extracted from the URL route.
-            action: The PBAC action string (e.g. ``"agent:chat"``).
+            action: The protected action string (e.g. ``"agent:chat"``).
 
         Returns:
-            ``None`` if access is allowed, or a :class:`web.Response` with
-            HTTP 403 status if access is denied.
+            ``None`` when access is explicitly granted; otherwise a sanitized
+            :class:`web.Response` with status 401, 403 or 503.
         """
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            # PBAC not configured — allow access (backward compatible)
+        try:
+            self._turn_context = await authorize_protected_action(self.request, action=action, resource_name=agent_id)
+        except web.HTTPException as exc:
+            status = exc.status if exc.status in (401, 503) else 403
+        except ValueError:
+            # An action outside the protected set is never an implicit grant.
+            status = 403
+        except Exception:  # noqa: BLE001 - any authorization failure fails closed
+            status = 503
+        else:
             return None
 
-        try:
-            pdp = self.request.app.get("abac")
-            if pdp is None:
-                return None
-            evaluator = getattr(pdp, "_evaluator", None)
-            if evaluator is None:
-                return None
-
-            if not _PBAC_DECORATORS_AVAILABLE:
-                return None
-
-            eval_ctx = await self._build_eval_context()
-            if eval_ctx is None:
-                return None
-
-            from navigator_auth.abac.policies.environment import Environment
-
-            result = evaluator.check_access(
-                ctx=eval_ctx,
-                resource_type=ResourceType.AGENT,
-                resource_name=agent_id,
-                action=action,
-                env=Environment(),
-            )
-            if not result.allowed:
-                userinfo = eval_ctx.store.get("userinfo", {}) or {}
-                username = (userinfo.get("username", "") if isinstance(userinfo, dict) else "") or getattr(
-                    eval_ctx.store.get("user"), "username", ""
-                )
-                self.logger.warning(
-                    "PBAC agent access DENIED: agent=%s user=%s action=%s policy=%s reason=%s",
-                    agent_id,
-                    username,
-                    action,
-                    result.matched_policy,
-                    result.reason,
-                )
-                return self.json_response(
-                    {
-                        "error": "Access Denied",
-                        "reason": result.reason or f"Policy denied access to agent:{agent_id}",
-                    },
-                    status=403,
-                )
-        except Exception as exc:
-            self.logger.warning("PBAC agent access check failed (fail-open): %s", exc)
-        return None
+        self.logger.warning(
+            "PBAC agent access not granted: agent=%s action=%s status=%s",
+            agent_id,
+            action,
+            status,
+        )
+        messages = {
+            401: ("Unauthorized", "Navigator authentication is required"),
+            403: ("Access Denied", "Access denied"),
+            503: ("Service Unavailable", "Navigator authorization is temporarily unavailable"),
+        }
+        error, reason = messages[status]
+        return self.json_response({"error": error, "reason": reason}, status=status)
 
     async def _filter_tools_for_user(self, tool_manager: "ToolManager") -> None:
-        """Filter tools in-place using PBAC policies for the current user.
+        """Keep in *tool_manager* only the tools the current request may execute.
 
-        Retrieves ``app['security']`` (Guardian) and calls
-        ``Guardian.filter_resources()`` (navigator-auth >= 0.19.0) or falls
-        back to ``PolicyEvaluator.filter_resources()`` for backward
-        compatibility.  Denied tools are removed from *tool_manager*.
-        If PBAC is not configured, no filtering is performed.
+        Identity, delegated scopes and PDP availability are checked first, then every
+        tool needs an explicit ``tool:execute`` grant. All decisions are taken before
+        the first removal, so a failure never leaves a partially filtered manager.
 
         Args:
             tool_manager: Session-scoped ToolManager to filter in-place.
+
+        Raises:
+            web.HTTPUnauthorized: Navigator identity evidence is invalid.
+            web.HTTPForbidden: Membership or delegated scope is insufficient.
+            web.HTTPServiceUnavailable: The decision could not be evaluated.
         """
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            return  # PBAC not configured, skip filtering
-
-        tool_names = tool_manager.list_tools()
-        if not tool_names:
-            return
-
         try:
-            if hasattr(guardian, "filter_resources") and _PBAC_DECORATORS_AVAILABLE:
-                # navigator-auth >= 0.19.0 with Guardian.filter_resources()
-                filtered = await guardian.filter_resources(
-                    resources=tool_names,
-                    request=self.request,
-                    resource_type=ResourceType.TOOL,
-                    action="tool:execute",
-                )
-            else:
-                # Fallback: use PolicyEvaluator.filter_resources() directly
-                pdp = self.request.app.get("abac")
-                if pdp is None:
-                    return
-                evaluator = getattr(pdp, "_evaluator", None)
-                if evaluator is None:
-                    return
-                from navigator_auth.abac.policies.environment import Environment
-
-                eval_ctx = await self._build_eval_context()
-                if eval_ctx is None:
-                    return
-                filtered = evaluator.filter_resources(
-                    ctx=eval_ctx,
-                    resource_type=ResourceType.TOOL,
-                    resource_names=tool_names,
-                    action="tool:execute",
-                    env=Environment(),
-                )
-            if filtered.denied:
-                self.logger.info(
-                    "PBAC filtered %d tools for user",
-                    len(filtered.denied),
-                )
-                self.logger.debug("PBAC denied tools: %s", filtered.denied)
-                for tool_name in filtered.denied:
+            tool_names = tool_manager.list_tools()
+            if not tool_names:
+                return
+            # Admission only: a denial here is about the caller, not about one tool.
+            await filter_protected_resources(self.request, action="tool:execute", resource_names=())
+            denied = []
+            for tool_name in tool_names:
+                try:
+                    await authorize_protected_action(self.request, action="tool:execute", resource_name=tool_name)
+                except web.HTTPForbidden:
+                    denied.append(tool_name)
+            if denied:
+                self.logger.info("PBAC filtered %d tools for user", len(denied))
+                self.logger.debug("PBAC denied tools: %s", denied)
+                for tool_name in denied:
                     tool_manager.remove_tool(tool_name)
-        except Exception as exc:
-            self.logger.error("PBAC tool filtering failed (fail-open): %s", exc)
-            # Fail open — tools remain visible
+        except web.HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - an unfiltered manager is never used
+            self.logger.error("PBAC tool filtering failed (fail-closed): %s", type(exc).__name__)
+            raise web.HTTPServiceUnavailable(reason="Navigator authorization is temporarily unavailable") from exc
 
     async def _sync_brain_admin_tools(self, agent: Any, tool_manager: "ToolManager") -> None:
         """Mount the agent's BrainAdminToolkit on the session ToolManager only when PBAC allows it.
@@ -683,70 +646,32 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         return await filter_datasets_for_request(dataset_manager, self.request, self.logger)
 
     async def _filter_mcp_servers_for_user(self, mcp_server_configs: list) -> list:
-        """Filter MCP server configs using PBAC policies for the current user.
+        """Return only the MCP server configs the current request may connect to.
 
-        Returns the subset of *mcp_server_configs* that the current user is
-        allowed to access. Denied MCP servers are excluded so their tools are
-        never registered in the ToolManager.
+        Must run before any connection: a config that is not explicitly allowed,
+        including one without a usable name, is never returned.
 
         Args:
-            mcp_server_configs: List of MCP server config objects (each must
-                have a ``.name`` attribute).
+            mcp_server_configs: List of MCP server configs (mappings or objects with ``name``).
 
         Returns:
-            Filtered list containing only allowed MCP server configs.
+            The explicitly allowed configs.
+
+        Raises:
+            web.HTTPUnauthorized: Navigator identity evidence is invalid.
+            web.HTTPForbidden: Membership or delegated scope is insufficient.
+            web.HTTPServiceUnavailable: The decision could not be evaluated.
         """
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            return mcp_server_configs  # PBAC not configured, allow all
-
-        if not mcp_server_configs or not _PBAC_DECORATORS_AVAILABLE:
+        if not mcp_server_configs:
             return mcp_server_configs
-
-        server_names = [cfg.name if hasattr(cfg, "name") else cfg.get("name", "") for cfg in mcp_server_configs]
-
-        try:
-            if hasattr(guardian, "filter_resources"):
-                filtered = await guardian.filter_resources(
-                    resources=server_names,
-                    request=self.request,
-                    resource_type=ResourceType.MCP,
-                    action="tool:execute",
-                )
-            else:
-                pdp = self.request.app.get("abac")
-                if pdp is None:
-                    return mcp_server_configs
-                evaluator = getattr(pdp, "_evaluator", None)
-                if evaluator is None:
-                    return mcp_server_configs
-                from navigator_auth.abac.policies.environment import Environment
-
-                eval_ctx = await self._build_eval_context()
-                if eval_ctx is None:
-                    return mcp_server_configs
-                filtered = evaluator.filter_resources(
-                    ctx=eval_ctx,
-                    resource_type=ResourceType.MCP,
-                    resource_names=server_names,
-                    action="tool:execute",
-                    env=Environment(),
-                )
-            if filtered.denied:
-                self.logger.info(
-                    "PBAC filtered %d MCP servers for user",
-                    len(filtered.denied),
-                )
-                self.logger.debug("PBAC denied MCP servers: %s", filtered.denied)
-            allowed_names = set(filtered.allowed)
-            return [
-                cfg
-                for cfg in mcp_server_configs
-                if (cfg.name if hasattr(cfg, "name") else cfg.get("name", "")) in allowed_names
-            ]
-        except Exception as exc:
-            self.logger.error("PBAC MCP server filtering failed (fail-open): %s", exc)
-            return mcp_server_configs
+        return await session_mcp.filter_mcp_servers(
+            self.request,
+            mcp_server_configs,
+            admit=filter_protected_resources,
+            build_context=self._build_eval_context,
+            resource_type=ResourceType.MCP,
+            logger=self.logger,
+        )
 
     async def _session_identity(self) -> Optional["PermissionContext"]:
         """Identity ``agent.session()`` evaluates instead of the HTTP session (FEAT-975).
@@ -1028,37 +953,37 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             formatted_content = formatter.format(ai_message, **(format_kwargs or {}))
             return web.Response(text=str(formatted_content), content_type="text/plain", charset="utf-8")
 
-    async def _add_mcp_servers(self, agent: AbstractBot, mcp_configs: list):
-        """
-        Add MCP servers to the agent if it supports MCP.
+    async def _add_session_mcp_servers(
+        self,
+        agent: AbstractBot,
+        request_session: Any,
+        tool_manager: Optional[ToolManager],
+        mcp_configs: list,
+    ) -> Optional[ToolManager]:
+        """Connect requested MCP servers on the caller's session ToolManager only.
+
+        The agent instance is shared between users, so it is never given a caller's servers.
 
         Args:
-            agent: The agent instance
-            mcp_configs: List of MCP server configurations
+            agent: The shared agent instance.
+            request_session: Session that owns the ToolManager.
+            tool_manager: The session ToolManager, or ``None`` when there is none yet.
+            mcp_configs: List of MCP server configurations.
+
+        Returns:
+            The session ToolManager holding the servers, or ``tool_manager`` when there is no session.
         """
-        if not hasattr(agent, "add_mcp_server"):
-            self.logger.warning(
-                f"Agent {agent.name} does not support MCP servers. " "Ensure BasicAgent has MCPEnabledMixin."
-            )
-            return
-
-        for config_dict in mcp_configs:
-            try:
-                # Create MCPServerConfig from dict
-                config = MCPServerConfig(
-                    name=config_dict.get("name"),
-                    url=config_dict.get("url"),
-                    auth_type=config_dict.get("auth_type"),
-                    auth_config=config_dict.get("auth_config", {}),
-                    headers=config_dict.get("headers", {}),
-                    allowed_tools=config_dict.get("allowed_tools"),
-                    blocked_tools=config_dict.get("blocked_tools"),
-                )
-
-                tools = await agent.add_mcp_server(config)
-                self.logger.info(f"Added MCP server '{config.name}' with {len(tools)} tools to agent {agent.name}")
-            except Exception as e:
-                self.logger.error("Failed to add MCP server: %s", e)
+        if request_session is None:
+            self.logger.warning("No session: MCP servers for agent %s were not added", agent.name)
+            return tool_manager
+        if tool_manager is None:
+            key = f"{agent_tooling_ref(agent)}_tool_manager"
+            tool_manager = request_session.get(key)
+            if tool_manager is None:
+                tool_manager = agent.tool_manager.clone()
+            request_session[key] = tool_manager
+        await self._add_mcp_servers_to_tool_manager(tool_manager, mcp_configs)
+        return tool_manager
 
     async def _add_mcp_servers_to_tool_manager(self, tool_manager: ToolManager, mcp_configs: list) -> None:
         """
@@ -1070,19 +995,15 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         """
         for config_dict in mcp_configs:
             try:
-                config = MCPServerConfig(
-                    name=config_dict.get("name"),
-                    url=config_dict.get("url"),
-                    auth_type=config_dict.get("auth_type"),
-                    auth_config=config_dict.get("auth_config", {}),
-                    headers=config_dict.get("headers", {}),
-                    allowed_tools=config_dict.get("allowed_tools"),
-                    blocked_tools=config_dict.get("blocked_tools"),
-                )
-                tools = await tool_manager.add_mcp_server(config)
-                self.logger.info("Added MCP server '%s' with %s tools to ToolManager", config.name, len(tools))
-            except Exception as e:
-                self.logger.error("Failed to add MCP server to ToolManager: %s", e)
+                kwargs = dict(config_dict)
+                public_only = kwargs.pop(PUBLIC_ONLY_ATTR, False)
+                config = MCPServerConfig(**kwargs)
+                if public_only:
+                    setattr(config, PUBLIC_ONLY_ATTR, True)
+                await session_mcp.connect_server(tool_manager, config)
+            except Exception as exc:
+                self.logger.warning("MCP connection failed: %s", type(exc).__name__)
+                raise web.HTTPBadGateway(reason="MCP connection failed") from None
 
     async def _configure_tool_manager(
         self,
@@ -1149,7 +1070,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         }
         if not method_name:
             return None
-        if method_name.startswith("_") or method_name in forbidden_methods:
+        if method_name.startswith("_") or method_name in forbidden_methods or is_mcp_server_mutation(method_name):
             raise AttributeError(f"Method {method_name} error, not found or forbidden.")
         if not hasattr(bot, method_name):
             raise AttributeError(f"Method {method_name} error, not found or forbidden.")
@@ -1204,6 +1125,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 status=400,
             )
 
+        action = method_invocation_action(bot, method_name)
+        if action != "agent:chat":
+            agent_id = self.request.match_info.get("agent_id", "*")
+            denied = await self._check_pbac_agent_access(agent_id=agent_id, action=action)
+            if denied is not None:
+                return denied
+
         sig = inspect.signature(method)
         method_params: Dict[str, Any] = {}
         missing_required: List[str] = []
@@ -1238,7 +1166,14 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
         final_kwargs = method_params | remaining_kwargs
         # Server-only kwargs (FEAT-975): body keys AND multipart attachment fields are stripped here.
-        for server_only in ("authorized_identity", "persist_turn"):
+        for server_only in (
+            "authorized_identity",
+            "persist_turn",
+            "tenant",
+            "tenant_id",
+            "permission_context",
+            "user_id",
+        ):
             if server_only in final_kwargs:
                 final_kwargs.pop(server_only)
                 self.logger.warning("Ignoring client-supplied '%s' for method %s (FEAT-975)", server_only, method_name)
@@ -1375,7 +1310,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         session_id = data.pop("session_id", None)
         request_session = None
         with contextlib.suppress(AttributeError):
-            request_session = self.request.session or await get_session(self.request)
+            request_session = getattr(self.request, "session", None) or await get_session(self.request)
         user_id = self.request.get("user_id", None) or resolve_user_id(self.request, request_session)
         if requested_user_id not in (None, "") and str(requested_user_id) != str(user_id):
             # A client-chosen identity is an impersonation request: superusers only.
@@ -1607,14 +1542,24 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         return active
 
     async def _suspended_dataset_context(
-        self, agent: AbstractBot, hitl_response: Any, fallback: Optional[str]
+        self,
+        agent: AbstractBot,
+        hitl_response: Any,
+        fallback: Optional[str],
+        *,
+        tenant_id: str,
+        user_id: Optional[str],
+        session_id: Optional[str],
     ) -> Optional[str]:
         """Return the dataset context of the suspended turn a resume answers.
 
         Args:
             agent: Agent receiving the resume.
             hitl_response: The ``hitl_response`` body; its ``turn_id`` is the interaction id.
-            fallback: Context to use when no suspended state of this agent is found.
+            fallback: Context to use when no matching suspension is found.
+            tenant_id: Tenant from the authorized turn.
+            user_id: Authenticated user.
+            session_id: Conversation to resume.
 
         Returns:
             The recorded context, or ``None`` for the default catalog.
@@ -1634,7 +1579,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         except Exception as exc:  # noqa: BLE001 - the resume itself reports an unreachable store.
             self.logger.warning("Could not read the dataset context of interaction %s: %s", interaction_id, exc)
             return fallback
-        if suspended is None or suspended.bot_name != agent.name:
+        if suspended is None or not suspended.matches_turn(
+            interaction_id=str(interaction_id),
+            bot_name=agent.name,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+        ):
             return fallback
         return suspended.dataset_context if suspended.dataset_context in declared else None
 
@@ -1754,55 +1705,210 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if isinstance(created, (int, float)) and isinstance(max_age, (int, float)) and max_age > 0:
             registry.schedule_expiry(repl_key, created + max_age)
 
+    def _mcp_scope(self, session: Any, agent: AbstractBot, user_id: str | None) -> tuple[str, str | None]:
+        """Bind PATCH and GET to the principal and tenant admitted for this request."""
+        admitted = getattr(self, "_turn_context", None)
+        if admitted is None:
+            raise web.HTTPServiceUnavailable(reason="MCP scope is unavailable")
+        key = session_mcp.session_mcp_key(session, agent, user_id, admitted.tenant_id)
+        if not key or user_id != resolve_user_id(self.request, session) or user_id != admitted.user_id:
+            raise web.HTTPUnauthorized(reason="An authenticated session is required")
+        return key, admitted.tenant_id
+
+    async def _authorized_mcp_servers(
+        self,
+        agent: AbstractBot,
+        servers: list[session_mcp.SessionServer],
+        tenant: str | None,
+        user_id: str,
+        *,
+        writing: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Check PBAC before resolving any host configuration, including on cold sessions."""
+        allowed = await self._filter_mcp_servers_for_user(servers)
+        inherited = session_mcp.inherited_names(getattr(agent, "tool_manager", None))
+        allowed = [server for server in allowed if server.name not in inherited]
+        configs = session_mcp.resolve_servers(allowed, self.request.app, tenant, user_id, writing=writing)
+        if configs:
+            configs = await session_mcp.guard_session_destinations(configs, allowed, self.request.app, tenant)
+        if writing and len(configs) != len(servers):
+            raise web.HTTPForbidden(reason="MCP configuration is not permitted")
+        return configs
+
+    async def _shadow_refused_session_servers(
+        self,
+        manager: ToolManager,
+        owner: ToolManager,
+        shared: Optional[ToolManager],
+        tenant: str | None,
+        user_id: Optional[str],
+    ) -> None:
+        """Hide from this turn the session-owned servers this tenant did not activate or policy refuses.
+
+        Args:
+            manager: The turn's clone, which loses the refused proxies.
+            owner: The session manager that owns the clients; it is not modified.
+            shared: The agent's manager, whose proxies are left alone.
+            tenant: Tenant authorized for this request, or ``None`` for a global session.
+            user_id: The authenticated owner, or ``None`` to hide every session-owned server.
+        """
+        names = owner.list_mcp_servers()
+        if not names:
+            return
+        permitted: set[str] = set()
+        if user_id:
+            configs = [owner.get_mcp_config(name) for name in names]
+            for config in await self._filter_mcp_servers_for_user(configs):
+                if session_mcp.activator_tenant(config) != tenant:
+                    continue
+                if session_mcp.resolve_preference(config, self.request.app, tenant, user_id) is not None:
+                    permitted.add(config.name)
+        session_mcp.shadow_servers(manager, shared, set(names) - permitted)
+
+    async def _visible_tool_names(
+        self, manager: ToolManager, owner: Any, agent: AbstractBot, user_id: Optional[str]
+    ) -> list[str]:
+        """Name *manager*'s tools, leaving out session-owned MCP tools a chat turn would hide.
+
+        Args:
+            manager: The configured manager; it is not modified.
+            owner: The stored session manager that owns the clients, if any.
+            agent: The shared agent.
+            user_id: The authenticated caller.
+        """
+        if not isinstance(owner, ToolManager) or not owner.list_mcp_servers():
+            return list(manager.list_tools())
+        admitted = getattr(self, "_turn_context", None)
+        permitted = owner.clone()
+        await self._shadow_refused_session_servers(
+            permitted,
+            owner,
+            agent.tool_manager,
+            admitted.tenant_id if admitted else None,
+            user_id if admitted and user_id == admitted.user_id else None,
+        )
+        shown = set(permitted.list_tools())
+        # Matched by instance: a same-name descriptor connected for this request stays listed.
+        hidden = {id(owner.get_tool(name)) for name in owner.list_tools() if name not in shown}
+        return [name for name in manager.list_tools() if id(manager.get_tool(name)) not in hidden]
+
+    async def _request_mcp_tools(
+        self,
+        stack: contextlib.AsyncExitStack,
+        agent: AbstractBot,
+        request_session: Any,
+        base: ToolManager | None,
+        configs: list[dict[str, Any]],
+        tenant: str | None,
+        descriptors: list[session_mcp.SessionServer],
+    ) -> ToolManager:
+        """Attach authorized servers to an isolated manager and release only this request's clients."""
+        manager = (
+            session_mcp.session_manager(base, getattr(agent, "tool_manager", None), clone=True)
+            if base is not None
+            else agent.tool_manager.clone()
+        )
+        stack.push_async_callback(manager.disconnect_all_mcp)
+        # A session descriptor takes precedence over a same-name server the session already holds.
+        session_mcp.shadow_servers(manager, getattr(agent, "tool_manager", None), {entry.name for entry in descriptors})
+        if configs:
+            await self._add_session_mcp_servers(agent, request_session, manager, configs)
+        if getattr(agent, "enable_mcp_restore", False):
+            # A denied descriptor must still shadow a saved preference of the same name.
+            reserved = session_mcp.inherited_names(getattr(agent, "tool_manager", None))
+            reserved.update(entry.name for entry in descriptors)
+            # A live session-owned server is not reconnected, even when it contributes no tools.
+            ref = agent_tooling_ref(agent)
+            owner = request_session.get(f"{ref}_tool_manager") if request_session is not None else None
+            if isinstance(owner, ToolManager):
+                reserved.update(owner.list_mcp_servers())
+            scope = {"tenant": tenant, "reserved_names": reserved}
+            await self._restore_user_mcp_servers(
+                tool_manager=manager,
+                request_session=request_session,
+                agent_name=agent.name,
+                **(scope if reserved or tenant is not None else {}),
+            )
+        return manager
+
     async def _setup_agent_tools(
         self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
-    ) -> Union[web.Response, None]:
-        """
-        Configure tool manager and MCP servers from request data.
-
-        Used by PATCH to persist a user's ToolManager into the session.
-        The resulting ToolManager is saved under '{tooling_ref}_tool_manager'.
-        """
+    ) -> Union[web.Response, ToolManager, None]:
+        """Validate PATCH on a private manager before committing its data-only session configuration."""
         ref = agent_tooling_ref(agent)
         user_id, _ = await self._get_user_session(data)
         try:
-            # Hydrate OAuth toolkits first so tool config extends them (cold session).
-            await self._hydrate_cold_session(agent, request_session, user_id)
-            tool_manager, mcp_servers = await self._configure_tool_manager(
-                data, request_session, agent_name=ref, user_id=user_id, agent_id=ref
-            )
+            updates = session_mcp.requested_servers(data)
         except ValueError as exc:
             return self.error(str(exc), status=400)
 
-        if tool_manager:
-            if tool_manager.tool_count() > 0:
-                self.logger.info(
-                    "Configured ToolManager for agent '%s' with %d tools (session-scoped).",
-                    agent.name,
-                    tool_manager.tool_count(),
-                )
+        manager_key = f"{ref}_tool_manager"
+        config_key = f"{ref}_tool_config"
+        marker_key = f"{ref}_toolkit_overrides_rev"
+        target = request_session
+        if updates is not None or getattr(agent, "enable_mcp_restore", False):
+            key, tenant = self._mcp_scope(request_session, agent, user_id)
+        if updates is not None:
+            configs = await self._authorized_mcp_servers(agent, updates, tenant, user_id, writing=True)
+            # Stage ordinary tools and overrides too. A failed connection or CAS must leave
+            # the previous manager, marker and configuration untouched.
+            staged_keys = (key, manager_key, config_key, marker_key)
+            target = SessionData(data={"user_id": user_id})
+            target.update({k: request_session[k] for k in staged_keys if k in request_session})
+            if manager_key in target:
+                target[manager_key] = session_mcp.session_manager(target[manager_key], agent.tool_manager, clone=True)
+            if isinstance(target.get(config_key), dict):
+                target[config_key] = {k: v for k, v in target[config_key].items() if k != "mcp_servers"}
+            session_mcp.write_servers(target, key, updates)
+            data = dict(data)
+            # A purely nested MCP update must not create an empty ordinary manager
+            # that shadows the agent's built-in tools.
+            if isinstance(data.get("tool_config"), dict) and set(data["tool_config"]) == {"mcp_servers"}:
+                data.pop("tool_config")
 
-        # Add MCP servers directly to the agent if provided standalone
-        # PBAC MCP filtering — remove denied MCP servers before registration
-        if mcp_servers and isinstance(mcp_servers, list):
-            mcp_servers = await self._filter_mcp_servers_for_user(mcp_servers)
-            if mcp_servers:
-                await self._add_mcp_servers(agent, mcp_servers)
+        try:
+            await self._hydrate_cold_session(agent, target, user_id)
+            # An ordinary PATCH extends the stored manager in place: keep its state to restore on failure.
+            stored = target.get(manager_key) if target is request_session and target is not None else None
+            snapshot = stored.clone() if isinstance(stored, ToolManager) else None
+            base, _ = await self._configure_tool_manager(data, target, agent_name=ref, user_id=user_id, agent_id=ref)
+        except ValueError as exc:
+            return self.error(str(exc), status=400)
 
-        # Optional MCP server restore.  Agents that set enable_mcp_restore=True
-        # have previously-saved MCP server configurations automatically
-        # re-connected on every new session (PATCH).
-        if getattr(agent, "enable_mcp_restore", False):
-            await self._restore_user_mcp_servers(
-                tool_manager=tool_manager,
-                request_session=request_session,
-                agent_name=agent.name,
-            )
-
-        # FEAT-593: per-user toolkit overrides (always on)
-        tool_manager = await self._apply_user_toolkit_overrides(agent, request_session, tool_manager)
-
-        return tool_manager
+        try:
+            base = await self._apply_user_toolkit_overrides(agent, target, base)
+            async with contextlib.AsyncExitStack() as stack:
+                manager = base
+                if updates is not None or (getattr(agent, "enable_mcp_restore", False) and base is not None):
+                    manager = await self._request_mcp_tools(
+                        stack,
+                        agent,
+                        request_session,
+                        base,
+                        configs if updates is not None else [],
+                        tenant,
+                        session_mcp.read_servers(target, key),
+                    )
+                await self._restrict_configured_tools(manager)
+                if manager is not None:
+                    owner = request_session.get(manager_key) if request_session is not None else None
+                    self._configured_tool_names = await self._visible_tool_names(manager, owner, agent, user_id)
+            if updates is not None:
+                # PATCH owns the commit so mixed requests cannot write before dataset authorization.
+                self._pending_mcp_changes = {k: target[k] for k in staged_keys if k in target}
+            elif manager is not base and request_session is not None:
+                await session_mcp.adopt_clients(request_session.get(manager_key), manager)
+                request_session[manager_key] = manager
+            return manager
+        except BaseException:
+            if target is request_session and request_session is not None:
+                request_session.pop(manager_key, None)
+                request_session.pop(marker_key, None)
+                if snapshot is not None:
+                    # Drop the partial configuration, not the earlier tools or the session's connections.
+                    request_session[manager_key] = snapshot
+                    await session_mcp.adopt_clients(stored, snapshot)
+            raise
 
     async def _apply_user_toolkit_overrides(
         self, agent: AbstractBot, request_session: Any, tool_manager: Optional[ToolManager]
@@ -1903,6 +2009,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         tool_manager: Any,
         request_session: Any,
         agent_name: str,
+        *,
+        tenant: str | None = None,
+        reserved_names: set[str] | None = None,
     ) -> None:
         """Restore previously-saved MCP server configurations from persistence.
 
@@ -1924,16 +2033,24 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 the ``user_id``.
             agent_name: Agent name used as the session key prefix (also the
                 ``agent_id`` for persisted configs).
+            tenant: Server-resolved tenant whose current policy governs the factory destination.
+            reserved_names: Session descriptor names, including those now denied by policy.
         """
         if tool_manager is None:
             return
 
-        # Extract user_id from the request session
-        user_id = None
-        for attr in ("user_id", "id", "username"):
-            if hasattr(request_session, attr):
-                user_id = getattr(request_session, attr)
-                break
+        # Navigator's storage identity is not necessarily the authenticated subject.
+        if isinstance(request_session, SessionData):
+            user_id = resolve_user_id(self.request, request_session)
+        else:
+            user_id = next(
+                (
+                    getattr(request_session, attr)
+                    for attr in ("user_id", "id", "username")
+                    if hasattr(request_session, attr)
+                ),
+                None,
+            )
 
         if not user_id:
             self.logger.debug(
@@ -1955,10 +2072,23 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 "MCP restore: failed to load configs for user='%s' agent='%s': %s",
                 user_id,
                 agent_name,
-                exc,
+                type(exc).__name__,
             )
             return
 
+        if not saved_configs:
+            return
+
+        # Denied servers are dropped before their Vault secrets are read or a connection is made.
+        allowed_servers = await self._filter_mcp_servers_for_user(
+            [{"name": config.server_name} for config in saved_configs]
+        )
+        allowed_names = {server["name"] for server in allowed_servers}
+        occupied = set(reserved_names or ())
+        if isinstance(tool_manager, ToolManager):
+            occupied.update(session_mcp.inherited_names(tool_manager))
+        allowed_names.difference_update(occupied)
+        saved_configs = [config for config in saved_configs if config.server_name in allowed_names]
         if not saved_configs:
             return
 
@@ -1970,7 +2100,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
             get_vault_keyring()
         except Exception as exc:
-            self.logger.warning("MCP restore: vault unavailable, skipping restore: %s", exc)
+            self.logger.warning("MCP restore: vault unavailable, skipping restore: %s", type(exc).__name__)
             return
 
         for config in saved_configs:
@@ -2000,14 +2130,45 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                             "MCP restore: failed to decrypt Vault credential " "'%s' for server '%s': %s",
                             config.vault_credential_name,
                             config.server_name,
-                            exc,
+                            type(exc).__name__,
                         )
                         continue
 
                 # Build MCP config and register on ToolManager
-                factory_kwargs = {**config.params, **secret_params}
-                mcp_config = factory_fn(**factory_kwargs)
-                tools = await tool_manager.add_mcp_server(mcp_config)
+                saved_params = {**config.params, **secret_params}
+                factory_kwargs = session_mcp.declared_params(config.server_name, saved_params)
+                if dropped := sorted(set(saved_params) - set(factory_kwargs)):
+                    # Connecting without a saved tool restriction would grant more than the record allows.
+                    restricted = {"allowed_tools", "blocked_tools", "require_confirmation"}.intersection(dropped)
+                    self.logger.warning(
+                        "MCP restore: unsupported parameters %s of '%s'%s",
+                        dropped,
+                        config.server_name,
+                        ", skipping" if restricted else " ignored",
+                    )
+                    if restricted:
+                        continue
+                if not session_mcp.valid_account_id(config.server_name, factory_kwargs):
+                    self.logger.warning("MCP restore: destination of '%s' refused, skipping", config.server_name)
+                    continue
+                candidate = factory_fn(**factory_kwargs)
+                # Factories may accept aliases. The registry slug grants no permission
+                # to connect to a different or already occupied server name.
+                if candidate.name in occupied:
+                    continue
+                if candidate.name != config.server_name and not await self._filter_mcp_servers_for_user([candidate]):
+                    continue
+                mcp_config = session_mcp.resolve_preference(candidate, self.request.app, tenant, user_id)
+                if mcp_config is None:
+                    continue
+                # Operator-registered servers replace the candidate and are exempt.
+                if mcp_config is candidate and not await session_mcp.admit_destination(
+                    config.server_name, factory_kwargs, candidate
+                ):
+                    self.logger.warning("MCP restore: destination of '%s' refused, skipping", config.server_name)
+                    continue
+                tools = await session_mcp.connect_server(tool_manager, mcp_config)
+                occupied.add(mcp_config.name)
                 self.logger.info(
                     "MCP restore: restored '%s' with %d tool(s) for user='%s'",
                     config.server_name,
@@ -2020,7 +2181,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     "MCP restore: failed to restore server '%s' for user='%s': %s",
                     config.server_name,
                     user_id,
-                    exc,
+                    type(exc).__name__,
                 )
                 # Continue with remaining servers — never fail the PATCH
 
@@ -2083,19 +2244,33 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             An HTTP 200 JSON response — either the resumed ``success`` reply
             or an informational ``expired``/``already_answered`` envelope.
         """
-        # ── 0. Set current_web_session ContextVar ────────────────────────
-        # Ensures that chained multi-turn HITL (a second ask_human during
-        # resume) can resolve the web session correctly via the ContextVar.
-        # Cleared in the finally block below.
+        # Re-evaluate the resolved agent before reading or consuming a pending reply.
+        try:
+            current = await authorize_protected_action(self.request, action="agent:chat", resource_name=agent.name)
+        except web.HTTPException as error:
+            status = error.status if error.status in (401, 503) else 403
+            return web.json_response({"status": "error", "message": "Resume not authorized"}, status=status)
+        admitted = getattr(self, "_turn_context", None)
+        if current.user_id != user_id or (
+            admitted is not None and (current.user_id, current.tenant_id) != (admitted.user_id, admitted.tenant_id)
+        ):
+            return web.json_response({"status": "error", "message": "Resume not authorized"}, status=403)
+
+        gate = ToolGate(self.request, current)
         _resume_hitl_token = set_current_web_session(session_id)
         try:
-            return await self._handle_hitl_resume_inner(
-                hitl_response=hitl_response,
-                agent=agent,
-                session_id=session_id,
-                user_id=user_id,
-                request_session=request_session,
-            )
+            with protected_dispatch(current, gate):
+                response = await self._handle_hitl_resume_inner(
+                    hitl_response=hitl_response,
+                    agent=agent,
+                    session_id=session_id,
+                    user_id=user_id,
+                    tenant_id=current.tenant_id,
+                    request_session=request_session,
+                )
+            if gate.denial is not None:
+                return web.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+            return response
         finally:
             reset_current_web_session(_resume_hitl_token)
 
@@ -2105,12 +2280,13 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         agent: Any,
         session_id: Optional[str],
         user_id: Optional[str],
+        tenant_id: str,
         request_session: Any,
     ) -> web.Response:
         """Inner implementation of _handle_hitl_resume (ContextVar already set)."""
         # Lazy imports — keep module-level free of parrot.human dependency.
         from parrot.human import get_default_human_manager as _gm  # noqa: PLC0415
-        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType  # noqa: PLC0415
+        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType, PromptState  # noqa: PLC0415
         from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
 
         # ── 1. Parse hitl_response body ──────────────────────────────────
@@ -2127,13 +2303,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             )
 
         # ── 2. Respondent from authenticated session only ─────────────────
-        respondent: str = "unknown"
-        try:
-            if request_session:
-                respondent = request_session.get("user_id", "unknown")
-        except AttributeError:
-            pass
-        if respondent == "unknown" or not respondent:
+        respondent = resolve_user_id(None, request_session)
+        if not respondent or respondent != user_id:
             self.logger.warning(
                 "AgentTalk resume: unauthenticated resume attempt for %s",
                 interaction_id,
@@ -2197,14 +2368,22 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         authorized_identity = await self._session_identity()
         redis_client = await hitl_manager._get_redis()
         sus_store = SuspendedExecutionStore(redis_client)
+        suspended = await sus_store.load(interaction_id)
+        if suspended is None or not suspended.matches_turn(
+            interaction_id=interaction_id,
+            bot_name=agent.name,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+        ):
+            return web.json_response({"status": "error", "message": "Resume not authorized"}, status=403)
+
         authorization = nullcontext()
         if authorized_identity is not None:
-            held = await sus_store.load(interaction_id)
-            # session() evaluates an identity only when it can reach the app.
             authorization = agent.session(
                 request=self.request,
-                session_id=held.session_id if held else session_id,
-                user_id=(held.user_id if held else None) or user_id,
+                session_id=suspended.session_id,
+                user_id=suspended.user_id,
                 authorized_identity=authorized_identity,
             )
 
@@ -2228,7 +2407,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 delivery_id=hitl_response.get("delivery_id"),
             )
             try:
-                await hitl_manager.receive_response(human_response)
+                verdict = await hitl_manager.receive_response(human_response)
             except HitlAuditUnavailable:
                 self.logger.exception("AgentTalk resume: durable response receipt failed for %s", interaction_id)
                 return web.json_response(
@@ -2256,24 +2435,15 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 (bool(result.responses) or result.escalated)
                 and all(item.response_id != human_response.response_id for item in result.responses)
             )
-            if lost:
+            # A concurrent retry with an identical response_id also matches the result.
+            # Only the submission that won the manager's atomic transition may resume.
+            if lost or verdict not in (PromptState.COMPLETED, PromptState.APPROVED, PromptState.REJECTED):
                 return web.json_response(
                     {"status": "already_answered", "interaction_id": interaction_id},
                     status=200,
                 )
 
-            # ── 7. Load suspended state and resume the agent ──────────────────
-            suspended = await sus_store.load(interaction_id)
-            if suspended is None:
-                self.logger.error(
-                    "AgentTalk resume: SuspendedExecution missing for %s — " "cannot resume tool-loop",
-                    interaction_id,
-                )
-                return web.json_response(
-                    {"status": "error", "message": "suspended state not found"},
-                    status=500,
-                )
-
+            # Resume the same snapshot authorized before recording this response.
             resume_state = {
                 "session_id": suspended.session_id,
                 "messages": suspended.messages,
@@ -2384,7 +2554,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         Endpoint: POST /api/v1/agents/chat/{agent_id}
 
         Access is checked against PBAC policies for ``agent:chat`` action.
-        If PBAC is not configured, access is allowed (backward compatible).
+        Missing authorization or an unavailable PDP prevents the turn.
 
         Request body::
 
@@ -2431,9 +2601,6 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             ticket = repl_registry.ticket()
         self._repl_ticket = ticket
 
-        qs = self.query_parameters(self.request)
-        method_name = self.request.match_info.get("method_name", None)
-
         # PBAC agent access guard — real-time policy evaluation (agent:chat)
         agent_id_param = self.request.match_info.get("agent_id", "*")
         pbac_denied = await self._check_pbac_agent_access(
@@ -2443,6 +2610,17 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if pbac_denied is not None:
             return pbac_denied
 
+        context = getattr(self, "_turn_context", None)
+        if context is None:
+            raise web.HTTPServiceUnavailable(reason="Agent authorization context unavailable")
+        gate = ToolGate(self.request, context)
+        with protected_dispatch(context, gate):
+            return await self._post_admitted(gate)
+
+    async def _post_admitted(self, gate: ToolGate) -> web.Response:
+        """Keep preparation, lease acquisition and dispatch under the same authorization."""
+        qs = self.query_parameters(self.request)
+        method_name = self.request.match_info.get("method_name", None)
         await enforce_agent_talk_rate_limit(self.request)
 
         try:
@@ -2459,8 +2637,14 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         # Method for extract session and user information:
         user_id, user_session = await self._get_user_session(data)
         request_session = None
-        with contextlib.suppress(AttributeError):
-            request_session = self.request.session or await get_session(self.request)
+        try:
+            request_session = getattr(self.request, "session", None) or await get_session(self.request)
+        except AttributeError:
+            pass
+        except RuntimeError:
+            # Without configured session storage a POST runs sessionless; a failed load still surfaces.
+            if self.request.get(SESSION_STORAGE) is not None:
+                raise
 
         # Support method invocation via body or query parameter in addition to the
         # /{agent_id}/{method_name} route so clients don't need to construct a
@@ -2480,6 +2664,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
             continuation = self._run_agent_request(
                 agent,
+                gate=gate,
                 data=data,
                 attachments=attachments,
                 qs=qs,
@@ -2678,21 +2863,45 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         """Build the HTTP ``UserContext`` (channel ``"http"``, server-resolved tenant) and lease the scope.
 
         Returns None for a user bot or when no BotManager is installed. The tenant comes only from
-        ``resolve_request_tenant(app, request)``; a denying resolver's ``HTTPException`` propagates.
+        the admitted context or, for a separate runner, the host scope resolver.
         """
         if is_user_bot:
             return None
         manager = self.request.app.get("bot_manager")
         if manager is None:
             return None
-        tenant = await resolve_request_tenant(self.request.app, self.request)
+        admitted = getattr(self, "_turn_context", None)
+        tenant = (
+            admitted.tenant_id if admitted is not None else await resolve_request_tenant(self.request.app, self.request)
+        )
         user_context = UserContext(channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant)
         return await manager.lease_scoped_bot(agent, user_context)
 
     async def _post_with_agent(
+        self, agent: AbstractBot, *, gate: ToolGate | None = None, **kwargs: Any
+    ) -> web.Response:
+        """Keep direct callers and HTTP turns protected through stream iteration and cleanup."""
+        if gate is None:
+            context = await authorize_protected_action(self.request, action="agent:chat", resource_name=agent.name)
+            if context is None:
+                raise web.HTTPServiceUnavailable(reason="Agent authorization context unavailable")
+            gate = ToolGate(self.request, context)
+        elif gate.context is not getattr(self, "_turn_context", None):
+            raise web.HTTPServiceUnavailable(reason="Agent authorization context unavailable")
+
+        # A background method can outlive the POST acknowledgement. Scope it to the locked turn.
+        with protected_dispatch(gate.context, gate):
+            response = await self._run_authorized_turn(agent, gate=gate, **kwargs)
+        # A completed stream has already sent its terminal frame, even when prepared is now false.
+        if gate.denial is not None and isinstance(response, web.Response):
+            return web.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+        return response
+
+    async def _run_authorized_turn(
         self,
         agent: AbstractBot,
         *,
+        gate: ToolGate,
         data: Dict[str, Any],
         attachments: Dict[str, Any],
         qs: Dict[str, Any],
@@ -2702,7 +2911,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         request_session: Any,
         is_user_bot: bool,
     ) -> web.Response:
-        """Continue a parsed request while holding the shared agent's lock."""
+        """Continue with the exact caller and tenant authorized at admission."""
         app = self.request.app
         session_id = user_session
         agent_name = agent.name
@@ -2720,22 +2929,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             return self.error(str(exc), status=404)
         except ValueError as exc:
             return self.error(str(exc), status=400)
-        tenant = await resolve_request_tenant(app, self.request)
-        # FEAT-1003: the server-resolved caller identity for every bot turn (never from the body,
-        # which had its `permission_context` dropped above). Mirrors with_request_caller.
-        try:
-            permission_context = await permission_context_for(
-                self.request, await get_scope_resolver(app).resolve(self.request)
-            )
-        except web.HTTPException:
-            raise
-        except Exception:  # noqa: BLE001 - identity failures must not widen access
-            self.logger.warning(
-                "Caller identity for agent %s could not be resolved; continuing as anonymous",
-                agent_name,
-                exc_info=True,
-            )
-            permission_context = None
+        permission_context = gate.context
+        tenant = permission_context.tenant_id
 
         repl_key = None
         login = getattr(request_session, "session_id", None)
@@ -2772,13 +2967,6 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         # FEAT-889: no brain admin grant unless this request's own PBAC check sets it.
         brain_admin_grant.set(False)
 
-        # PBAC tool filtering — filter session-scoped ToolManager by policy
-        # Only modify the session-scoped clone, never the agent's original
-        if user_tool_manager is not None and isinstance(user_tool_manager, ToolManager):
-            # FEAT-889: mount brain admin tools only when PBAC allows them (fail-closed).
-            await self._sync_brain_admin_tools(agent, user_tool_manager)
-            await self._filter_tools_for_user(user_tool_manager)
-
         # Deprecation: strip inline tool config from POST body to prevent
         # leaking into **kwargs, but warn that PATCH should be used instead.
         for _dep_key in ("tools", "mcp_servers", "tool_config"):
@@ -2801,6 +2989,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         # Validate before JSON-only and HITL branches too: invalid selectors are always HTTP 400.
         stream_format = data.pop("stream_format", None)
         data.pop("sse", None)
+        data.pop("tool_gate", None)
         try:
             stream_framing = self._resolve_stream_format(stream_format)
         except ValueError as exc:
@@ -2851,7 +3040,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         hitl_response = data.pop("hitl_response", None)
         if hitl_response is not None and not explicit_context:
             # FEAT-949: the resumed tool loop reads the same session catalog a normal turn would.
-            dataset_context = await self._suspended_dataset_context(agent, hitl_response, dataset_context)
+            dataset_context = await self._suspended_dataset_context(
+                agent, hitl_response, dataset_context, tenant_id=tenant, user_id=user_id, session_id=session_id
+            )
 
         # FEAT-197: Infographic mode is not compatible with streaming — the
         # final envelope must carry the signed URL atomically.
@@ -2906,6 +3097,27 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         agent.name,
                         list(_ws_originals.keys()),
                     )
+
+            mcp_owner = user_id if own_identity and user_id == permission_context.user_id else None
+            if isinstance(user_tool_manager, ToolManager):
+                owner = user_tool_manager
+                user_tool_manager = session_mcp.session_manager(owner, original_tool_manager)
+                await self._shadow_refused_session_servers(
+                    user_tool_manager, owner, original_tool_manager, tenant, mcp_owner
+                )
+            if mcp_owner and not is_user_bot and request_session:
+                key = session_mcp.session_mcp_key(request_session, agent, mcp_owner, tenant)
+                descriptors = session_mcp.read_servers(request_session, key)
+                if descriptors or getattr(agent, "enable_mcp_restore", False):
+                    configs = await self._authorized_mcp_servers(agent, descriptors, tenant, mcp_owner)
+                    user_tool_manager = await self._request_mcp_tools(
+                        turn_scope, agent, request_session, user_tool_manager, configs, tenant, descriptors
+                    )
+
+            # Filter after reconnecting, inside the scope that owns cleanup on all exits.
+            if isinstance(user_tool_manager, ToolManager):
+                await self._sync_brain_admin_tools(agent, user_tool_manager)
+                await self._filter_tools_for_user(user_tool_manager)
 
             # Temporarily swap in user's ToolManager if configured via PATCH
             if user_tool_manager is not None:
@@ -2993,6 +3205,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         avatar_bifurcate=avatar_bifurcate,
                         suggestions_trailer=suggestions_trailer,
                         sse=(stream_framing == "sse"),
+                        tool_gate=gate,
                         permission_context=permission_context,
                         tenant=tenant,
                         **data,
@@ -3034,6 +3247,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         tenant=tenant,
                         **data,
                     )
+                if gate.denial is not None:
+                    return web.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
                 turn_auth = self._turn_auth_requirement(response)
         except SessionDeletedError as exc:
             turn_error = exc
@@ -3100,6 +3315,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                         interaction_id=interaction_id,
                         session_id=session_id or "",
                         user_id=user_id or "",
+                        tenant_id=tenant,
                         agent_name=_agent_name,
                         tool_call_id=exc.tool_call_id or "",
                         messages=exc.messages or [],
@@ -3255,6 +3471,18 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             tenant=tenant,
         )
 
+    async def _restrict_configured_tools(self, tool_manager: Optional[ToolManager]) -> None:
+        """Apply the ``tool:execute`` grants to the manager a PATCH is about to expose.
+
+        Args:
+            tool_manager: Effective session ToolManager, or ``None`` when nothing was configured.
+
+        Raises:
+            web.HTTPException: The request may not be evaluated (see ``_filter_tools_for_user``).
+        """
+        if isinstance(tool_manager, ToolManager):
+            await self._filter_tools_for_user(tool_manager)
+
     async def patch(self):
         """
         PATCH /api/v1/agents/chat/{agent_id} — configure dataset contexts and tools.
@@ -3270,17 +3498,14 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 "mcp_servers": [
                     {
                         "name": "weather_api",
-                        "url": "https://api.example.com/mcp",
-                        "auth_type": "api_key",
-                        "auth_config": {"api_key": "xxx"},
-                        "headers": {"User-Agent": "AI-Parrot/1.0"}
+                        "url": "https://api.example.com/mcp"
                     }
                 ]
             }
 
-        The resulting ``ToolManager`` is stored in the user's session under
-        the key ``{agent_id}_tool_manager`` and will be used by subsequent
-        POST requests for this agent.
+        MCP descriptors live in the authenticated session. For servers requiring
+        credentials, supply only the name registered by the host. An empty list
+        clears the session servers. Each POST reauthorizes and reconnects them.
 
         Dataset-context keys are ``dataset_context`` and ``query_slugs``. If
         no recognized configuration keys are present, the existing
@@ -3324,7 +3549,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if has_dataset_context:
             request_session = None
             with contextlib.suppress(AttributeError):
-                request_session = self.request.session or await get_session(self.request)
+                request_session = getattr(self.request, "session", None) or await get_session(self.request)
             validated = self._validate_dataset_context(agent, data, request_session)
             if isinstance(validated, web.Response):
                 return validated
@@ -3339,8 +3564,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         if has_tool_config:
             request_session = None
             with contextlib.suppress(AttributeError):
-                request_session = self.request.session or await get_session(self.request)
+                request_session = getattr(self.request, "session", None) or await get_session(self.request)
 
+            self._pending_mcp_changes: dict[str, Any] | None = None
             result = await self._setup_agent_tools(agent, data, request_session)
             if isinstance(result, web.Response):
                 return result
@@ -3352,17 +3578,25 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                 "message": "Tool configuration saved to session.",
                 "session_key": f"{agent_tooling_ref(agent)}_tool_manager",
             }
-            if tool_manager and isinstance(tool_manager, ToolManager):
-                summary["tool_count"] = tool_manager.tool_count()
-                summary["tools"] = list(tool_manager.list_tools())
-            if dataset_request is not None:
-                # Committed only after the tool branch succeeded, so a failed PATCH leaves no dataset state.
-                dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
-                if isinstance(dataset_result, web.Response):
-                    return dataset_result
-                summary.update({key: value for key, value in dataset_result.items() if key not in ("agent", "message")})
+            if isinstance(tool_manager, ToolManager):
+                summary["tools"] = self._configured_tool_names
+                summary["tool_count"] = len(summary["tools"])
+            with contextlib.ExitStack() as rollback:
+                if dataset_request is not None:
+                    if self._pending_mcp_changes is not None:
+                        rollback.callback(self.user_objects_handler.dataset_rollback(request_session, agent.name))
+                    dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
+                    if isinstance(dataset_result, web.Response):
+                        return dataset_result
+                    summary.update(
+                        {key: value for key, value in dataset_result.items() if key not in ("agent", "message")}
+                    )
 
-            return self.json_response(summary, status=200)
+                response = self.json_response(summary, status=200)
+                if self._pending_mcp_changes is not None:
+                    await session_mcp.save_changes(self.request, response, request_session, self._pending_mcp_changes)
+                rollback.pop_all()
+            return response
 
         # --- Refresh data branch (original behaviour) ---
         try:
@@ -3398,6 +3632,11 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         agent_name = self.request.match_info.get("agent_id", None)
         if not agent_name:
             return self.error("Missing Agent Name.", status=400)
+
+        # Uploading data or queries changes the shared agent.
+        pbac_denied = await self._check_pbac_agent_access(agent_id=agent_name, action="agent:configure")
+        if pbac_denied is not None:
+            return pbac_denied
 
         manager: BotManager = self.request.app.get("bot_manager")
         if not manager:
@@ -3482,6 +3721,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             agent_name = self.request.match_info.get("agent_id", None)
             if not agent_name:
                 return self.error("Missing Agent Name for debug.", status=400)
+            pbac_denied = await self._check_pbac_agent_access(agent_id=agent_name, action="agent:configure")
+            if pbac_denied is not None:
+                return pbac_denied
             manager = self.request.app.get("bot_manager")
             if not manager:
                 return self.json_response({"error": "BotManager is not installed."}, status=500)
@@ -3499,45 +3741,20 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             agent_name = self.request.match_info.get("agent_id", None)
             if not agent_name:
                 return self.error("Missing Agent Name.", status=400)
+            pbac_denied = await self._check_pbac_agent_access(agent_id=agent_name, action="agent:chat")
+            if pbac_denied is not None:
+                return pbac_denied
 
-            # Load session ToolManager
-            request_session = None
-            with contextlib.suppress(AttributeError):
-                request_session = self.request.session or await get_session(self.request)
-
-            mcp_servers_list: list = []
-            if request_session:
-                ref = agent_name
-                manager = self.request.app.get("bot_manager")
-                if manager is not None:
-                    try:
-                        ref = agent_tooling_ref(await manager.get_bot(agent_name))
-                    except Exception:  # unknown agent: legacy name-based key
-                        ref = agent_name
-                session_key = f"{ref}_tool_manager"
-                tool_manager = request_session.get(session_key)
-                if tool_manager and isinstance(tool_manager, ToolManager):
-                    # Build serializable list from _mcp_configs
-                    for name, config in getattr(tool_manager, "_mcp_configs", {}).items():
-                        entry = {
-                            "name": name,
-                            "url": getattr(config, "url", None),
-                            "transport": getattr(config, "transport", "auto"),
-                            "auth_type": getattr(config, "auth_type", None),
-                            "headers": getattr(config, "headers", {}),
-                            "allowed_tools": getattr(config, "allowed_tools", None),
-                            "blocked_tools": getattr(config, "blocked_tools", None),
-                            "description": getattr(config, "description", None),
-                        }
-                        # Add runtime info if available
-                        client = tool_manager.get_mcp_client(name)
-                        if client:
-                            entry["connected"] = getattr(client, "_connected", False)
-                            entry["tool_count"] = len(tool_manager.get_mcp_tools(name))
-                        else:
-                            entry["connected"] = False
-                            entry["tool_count"] = 0
-                        mcp_servers_list.append(entry)
+            request_session = getattr(self.request, "session", None) or await get_session(self.request)
+            user_id = resolve_user_id(self.request, request_session)
+            manager = self.request.app.get("bot_manager")
+            agent = await manager.get_bot(agent_name) if manager is not None else None
+            if agent is None:
+                return self.error("Agent not found.", status=404)
+            key, tenant = self._mcp_scope(request_session, agent, user_id)
+            descriptors = session_mcp.read_servers(request_session, key)
+            configs = await self._authorized_mcp_servers(agent, descriptors, tenant, user_id) if descriptors else []
+            mcp_servers_list = [{"name": cfg["name"], "connected": False} for cfg in configs]
 
             return self.json_response(
                 {
@@ -3898,6 +4115,7 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
         suggestions_trailer: bool = False,
         tenant: Optional[str] = None,
         sse: bool = False,
+        tool_gate: ToolGate | None = None,
         **kwargs,
     ) -> web.StreamResponse:
         """Stream the bot response as chunked ``text/plain`` or Server-Sent Events.
@@ -3974,6 +4192,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                     defer_suggestions=suggestions_trailer,
                     **kwargs,
                 ):
+                    if tool_gate is not None and tool_gate.denial is not None:
+                        raise tool_gate.denial
                     if isinstance(chunk, AIMessage):
                         ai_message = chunk
                     else:
@@ -4001,6 +4221,8 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
                             continue
                         if avatar_speaker is not None:
                             avatar_speaker.feed(chunk)
+                if tool_gate is not None and tool_gate.denial is not None:
+                    raise tool_gate.denial
                 if flush_tool_events is not None:
                     # FEAT-952: every tool_event precedes the message frame (AC11).
                     await flush_tool_events()

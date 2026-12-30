@@ -15,10 +15,13 @@ from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
 from aiohttp.base_protocol import BaseProtocol
 from aiohttp.test_utils import make_mocked_request
+from navigator_auth.conf import AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
 from navigator_session.conf import SESSION_OBJECT
 
+from parrot.handlers.navigator_access import authorize_protected_action
 from parrot.models.basic import CompletionUsage
 from parrot.models.responses import AIMessage
 from parrot.tools.abstract import AbstractTool, ToolResult
@@ -182,6 +185,31 @@ def test_sse_frame_shape() -> None:
     assert frame.endswith(b"\n\n")
 
 
+class _Grants:
+    """PDP double: allows only the named resources, per action."""
+
+    def __init__(self, grants: dict[str, set[str]]) -> None:
+        self.grants = grants
+
+    def check_access(self, ctx: Any, resource_type: Any, resource_name: str, action: str) -> SimpleNamespace:
+        """Decide one resource; anything not granted is denied."""
+        return SimpleNamespace(allowed=resource_name in self.grants.get(action, set()))
+
+
+def _authorized_request(agent_name: str, tools: tuple[str, ...] = (), **kwargs: Any) -> Any:
+    """A server request with a validated cookie session, tenant membership and per-resource grants."""
+    app = web.Application()
+    app["abac"] = SimpleNamespace(evaluator=_Grants({"agent:chat": {agent_name}, "tool:execute": set(tools)}))
+    request = make_mocked_request(kwargs.pop("method", "POST"), "/api/v1/agents/chat", app=app, **kwargs)
+    request["authenticated"] = True
+    request[AUTH_MECHANISM_KEY] = "cookie"
+    request[SESSION_OBJECT] = {
+        "user_id": "user-1",
+        AUTH_SESSION_OBJECT: {"user_id": "user-1", "username": "user-1", "programs": ["acme"]},
+    }
+    return request
+
+
 def _post_handler(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], accept: str = "") -> tuple[Any, Any]:
     """Use the real post/request/stream chain with offline session and identity seams."""
     bot = _Bot(_message())
@@ -196,12 +224,17 @@ def _post_handler(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], acce
 
     bot.session = session
     handler = AgentTalk.__new__(AgentTalk)
-    handler._request = make_mocked_request("POST", "/api/v1/agents/chat/offline", headers={"Accept": accept})
-    handler._request["authenticated"] = True
-    handler._request[SESSION_OBJECT] = {}
+    handler._request = _authorized_request("offline", headers={"Accept": accept}, match_info={"agent_id": "offline"})
     handler.logger = MagicMock()
     handler.query_parameters = lambda request: {}
-    handler._check_pbac_agent_access = AsyncMock(return_value=None)
+
+    async def check_access(agent_id: str, action: str = "agent:chat") -> None:
+        """Authorize the resolved agent and bind the context to this request; denials propagate."""
+        handler._turn_context = await authorize_protected_action(
+            handler._request, action=action, resource_name=agent_id
+        )
+
+    handler._check_pbac_agent_access = check_access
     handler.handle_upload = AsyncMock(return_value=({}, dict(payload)))
     handler._get_user_session = AsyncMock(return_value=("u1", "s1"))
     handler._resolve_bot = AsyncMock(return_value=(bot, True))
@@ -276,6 +309,20 @@ async def test_post_nonstream_branches_strip_framing_kwargs(monkeypatch, extra) 
     assert bot.calls == []
     bot.ask.assert_awaited_once()
     assert not {"sse", "stream_format", "stream"}.intersection(bot.ask.call_args.kwargs)
+
+
+async def test_post_denied_agent_never_reaches_the_bot(monkeypatch) -> None:
+    """The fixture's access double denies an agent without a grant, and binds the context otherwise."""
+    handler, bot = _post_handler(monkeypatch, {"query": "hello"})
+    await handler.post()
+    assert handler._turn_context.tenant_id == "acme"
+
+    handler, bot = _post_handler(monkeypatch, {"query": "hello"})
+    handler._request.app["abac"].evaluator.grants.clear()
+    with pytest.raises(web.HTTPForbidden):
+        await handler.post()
+    assert bot.calls == []
+    bot.ask.assert_not_awaited()
 
 
 async def test_post_valid_selector_preserves_hitl_resume(monkeypatch) -> None:
@@ -1133,3 +1180,39 @@ async def test_stream_unserializable_data_is_omitted(monkeypatch: pytest.MonkeyP
         assert message_collision["data_omitted"] == "not_serializable"
     # Original frame must be unchanged
     assert list(frame_collision.columns) == original_columns
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("granted", [True, False])
+async def test_agenttalk_turn_runs_a_tool_only_with_tool_execute(monkeypatch: pytest.MonkeyPatch, granted: bool):
+    """The real route check admits the chat; the tool the model calls still needs its own grant."""
+    from parrot.tools.manager import ToolManager
+
+    ran: list[str] = []
+
+    def lookup(city: str) -> str:
+        """Look up a city."""
+        ran.append(city)
+        return city
+
+    tools = ToolManager()
+    tools.register_tool(name="lookup", description="Look up a city.", input_schema={"type": "object"}, function=lookup)
+    handler, bot = _post_handler(monkeypatch, {"query": "q"})
+    del handler._check_pbac_agent_access
+    handler._request = _authorized_request(
+        "offline", tools=("lookup",) if granted else (), headers={"Accept": ""}, match_info={"agent_id": "offline"}
+    )
+
+    async def _ask(**kwargs):
+        try:
+            await tools.execute_tool("lookup", {"city": "Lima"})
+        except Exception:  # noqa: BLE001 - a model loop that swallows the refusal
+            pass
+        return bot.message
+
+    bot.ask = _ask
+
+    response = await handler.post()
+
+    assert ran == (["Lima"] if granted else [])
+    assert response.status == (200 if granted else 403)

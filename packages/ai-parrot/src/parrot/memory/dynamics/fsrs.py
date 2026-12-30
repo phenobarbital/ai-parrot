@@ -2,8 +2,9 @@
 
 The equations are adapted from ``open-spaced-repetition/py-fsrs`` v6.3.2,
 commit ``9446cb06605c597a063aeee49f7d188d42e34dc2``. Copyright (c) 2022
-Open Spaced Repetition, licensed under the MIT License. The pinned reference
-and license are retained in ``sdd/state/FEAT-571/spikes/s1-fsrs-parity/reference``.
+Open Spaced Repetition, licensed under the MIT License. The pinned reference,
+``PIN.md`` and ``LICENSE`` are tracked in
+``packages/ai-parrot/tests/memory/dynamics/spikes/s1_fsrs/reference/``.
 """
 
 from datetime import datetime

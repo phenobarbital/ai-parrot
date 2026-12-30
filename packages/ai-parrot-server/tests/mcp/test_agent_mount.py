@@ -2,10 +2,15 @@
 
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import TestServer, make_mocked_request
+from navigator_auth.exclusions import is_excluded
+from parrot.mcp import oauth_server
 from parrot.mcp.agent_mount import AgentMCPMount
 from parrot.mcp.agent_tools import mcp_tool
-from parrot.mcp.config import AgentMCPMountConfig, MCPServerConfig, TransportConfig
+from parrot.mcp.config import AgentMCPMountConfig, AuthMethod, MCPServerConfig, TransportConfig
+from parrot.mcp.oauth_server import WELL_KNOWN_PRM_PATH
 from parrot.mcp.parrot_server import ParrotMCPServer
+from parrot.mcp.transports.streamable_http import StreamableHttpMCPServer
 from parrot.tools.abstract import AbstractTool
 from pydantic import BaseModel
 
@@ -122,6 +127,125 @@ def mount(app, bot_manager, cfg) -> AgentMCPMount:
 
 
 class TestAgentMCPMount:
+    def test_prm_route_collision(self) -> None:
+        """Detect an existing PRM claim before adding any mount routes."""
+        app = web.Application()
+        config = AgentMCPMountConfig(agents=["finance"], resource_server_url="https://example.com/mcp")
+        template = MCPServerConfig(auth_method=AuthMethod.BEARER, oauth2_issuer_url="https://identity.example")
+
+        async def existing_metadata(request: web.Request) -> web.Response:
+            """Serve the route an earlier setup routine registered."""
+            return web.json_response({})
+
+        metadata_path = f"/mcp/agents/finance{WELL_KNOWN_PRM_PATH}"
+        route = app.router.add_get(metadata_path, existing_metadata, allow_head=False)
+        with pytest.raises(ValueError, match="collides"):
+            AgentMCPMount(_FakeBotManager({"finance": _FinanceAgent()}), config, auth_template=template).setup(app)
+        assert list(app.router.routes()) == [route]
+
+    @pytest.mark.parametrize("base_path", ["/mcp/agents", "/proxy/mcp/agents"])
+    def test_registers_only_public_metadata_get(
+        self, app: web.Application, bot_manager: _FakeBotManager, base_path: str
+    ) -> None:
+        """Publish the proxy prefix once and exempt only each registered PRM GET."""
+        config = AgentMCPMountConfig(
+            agents=["finance"],
+            base_path=base_path,
+            resource_server_url="https://example.com/proxy/mcp",
+            aggregate_enabled=True,
+        )
+        template = MCPServerConfig(auth_method=AuthMethod.BEARER, oauth2_issuer_url="https://identity.example")
+        mount = AgentMCPMount(bot_manager, config, auth_template=template)
+        mount.setup(app)
+        routes = list(app.router.routes())
+        for name, path, public_path in (
+            ("finance", f"{base_path}/finance", "/proxy/mcp/agents/finance"),
+            ("__aggregate__", "/mcp", "/proxy/mcp"),
+        ):
+            metadata = f"{path}{WELL_KNOWN_PRM_PATH}"
+            assert [r.method for r in routes if r.resource.canonical == metadata] == ["GET"]
+            request = make_mocked_request("GET", path, app=app, headers={"Host": "untrusted.example"})
+            assert mount._servers[name]._resource_metadata_url(request) == (
+                f"https://example.com{public_path}{WELL_KNOWN_PRM_PATH}"
+            )
+            assert mount._servers[name].config.oauth2_resource_server_url == f"https://example.com{public_path}"
+            assert not is_excluded(request)
+            assert is_excluded(make_mocked_request("GET", metadata, app=app))
+            assert not is_excluded(make_mocked_request("HEAD", metadata, app=app))
+            assert not is_excluded(make_mocked_request("POST", metadata, app=app))
+        assert not any("/oauth/" in r.resource.canonical for r in routes)
+        assert not any("oauth-authorization-server" in r.resource.canonical for r in routes)
+        assert template.oauth2_resource_server_url is None
+
+    @pytest.mark.parametrize(
+        "resource",
+        [
+            "http://example.com/mcp",
+            "https://example.com/mcp?",
+            "https://example.com/mcp#fragment",
+            "https://user@example.com/mcp",
+            "https://example.com/proxy/../mcp",
+            "https://example.com/other",
+        ],
+    )
+    def test_rejects_ambiguous_public_resource(
+        self, app: web.Application, bot_manager: _FakeBotManager, resource: str
+    ) -> None:
+        """Reject unsafe configuration before adding routes or public exceptions."""
+        config = AgentMCPMountConfig(agents=["finance"], resource_server_url=resource, aggregate_enabled=True)
+        template = MCPServerConfig(auth_method=AuthMethod.BEARER, oauth2_issuer_url="https://identity.example")
+        with pytest.raises(ValueError, match="resource_server_url"):
+            AgentMCPMount(bot_manager, config, auth_template=template).setup(app)
+        assert not list(app.router.routes())
+
+    async def test_mounts_do_not_cache_introspection(
+        self,
+        app: web.Application,
+        bot_manager: _FakeBotManager,
+        cfg_agg: AgentMCPMountConfig,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Use a real introspection provider and distinguish mount and standalone cache lifecycles."""
+        monkeypatch.setattr(oauth_server, "_now", lambda: 1000)
+        audience = cfg_agg.resource_server_url
+        calls = []
+
+        async def introspect(request: web.Request) -> web.Response:
+            """Answer with an active session and record each introspection request."""
+            calls.append((await request.post())["token"])
+            return web.json_response({"active": True, "sub": "user-1", "aud": [audience], "exp": 1120})
+
+        provider = web.Application()
+        provider.router.add_post("/introspect", introspect)
+        async with TestServer(provider) as test_server:
+            template = MCPServerConfig(
+                auth_method=AuthMethod.OAUTH2_EXTERNAL,
+                oauth2_issuer_url="https://identity.example",
+                oauth2_introspection_endpoint=str(test_server.make_url("/introspect")),
+                oauth2_resource_server_url=audience,
+            )
+            mount = AgentMCPMount(bot_manager, cfg_agg, auth_template=template)
+            mount.setup(app)
+            standalone = StreamableHttpMCPServer(template)
+            for name in ("finance", "__aggregate__"):
+                validator = mount._servers[name].external_oauth
+                assert validator is not None
+                for _ in range(2):
+                    assert await validator.validate_token(name) is not None
+                    assert not validator._token_cache
+                cached = {"active": True, "sub": "stale-user", "aud": [audience], "_cached_until": 1120}
+                validator._token_cache[name] = cached
+                fresh = await validator.validate_token(name)
+                assert fresh is not None and fresh["sub"] == "user-1"
+                assert validator._token_cache == {name: cached}
+
+            assert standalone.external_oauth is not None
+            for _ in range(2):
+                assert await standalone.external_oauth.validate_token("standalone") is not None
+            assert calls == ["finance"] * 3 + ["__aggregate__"] * 3 + ["standalone"]
+            assert set(standalone.external_oauth._token_cache) == {"standalone"}
+            assert standalone.config is template
+
     def test_creates_per_agent_endpoint(self, app, bot_manager, cfg):
         AgentMCPMount(bot_manager, cfg).setup(app)
         paths = {r.resource.canonical for r in app.router.routes() if r.resource is not None}

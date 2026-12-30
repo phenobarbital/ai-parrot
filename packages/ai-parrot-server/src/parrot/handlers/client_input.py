@@ -23,6 +23,14 @@ _FILTER_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _UNSAFE_VALUE_CHARS = frozenset("'\"\\")
 
 
+def is_mcp_server_mutation(method_name: str) -> bool:
+    """Keep MCP configuration behind its dedicated routes, even for provider-specific helpers."""
+    return method_name in {"setup_mcp_servers", "add_mcp_server_url"} or (
+        method_name.startswith(("add_", "remove_", "reconfigure_"))
+        and method_name.endswith(("_mcp_server", "_mcp_servers"))
+    )
+
+
 def _is_safe_scalar(value: Any) -> bool:
     """Return True for a filter value that cannot terminate a quoted literal."""
     if isinstance(value, str):

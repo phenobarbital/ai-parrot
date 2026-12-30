@@ -36,8 +36,8 @@ def sample_suggestions() -> dict:
             {
                 "id": "S1",
                 "kind": "architecture",
-                "title": "Stage output under sdd/state",
-                "rationale": "artifacts/ is gitignored.",
+                "title": "Stage output under the shared research root",
+                "rationale": ".parrot/research is gitignored and shared by linked worktrees.",
                 "affected_paths": [".gitignore"],
                 "risk": "low",
                 "confidence": "high",
@@ -79,6 +79,15 @@ def test_task_template_has_blueprint_section() -> None:
     for needle in ("## Implementation Blueprint", "### Steps (in order)", "### FILL IN checklist"):
         assert needle in text, needle
     assert text.index("## Implementation Blueprint") < text.index("## Acceptance Criteria")
+
+
+def test_authoring_templates_require_inline_evidence_and_redaction() -> None:
+    """Authoring templates remain self-sufficient without exposing private research."""
+    for template_name in ("proposal.md", "spec.md", "task.md"):
+        text = (_TPL / template_name).read_text(encoding="utf-8")
+        assert "Restate each necessary fact inline." in text, template_name
+        assert "Leave out customer names, email addresses and data rows." in text, template_name
+        assert "A local research path is optional audit information." in text, template_name
 
 
 def test_spec_template_has_skeleton_and_section_9() -> None:

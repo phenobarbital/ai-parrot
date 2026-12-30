@@ -93,7 +93,7 @@ Create a new agent crew with configuration.
 ```
 
 **Error Responses:**
-- `400 Bad Request`: Invalid request format or missing required fields
+- `400 Bad Request`: Invalid request format, missing required fields, or a new crew name that contains `:`
 - `500 Internal Server Error`: Server error during crew creation
 
 ---

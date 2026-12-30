@@ -88,4 +88,3 @@ is needed in user projects.
 
 - Spec: [`sdd/specs/ai-parrot-embeddings.spec.md`](https://github.com/phenobarbital/ai-parrot/blob/main/sdd/specs/ai-parrot-embeddings.spec.md)
 - Proposal: [`sdd/proposals/ai-parrot-embeddings.proposal.md`](https://github.com/phenobarbital/ai-parrot/blob/main/sdd/proposals/ai-parrot-embeddings.proposal.md)
-- Research audit: [`sdd/state/FEAT-201/`](../../sdd/state/FEAT-201/) (if present)

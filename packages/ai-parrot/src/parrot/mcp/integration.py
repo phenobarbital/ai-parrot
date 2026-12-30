@@ -308,7 +308,9 @@ class MCPToolProxy(AbstractTool):
         except AuthorizationRequired:
             raise  # ToolManager turns this into status='authorization_required'
         except Exception as e:
-            self.logger.error(f"Error executing MCP tool {self.name}: {e}")
+            self.logger.error(
+                "Error executing MCP tool %s on server %s: %s", self.name, self.server_name, type(e).__name__
+            )
             return ToolResult(
                 status="error",
                 result=None,
@@ -386,6 +388,11 @@ class MCPClient:
         self._connected = False
         self._available_tools = []
 
+    @property
+    def is_connected(self) -> bool:
+        """Whether the client holds a live session; ``disconnect`` clears it."""
+        return self._connected
+
     def _detect_transport(self) -> str:
         """Auto-detect transport type."""
         if self.config.transport != "auto":
@@ -429,10 +436,22 @@ class MCPClient:
                 f"via {transport} with {len(self._available_tools)} tools"
             )
 
-        except Exception as e:
-            self.logger.error(f"Failed to connect: {e}")
-            await self.disconnect()
+        except (Exception, asyncio.CancelledError) as e:
+            # The remote error text may carry credentials: log the type only.
+            self.logger.error("Failed to connect to MCP server %s: %s", self.config.name, type(e).__name__)
+            await self._close_failed_session()
             raise
+
+    async def _close_failed_session(self) -> None:
+        """Close a session that never reached the connected state, without masking the original error."""
+        session, self._session = self._session, None
+        self._available_tools = []
+        if session is None:
+            return
+        try:
+            await session.disconnect()
+        except Exception as e:  # noqa: BLE001 - the connection error is the one to propagate
+            self.logger.debug("Error closing MCP server %s: %s", self.config.name, type(e).__name__)
 
     async def _call_session(self, tool_name: str, arguments: Dict[str, Any], headers: Optional[Dict[str, str]]) -> Any:
         """Dispatch one call; delegated mode requires and forwards per-call headers (http only)."""
@@ -1873,7 +1892,7 @@ class MCPEnabledMixin:
                 tools = await self.add_mcp_server(server_config)
                 results[name] = tools
             except Exception as e:
-                self.logger.error(f"Failed to add GenMedia server {server_bin}: {e}")
+                self.logger.error("Failed to add GenMedia server %s: %s", server_bin, type(e).__name__)
                 results[name] = []
 
         return results
@@ -1896,7 +1915,7 @@ class MCPEnabledMixin:
                     self.logger.info(f"Added MCP server '{server_config.name}' with tools: {tools}")
             except Exception as e:
                 if hasattr(self, "logger"):
-                    self.logger.error(f"Failed to add MCP server '{server_config.name}': {e}", exc_info=True)
+                    self.logger.error("Failed to add MCP server '%s': %s", server_config.name, type(e).__name__)
 
     async def shutdown(self, **kwargs):
         if hasattr(self, "tool_manager") and hasattr(self.tool_manager, "disconnect_all_mcp"):

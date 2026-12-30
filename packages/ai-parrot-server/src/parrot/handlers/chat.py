@@ -9,20 +9,15 @@ import inspect
 from pathlib import Path
 from aiohttp import web
 from asyncdb.exceptions.exceptions import NoDataFound  # pylint: disable=E0611  # noqa
+from parrot.auth.permission import PermissionContext
 from parrot.handlers.caller_context import with_request_caller
+from parrot.handlers.navigator_access import authorize_protected_action, method_invocation_action
+from parrot.tools.manager import protected_dispatch
 from parrot._imports import lazy_import  # noqa: F401 — available for lazy querysource imports
 from datamodel.exceptions import ValidationError  # pylint: disable=E0611  # noqa
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 from navigator_auth.decorators import is_authenticated, user_session
 
-try:
-    from navigator_auth.abac.policies.resources import ResourceType as _ResourceType
-
-    _PBAC_AVAILABLE = True
-except ImportError:
-    _ResourceType = None
-    _PBAC_AVAILABLE = False
-from navigator_session import get_session as _get_session
 from navigator.views import BaseView
 from ..bots.abstract import AbstractBot
 
@@ -31,10 +26,9 @@ try:
 except ImportError:
     AbstractLoader = None  # type: ignore[assignment,misc]
 
-from .client_input import restrict_llm_override, sanitize_search_params
+from .client_input import is_mcp_server_mutation, restrict_llm_override, sanitize_search_params
 from .models import BotModel
 from .uploads import SafeUploadMixin
-from .scope import resolve_request_tenant
 from .studio.access import studio_scope_kwargs
 
 
@@ -46,72 +40,29 @@ class ChatHandler(SafeUploadMixin, BaseView):
     description: Chat Handler for Parrot Application.
     """
 
-    async def _check_pbac_chatbot_access(self, chatbot_name: str) -> "web.Response | None":
-        """Check PBAC policy for chatbot access.
+    _chat_permission_context: PermissionContext
 
-        Uses Guardian from ``app['security']`` to evaluate the
-        ``agent:chat`` action for the given chatbot name.  Returns ``None``
-        if access is allowed or if PBAC is not configured.
+    async def _check_pbac_chatbot_access(self, chatbot_name: str) -> "web.Response | None":
+        """Authorize a concrete chatbot and retain its checked identity on this view.
 
         Args:
-            chatbot_name: The chatbot identifier extracted from the URL route.
+            chatbot_name: The requested or resolved chatbot identifier.
 
         Returns:
-            ``None`` if access is allowed, or a :class:`web.Response` with
-            HTTP 403 status if the policy denies access.
+            None on success, or the HTTP rejection from Navigator authorization.
         """
-        if not _PBAC_AVAILABLE:
-            return None
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            return None  # PBAC not configured — allow (backward compatible)
+        action = "agent:list" if self.request.method == "GET" else "agent:chat"
         try:
-            pdp = self.request.app.get("abac")
-            if pdp is None:
-                return None
-            evaluator = getattr(pdp, "_evaluator", None)
-            if evaluator is None:
-                return None
-            from navigator_auth.abac.context import EvalContext
-            from navigator_auth.abac.policies.environment import Environment
-            from navigator_auth.conf import AUTH_SESSION_OBJECT
-
-            try:
-                session = self.request.session if hasattr(self.request, "session") else None
-                if session is None:
-                    session = await _get_session(self.request)
-                if session is None:
-                    return None
-                userinfo = session.get(AUTH_SESSION_OBJECT, {}) if hasattr(session, "get") else {}
-                user = session.decode("user") if hasattr(session, "decode") else None
-                if user is None and isinstance(userinfo, dict) and userinfo:
-                    user = userinfo
-                eval_ctx = EvalContext(
-                    request=self.request,
-                    user=user,
-                    userinfo=userinfo,
-                    session=session,
-                )
-            except Exception as exc:
-                self.logger.warning("PBAC: Failed to build EvalContext for chatbot: %s", exc)
-                return None
-            result = evaluator.check_access(
-                ctx=eval_ctx,
-                resource_type=_ResourceType.AGENT,
-                resource_name=chatbot_name or "*",
-                action="agent:chat",
-                env=Environment(),
+            if not isinstance(chatbot_name, str) or chatbot_name.strip() in ("", "*"):
+                raise web.HTTPForbidden(reason="A concrete chatbot name is required")
+            self._chat_permission_context = await authorize_protected_action(
+                self.request, action=action, resource_name=chatbot_name
             )
-            if not result.allowed:
-                return self.json_response(
-                    {
-                        "error": "Access Denied",
-                        "reason": result.reason or f"Policy denied access to agent:{chatbot_name}",
-                    },
-                    status=403,
-                )
+        except web.HTTPException as exc:
+            return web.Response(status=exc.status, reason=exc.reason, headers=exc.headers, body=exc.body)
         except Exception as exc:
-            self.logger.warning("PBAC chatbot access check failed (fail-open): %s", exc)
+            self.logger.warning("Chat authorization failed (%s)", type(exc).__name__)
+            return self.json_response({"message": "Chat authorization is temporarily unavailable"}, status=503)
         return None
 
     async def get(self, **kwargs):
@@ -162,12 +113,19 @@ class ChatHandler(SafeUploadMixin, BaseView):
         security:
         - sessionAuth: []
         """
-        if name := self.request.match_info.get("chatbot_name", None):
-            # retrieve chatbof information:
+        if "chatbot_name" in self.request.match_info:
+            name = self.request.match_info["chatbot_name"]
+            denied = await self._check_pbac_chatbot_access(chatbot_name=name)
+            if denied is not None:
+                return denied
             manager = self.request.app["bot_manager"]
             chatbot = await manager.get_bot(name)
             if not chatbot:
                 return self.error(f"Chatbot {name} not found.", status=404)
+            if chatbot.name != name:
+                denied = await self._check_pbac_chatbot_access(chatbot_name=chatbot.name)
+                if denied is not None:
+                    return denied
             config_file = getattr(chatbot, "config_file", None)
             return self.json_response(
                 {
@@ -207,7 +165,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
         }
         if not method_name:
             return None
-        if method_name.startswith("_") or method_name in forbidden_methods:
+        if method_name.startswith("_") or method_name in forbidden_methods or is_mcp_server_mutation(method_name):
             raise AttributeError(f"Method {method_name} error, not found or forbidden.")
         if not hasattr(bot, method_name):
             raise AttributeError(f"Method {method_name} error, not found or forbidden.")
@@ -386,22 +344,12 @@ class ChatHandler(SafeUploadMixin, BaseView):
         - sessionAuth: []
         """
         app = self.request.app
-        name = self.request.match_info.get("chatbot_name", None)
+        name = self.request.match_info.get("chatbot_name", "")
         method_name = self.request.match_info.get("method_name", None)
 
-        # PBAC agent access guard — real-time policy evaluation (agent:chat)
-        if name:
-            pbac_denied = await self._check_pbac_chatbot_access(chatbot_name=name)
-            if pbac_denied is not None:
-                return pbac_denied
-
-        qs = self.query_parameters(self.request)
-        try:
-            attachments, data = await self.handle_upload()
-        except web.HTTPUnsupportedMediaType:
-            # if no file is provided, then is a JSON request:
-            data = await self.request.json()
-            attachments = {}
+        denied = await self._check_pbac_chatbot_access(chatbot_name=name)
+        if denied is not None:
+            return denied
         try:
             manager = app["bot_manager"]
         except KeyError:
@@ -410,8 +358,12 @@ class ChatHandler(SafeUploadMixin, BaseView):
         chatbot: Optional[AbstractBot] = None
         try:
             chatbot = await manager.get_user_bot(self.request, name)
-        except Exception:  # noqa: BLE001
-            pass
+        except web.HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a system bot name is not a user-bot id
+            # The user-bot table is keyed by UUID, so a system bot name raises here.
+            # The resolved bot is still authorized by name below.
+            self.logger.debug("User bot lookup failed, trying system bots: %s", type(exc).__name__)
         if chatbot is None:
             try:
                 chatbot = await manager.get_bot(name)
@@ -422,6 +374,18 @@ class ChatHandler(SafeUploadMixin, BaseView):
                     {"message": f"Chatbot {name} not found."},
                     status=404,
                 )
+        if chatbot.name != name:
+            denied = await self._check_pbac_chatbot_access(chatbot_name=chatbot.name)
+            if denied is not None:
+                return denied
+        context = self._chat_permission_context
+
+        qs = self.query_parameters(self.request)
+        try:
+            attachments, data = await self.handle_upload()
+        except web.HTTPUnsupportedMediaType:
+            data = await self.request.json()
+            attachments = {}
         # Only a superuser, or a bot that opts in, may switch provider or model (FEAT-956).
         # Runs before the method-invocation branch: `ask` itself is callable through it.
         await restrict_llm_override(self.request, chatbot, data)
@@ -437,151 +401,190 @@ class ChatHandler(SafeUploadMixin, BaseView):
         search_type = data.pop("search_type", "similarity")
         return_sources = data.pop("return_sources", True)
         return_context = data.pop("return_context", False)
-        try:
-            session = self.request.session
-        except AttributeError:
-            session = None
-        if not session:
-            return self.json_response({"message": "User Session is required to interact with a Chatbot."}, status=400)
         stream = data.pop("stream", False)
         if isinstance(stream, str):
             stream = stream.lower() == "true"
-        data.pop("permission_context", None)
         if data.pop("tenant", None) is not None:
             self.logger.warning(
                 "Ignoring client-supplied 'tenant' for chatbot %s (FEAT-707)", getattr(chatbot, "name", chatbot)
             )
-        if "persist_turn" in data:
-            data.pop("persist_turn")
-            self.logger.warning(
-                "Ignoring client-supplied 'persist_turn' for chatbot %s (FEAT-975)", getattr(chatbot, "name", chatbot)
-            )
-        tenant = await resolve_request_tenant(app, self.request)
+        for server_only in ("authorized_identity", "persist_turn"):
+            if server_only in data or server_only in attachments:
+                data.pop(server_only, None)
+                attachments.pop(server_only, None)
+                self.logger.warning(
+                    "Ignoring client-supplied '%s' for chatbot %s (FEAT-975)",
+                    server_only,
+                    getattr(chatbot, "name", chatbot),
+                )
+        for key in (
+            "permission_context",
+            "ctx",
+            "request",
+            "studio_scope",
+            "user_id",
+            "tenant_id",
+        ):
+            data.pop(key, None)
+            attachments.pop(key, None)
+        attachments.pop("tenant", None)
         sanitize_search_params(data)
-        try:
-            async with chatbot.session(
-                request=self.request, app=app, llm=llm, **await studio_scope_kwargs(app, self.request, chatbot)
-            ) as bot:
-                # Prioritize session_id from request data (conversation-specific)
-                # Generate new UUID if not provided - never use browser session
-                session_id = data.pop("session_id", None) or uuid.uuid4().hex
-                user_id = session.get("user_id", None)
-                if method := self._check_methods(bot, method_name):
-                    sig = inspect.signature(method)
-                    method_params = {}
-                    missing_required = []
-                    for param_name, param in sig.parameters.items():
-                        if param_name == "self" or param_name in "kwargs":
-                            continue
-                        # Handle different parameter types
-                        if param.kind == inspect.Parameter.VAR_POSITIONAL:
-                            # *args - skip, we don't handle positional args via JSON
-                            continue
-                        elif param.kind == inspect.Parameter.VAR_KEYWORD:
-                            # **kwargs - pass all remaining data that wasn't matched
-                            continue
-                        # Regular parameters
-                        if param_name in data:
-                            method_params[param_name] = data[param_name]
-                        elif param.default == inspect.Parameter.empty:
-                            # Required parameter missing
-                            missing_required.append(param_name)
-                        if param_name in attachments:
-                            files = attachments[param_name]
-                            if hasattr(param.annotation, "__origin__"):
-                                # If the parameter is a file upload, handle accordingly
-                                method_params[param_name] = files
-                            else:
-                                method_params[param_name] = files[0] if files else None
-                    if missing_required:
-                        return self.json_response(
-                            {
-                                "message": f"Required parameters missing: {', '.join(missing_required)}",
-                                "required_params": [p for p in sig.parameters.keys() if p != "self"],
-                            },
-                            status=400,
-                        )
-                    try:
-                        method_params = {**method_params, **data}
-                        for server_only in ("authorized_identity", "persist_turn"):
-                            if server_only in method_params:
-                                method_params.pop(server_only)
-                                self.logger.warning(
-                                    "Ignoring client-supplied '%s' for method %s (FEAT-975)", server_only, method_name
-                                )
-                        response = await method(**method_params)
-                        if isinstance(response, web.Response):
-                            return response
-                        return web.json_response(response, dumps=json_encoder)
-                    except Exception as exc:
-                        self.error(
-                            f"Error invoking method {method_name} on chatbot {name}: {exc}", exception=exc, status=400
-                        )
-                if not question:
-                    return self.json_response(
-                        {"message": "Query parameter is required to interact with the chatbot."}, status=400
-                    )
-                if stream:
-                    response = web.StreamResponse(
-                        status=200,
-                        headers={
-                            "Content-Type": "text/event-stream",
-                            "Cache-Control": "no-cache",
-                            "Connection": "keep-alive",
-                        },
-                    )
-                    await response.prepare(self.request)
 
-                    try:
-                        events = bot.ask_stream(
-                            question=question,
-                            session_id=session_id,
-                            user_id=user_id,
-                            search_type=search_type,
-                            llm=llm,
-                            model=model,
-                            return_sources=return_sources,
-                            return_context=return_context,
-                            tenant=tenant,
-                            request=self.request,
-                            **data,
+        dispatch_denial: web.HTTPException | None = None
+
+        async def authorize_tool(tool_name: str) -> None:
+            """Revalidate each dispatch and stop the turn on the first rejection."""
+            nonlocal dispatch_denial
+            if dispatch_denial is not None:
+                raise dispatch_denial
+            try:
+                current = await authorize_protected_action(self.request, action="tool:execute", resource_name=tool_name)
+                if (current.user_id, current.tenant_id) != (context.user_id, context.tenant_id):
+                    raise web.HTTPForbidden(reason="Chat authorization changed during the turn")
+            except web.HTTPException as exc:
+                if dispatch_denial is None:
+                    dispatch_denial = exc
+            except Exception as exc:
+                self.logger.warning("Chat tool authorization failed (%s)", type(exc).__name__)
+                if dispatch_denial is None:
+                    dispatch_denial = web.HTTPServiceUnavailable(reason="Chat authorization is temporarily unavailable")
+            if dispatch_denial is not None:
+                raise dispatch_denial
+
+        # A conversation ID may come from the client. The caller and tenant come from Navigator.
+        session_id = data.pop("session_id", None) or uuid.uuid4().hex
+        turn_args = {
+            **data,
+            "question": question,
+            "session_id": session_id,
+            "user_id": context.user_id,
+            "search_type": search_type,
+            "llm": llm,
+            "model": model,
+            "return_sources": return_sources,
+            "return_context": return_context,
+            "tenant": context.tenant_id,
+            "request": self.request,
+            "permission_context": context,
+        }
+        stream_response: web.StreamResponse | None = None
+        stream_finished = False
+        with protected_dispatch(context, authorize_tool):
+            try:
+                async with chatbot.session(
+                    request=self.request,
+                    app=app,
+                    llm=llm,
+                    user_id=context.user_id,
+                    session_id=session_id,
+                    tenant=context.tenant_id,
+                    **await studio_scope_kwargs(app, self.request, chatbot),
+                ) as bot:
+                    if dispatch_denial is not None:
+                        raise dispatch_denial
+                    if method := self._check_methods(bot, method_name):
+                        action = method_invocation_action(bot, method_name)
+                        if action != "agent:chat":
+                            await authorize_protected_action(self.request, action=action, resource_name=chatbot.name)
+                        sig = inspect.signature(method)
+                        method_params = {}
+                        missing_required = []
+                        for param_name, param in sig.parameters.items():
+                            if param_name == "self" or param.kind in (
+                                inspect.Parameter.VAR_POSITIONAL,
+                                inspect.Parameter.VAR_KEYWORD,
+                            ):
+                                continue
+                            if param_name not in data and param.default == inspect.Parameter.empty:
+                                missing_required.append(param_name)
+                            if param_name in attachments:
+                                files = attachments[param_name]
+                                if hasattr(param.annotation, "__origin__"):
+                                    method_params[param_name] = files
+                                else:
+                                    method_params[param_name] = files[0] if files else None
+                        if missing_required:
+                            return self.json_response(
+                                {
+                                    "message": f"Required parameters missing: {', '.join(missing_required)}",
+                                    "required_params": [p for p in sig.parameters if p != "self"],
+                                },
+                                status=400,
+                            )
+                        result = await method(**{**method_params, **data})
+                        if isinstance(result, web.StreamResponse) and result.prepared:
+                            stream_response = result
+                        if dispatch_denial is not None:
+                            raise dispatch_denial
+                        if isinstance(result, web.StreamResponse):
+                            response = result
+                            # A lazy response body must run before the session and dispatch binding exit.
+                            buffered = isinstance(response, web.Response) and (
+                                response.body is None or isinstance(response.body, (bytes, bytearray))
+                            )
+                            if stream_response is not None or not buffered:
+                                if stream_response is None:
+                                    await response.prepare(self.request)
+                                    stream_response = response
+                                await response.write_eof()
+                                stream_finished = True
+                        else:
+                            response = web.json_response(result, dumps=json_encoder)
+                    elif not question:
+                        return self.json_response(
+                            {"message": "Query parameter is required to interact with the chatbot."}, status=400
                         )
-                        # ask_stream is an async generator; some bots return one from a coroutine.
+                    elif stream:
+                        response = web.StreamResponse(
+                            headers={
+                                "Content-Type": "text/event-stream",
+                                "Cache-Control": "no-cache",
+                                "Connection": "keep-alive",
+                            },
+                        )
+                        await response.prepare(self.request)
+                        stream_response = response
+                        events = bot.ask_stream(**turn_args)
+                        # Some bots return the iterator from a coroutine.
                         if inspect.isawaitable(events):
                             events = await events
-                        async for event in events:
-                            payload = json_encoder(event)
-                            message = f"data: {payload}\n\n"
-                            await response.write(message.encode("utf-8"))
-                    except Exception as exc:
-                        self.logger.error("Chat stream failed for %s: %s", name, exc, exc_info=True)
-                        error_payload = json_encoder({"event": "error", "data": "Internal streaming error"})
-                        await response.write(f"data: {error_payload}\n\n".encode("utf-8"))
-                        raise
-                    finally:
-                        await response.write_eof()
-                    return response
+                        try:
+                            async for event in events:
+                                if dispatch_denial is not None:
+                                    raise dispatch_denial
+                                await response.write(f"data: {json_encoder(event)}\n\n".encode("utf-8"))
+                        finally:
+                            if close := getattr(events, "aclose", None):
+                                await close()
+                    else:
+                        result = await bot.ask(**turn_args)
+                        response = web.json_response(result, dumps=json_encoder)
 
-                response = await bot.ask(
-                    question=question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    search_type=search_type,
-                    llm=llm,
-                    model=model,
-                    return_sources=return_sources,
-                    return_context=return_context,
-                    tenant=tenant,
-                    request=self.request,
-                    **data,
-                )
-                return web.json_response(response, dumps=json_encoder)
-        except ValueError as exc:
-            return self.error(f"{exc}", exception=exc, status=400)
-        except web.HTTPException as exc:
-            return self.error(f"{exc}", exception=exc, status=400)
-        except Exception as exc:
-            return self.error(f"Error invoking chatbot {name}: {exc}", exception=exc, status=400)
+                if dispatch_denial is not None:
+                    raise dispatch_denial
+                if stream_response is not None and not stream_finished:
+                    await stream_response.write_eof()
+                return response
+            except Exception as exc:
+                if stream_response is None:
+                    if dispatch_denial is not None:
+                        raise dispatch_denial from None
+                    if isinstance(exc, web.HTTPException):
+                        raise
+                    self.logger.warning("Chat turn failed (%s)", type(exc).__name__)
+                    return self.error("Error invoking chatbot", status=400)
+
+                self.logger.warning("Chat stream stopped (%s)", type(exc).__name__)
+                if not stream_finished:
+                    try:
+                        if stream_response.content_type == "text/event-stream":
+                            error = json_encoder({"event": "error", "data": "Internal streaming error"})
+                            await stream_response.write(f"data: {error}\n\n".encode("utf-8"))
+                        # Finish without replaying a custom response's failed payload.
+                        await web.StreamResponse.write_eof(stream_response)
+                    except ConnectionError:
+                        stream_response.force_close()
+                return stream_response
 
 
 @is_authenticated()

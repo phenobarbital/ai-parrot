@@ -5,18 +5,8 @@ from datetime import datetime
 from asyncdb import AsyncDB  # asyncdb[default] is in core deps
 from asyncdb.exceptions import NoDataFound
 
-# PBAC (Policy-Based Access Control) — optional, fail-open if absent
+from aiohttp import web
 from navigator_auth.decorators import user_session
-
-try:
-    from navigator_auth.abac.policies.resources import ResourceType as _ResourceType
-
-    _PBAC_AVAILABLE = True
-except ImportError:
-    _ResourceType = None
-    _PBAC_AVAILABLE = False
-# Canonical PBAC EvalContext builder (FEAT-446) — single source of truth.
-from parrot.auth.eval_context import build_eval_context as _core_build_eval_context
 
 from navigator.views import ModelView, BaseView, FormModel
 from navigator.views.abstract import AbstractModel
@@ -26,6 +16,7 @@ from parrot.conf import (
 )
 from parrot.utils.naming import slugify_name, deduplicate_name
 from .client_input import llm_override_allowed
+from .navigator_access import authorize_protected_action, filter_protected_resources
 from .models import BotModel, ChatbotUsage, PromptLibrary, UserPrompts, ChatbotFeedback, FeedbackType
 from parrot.tools.resolver import get_toolkit_resolver
 from ..registry.registry import BotConfig
@@ -34,45 +25,6 @@ from ..registry.registry import BotConfig
 from ..exceptions import ConfigError
 from ..rerankers.factory import create_reranker
 from ..stores.parents.factory import create_parent_searcher
-
-
-class _PBACHandlerMixin:
-    """Mixin that provides PBAC helper methods for aiohttp handlers.
-
-    Both ``ChatbotHandler`` and ``ToolList`` need the same eval-context
-    construction and evaluator lookup. Rather than duplicate these methods,
-    both classes inherit this mixin.
-
-    Requires the host class to expose ``self.request`` (standard for all
-    navigator ``BaseView`` / ``AbstractModel`` subclasses).
-    """
-
-    def _get_pbac_evaluator(self):
-        """Return the PDP evaluator from ``app['abac']``, or ``None``.
-
-        Returns:
-            ``PolicyEvaluator`` instance when PBAC is configured,
-            ``None`` otherwise (fail-open).
-        """
-        if not _PBAC_AVAILABLE:
-            return None
-        pdp = self.request.app.get("abac")
-        return getattr(pdp, "_evaluator", None) if pdp is not None else None
-
-    async def _build_eval_context(self):
-        """Build an ``EvalContext`` from the current request session.
-
-        Delegates to the canonical
-        ``parrot.auth.eval_context.build_eval_context`` helper (FEAT-446).
-        Returns ``None`` if PBAC is not available or the session cannot
-        be read (fail-open callers must handle ``None``).
-
-        Returns:
-            ``EvalContext`` instance, or ``None`` if unavailable.
-        """
-        if not _PBAC_AVAILABLE:
-            return None
-        return await _core_build_eval_context(self.request)
 
 
 _AGENT_SLUG_RE = re.compile(r"^[a-z0-9_-]+$")
@@ -384,7 +336,7 @@ class ChatbotFeedbackHandler(FormModel):
             return self.error(response={"message": f"Error on Bot Feedback: {e}"}, status=400)
 
 
-class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
+class ChatbotHandler(AbstractModel):
     """Unified agent management handler.
 
     Manages agents from both PostgreSQL (BotModel) and
@@ -612,32 +564,15 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
     async def _get_one(self, name: str):
         """Return a single agent by name, checking DB first.
 
-        Applies PBAC ``agent:list`` check when PDP is configured. Returns
-        403 if denied. Fails open when PDP is not configured.
+        Requires an explicit ``agent:list`` grant for ``name``; the lookup never
+        runs without it.
+
+        Raises:
+            web.HTTPUnauthorized: Navigator identity evidence is invalid.
+            web.HTTPForbidden: The agent, tenant or scope is denied.
+            web.HTTPServiceUnavailable: Authorization cannot be evaluated.
         """
-        # PBAC: check agent:list access for this specific agent
-        evaluator = self._get_pbac_evaluator()
-        if evaluator is not None:
-            ctx = await self._build_eval_context()
-            if ctx is not None:
-                try:
-                    result = evaluator.check_access(ctx, _ResourceType.AGENT, name, "agent:list")
-                    if not result.allowed:
-                        self.logger.info(
-                            "PBAC: agent:list denied for user=%s agent=%s",
-                            ctx.username if hasattr(ctx, "username") else "unknown",
-                            name,
-                        )
-                        return self.error(
-                            response={"message": "Access denied"},
-                            status=403,
-                        )
-                except Exception as exc:  # pylint: disable=broad-except
-                    self.logger.warning(
-                        "PBAC: evaluator error for agent=%s, failing open: %s",
-                        name,
-                        exc,
-                    )
+        await authorize_protected_action(self.request, action="agent:list", resource_name=name)
 
         # 1. Check database
         db_agent = await self._get_db_agent(name)
@@ -667,8 +602,13 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
     async def _get_all(self):
         """Return merged list of all agents from DB and registry.
 
-        Applies PBAC batch filtering via ``evaluator.filter_resources()``
-        when PDP is configured. Fails open (returns all) when PDP absent.
+        Only agents explicitly allowed for ``agent:list`` are returned; an empty
+        allowed set yields an empty list.
+
+        Raises:
+            web.HTTPUnauthorized: Navigator identity evidence is invalid.
+            web.HTTPForbidden: Tenant membership or scope is insufficient.
+            web.HTTPServiceUnavailable: Authorization cannot be evaluated.
         """
         agents = []
         seen_names: set[str] = set()
@@ -690,26 +630,11 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
                     continue
                 agents.append(self._registry_agent_to_dict(meta.name, meta))
 
-        # 3. PBAC batch filtering
-        evaluator = self._get_pbac_evaluator()
-        if evaluator is not None and agents:
-            ctx = await self._build_eval_context()
-            if ctx is not None:
-                try:
-                    agent_names = [a["name"] for a in agents]
-                    result = evaluator.filter_resources(ctx, _ResourceType.AGENT, agent_names, "agent:list")
-                    # Use a sentinel to distinguish "attribute absent" (→ fail-open)
-                    # from "empty list" (→ deny all).  The `or` short-circuit must
-                    # NOT be used here: result.allowed=[] means deny-all, not fail-open.
-                    _sentinel = object()
-                    _raw = getattr(result, "allowed", _sentinel)
-                    if _raw is _sentinel:
-                        allowed_names: set[str] = set(agent_names)  # unknown shape → fail-open
-                    else:
-                        allowed_names = set(_raw) if _raw is not None else set()
-                    agents = [a for a in agents if a["name"] in allowed_names]
-                except Exception as exc:  # pylint: disable=broad-except
-                    self.logger.warning("PBAC: filter_resources error, failing open: %s", exc)
+        # 3. Keep only explicitly allowed agents
+        allowed_names = await filter_protected_resources(
+            self.request, action="agent:list", resource_names=[a.get("name") for a in agents]
+        )
+        agents = [a for a in agents if a.get("name") in allowed_names]
 
         return self.json_response(
             {
@@ -1295,19 +1220,15 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
 
 
 @user_session()
-class ToolList(_PBACHandlerMixin, BaseView):
-    """ToolList — returns all registered tools, PBAC-filtered when PDP configured.
+class ToolList(BaseView):
+    """ToolList — returns the registered tools the caller is allowed to list.
 
-    When the PDP evaluator is available (``app['abac']`` is set), tools are
-    filtered using ``evaluator.filter_resources(..., ResourceType.TOOL, ...,
-    "tool:list")``. Returns all tools when PDP is absent (fail-open).
-
-    PBAC helpers (``_get_pbac_evaluator``, ``_build_eval_context``) are
-    inherited from ``_PBACHandlerMixin``.
+    Every entry needs an explicit ``tool:list`` grant from the PDP. Authorization
+    failures answer 401, 403 or 503; there is no unfiltered fallback.
     """
 
     async def get(self):
-        """List all tools, filtered by PBAC ``tool:list`` action when PDP configured."""
+        """List the tools explicitly allowed for ``tool:list``."""
         try:
             resolver = get_toolkit_resolver()
             tools = {}
@@ -1325,26 +1246,13 @@ class ToolList(_PBACHandlerMixin, BaseView):
                         "description": getattr(cls, "description", cls.__doc__ or ""),
                     }
 
-            # PBAC: filter tools by tool:list permission
-            evaluator = self._get_pbac_evaluator()
-            if evaluator is not None and tools:
-                ctx = await self._build_eval_context()
-                if ctx is not None:
-                    try:
-                        tool_names = list(tools.keys())
-                        result = evaluator.filter_resources(ctx, _ResourceType.TOOL, tool_names, "tool:list")
-                        # Sentinel distinguishes "attribute absent" (fail-open) from
-                        # "empty list" (deny all).  Do NOT use `or tool_names` here.
-                        _sentinel = object()
-                        _raw = getattr(result, "allowed", _sentinel)
-                        if _raw is _sentinel:
-                            allowed_names: set[str] = set(tool_names)  # unknown shape → fail-open
-                        else:
-                            allowed_names = set(_raw) if _raw is not None else set()
-                        tools = {k: v for k, v in tools.items() if k in allowed_names}
-                    except Exception as exc:  # pylint: disable=broad-except
-                        self.logger.warning("PBAC: ToolList filter error, failing open: %s", exc)
+            allowed_names = await filter_protected_resources(
+                self.request, action="tool:list", resource_names=list(tools)
+            )
+            tools = {k: v for k, v in tools.items() if k in allowed_names}
 
             return self.json_response({"tools": tools})
+        except web.HTTPException:
+            raise
         except Exception as e:
             return self.error(response={"message": f"Error on Tool List: {e}"}, status=400)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from pathlib import Path
 import types
@@ -20,8 +21,17 @@ def test_client_tenant_ignored_and_resolved_tenant_passed() -> None:
     assert "from .scope import resolve_request_tenant" in source
     assert 'if data.pop("tenant", None) is not None:' in source
     assert "Ignoring client-supplied 'tenant' for agent %s (FEAT-707)" in source
-    assert "tenant = await resolve_request_tenant(app, self.request)" in source
-    assert source.count("tenant=tenant,") == 4  # ask, ask_stream, stream handler, _format_response
+    assert "permission_context = gate.context" in source
+    assert "tenant = permission_context.tenant_id" in source
+    forwarded = {
+        call.func.attr
+        for call in ast.walk(ast.parse(source))
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        if any(
+            kw.arg == "tenant" and isinstance(kw.value, ast.Name) and kw.value.id == "tenant" for kw in call.keywords
+        )
+    }
+    assert {"ask", "ask_stream", "_handle_stream_response", "_format_response"} <= forwarded
 
 
 def test_handler_builds_no_turn_metadata_and_never_saves() -> None:

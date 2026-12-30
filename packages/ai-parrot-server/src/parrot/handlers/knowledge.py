@@ -25,6 +25,7 @@ toolkit has no document-level edit/delete primitives.
 
 from __future__ import annotations
 
+from contextlib import aclosing
 import logging
 import tempfile
 from pathlib import Path
@@ -36,6 +37,8 @@ from navigator_auth.decorators import is_authenticated
 
 from parrot.models.responses import AIMessage
 from parrot.handlers.caller_context import with_request_caller
+from parrot.handlers.navigator_access import ToolGate, authorize_protected_action
+from parrot.tools.manager import protected_dispatch, protected_turn_denied
 
 if TYPE_CHECKING:  # AbstractBot is used only for type hints; avoid the heavy import.
     from parrot.bots import AbstractBot
@@ -67,15 +70,21 @@ class AgentKnowledgeHandler(BaseView):
         except KeyError as exc:
             raise web.HTTPInternalServerError(reason="Bot manager not found in application.") from exc
 
-    async def _get_agent(self) -> AbstractBot:
+    async def _get_agent(self, *, action: str) -> AbstractBot:
         """Resolve the agent referenced by the ``{agent_id}`` path parameter."""
         bot_manager = self._get_botmanager()
         agent_id = self.request.match_info.get("agent_id")
         if not agent_id:
             raise web.HTTPBadRequest(reason="Missing agent_id in the request path.")
+        context = await authorize_protected_action(self.request, action=action, resource_name=agent_id)
         agent = await bot_manager.get_bot(agent_id, request=self.request)
         if agent is None:
             raise web.HTTPNotFound(reason=f"Agent '{agent_id}' not found.")
+        if agent.name != agent_id:
+            current = await authorize_protected_action(self.request, action=action, resource_name=agent.name)
+            if (current.user_id, current.tenant_id) != (context.user_id, context.tenant_id):
+                raise web.HTTPForbidden(reason="Access denied")
+        self._gate = ToolGate(self.request, context)
         return agent
 
     def _index_kind(self) -> str:
@@ -114,13 +123,14 @@ class AgentKnowledgeHandler(BaseView):
     async def get(self) -> web.StreamResponse:
         """Dispatch GET to status, ``/search`` (JSON) or ``/ask`` (chunked)."""
         action = (self.request.match_info.get("action") or "").lower()
-        agent = await self._get_agent()
-        if action == "ask":
-            return await self._ask_stream(agent)
-        if action == "search":
-            return await self._search(agent)
-        if action in ("", "status"):
-            return await self._status(agent)
+        agent = await self._get_agent(action="agent:chat")
+        with protected_dispatch(self._gate.context, self._gate):
+            if action == "ask":
+                return await self._ask_stream(agent)
+            if action == "search":
+                return await self._search(agent)
+            if action in ("", "status"):
+                return await self._status(agent)
         raise web.HTTPNotFound(reason=f"Unknown knowledge action '{action}'.")
 
     async def _status(self, agent: AbstractBot) -> web.Response:
@@ -177,14 +187,19 @@ class AgentKnowledgeHandler(BaseView):
         )
         await response.prepare(self.request)
         try:
-            async for chunk in agent.ask_stream(question=query):
-                if isinstance(chunk, AIMessage):
-                    # Final metadata element — not part of the text stream.
-                    continue
-                if not chunk:
-                    continue
-                await response.write(str(chunk).encode("utf-8"))
-                await response.drain()
+            context = self._gate.context
+            async with aclosing(
+                agent.ask_stream(
+                    question=query, user_id=context.user_id, tenant=context.tenant_id, permission_context=context
+                )
+            ) as stream:
+                async for chunk in stream:
+                    if protected_turn_denied():
+                        break
+                    if not chunk or isinstance(chunk, AIMessage):
+                        continue
+                    await response.write(str(chunk).encode("utf-8"))
+                    await response.drain()
         except Exception as exc:  # pragma: no cover - defensive
             self.logger.exception("Error during ask_stream: %s", exc)
             await response.write(b"\n[error] Internal server error")
@@ -197,7 +212,7 @@ class AgentKnowledgeHandler(BaseView):
     # ------------------------------------------------------------------
     async def put(self) -> web.Response:
         """Upload one or more files into the agent's index."""
-        agent = await self._get_agent()
+        agent = await self._get_agent(action="agent:configure")
         kind = self._index_kind()
         files, _form = await self._read_uploads()
 
@@ -274,7 +289,7 @@ class AgentKnowledgeHandler(BaseView):
     # ------------------------------------------------------------------
     async def post(self) -> web.Response:
         """Edit existing content in the agent's index."""
-        agent = await self._get_agent()
+        agent = await self._get_agent(action="agent:configure")
         kind = self._index_kind()
         if kind == "graphindex":
             raise web.HTTPNotImplemented(reason="GraphIndex per-node editing is not supported via this endpoint.")
@@ -309,7 +324,7 @@ class AgentKnowledgeHandler(BaseView):
     # ------------------------------------------------------------------
     async def delete(self) -> web.Response:
         """Delete a node (``?node_id=``) or a whole tree from the index."""
-        agent = await self._get_agent()
+        agent = await self._get_agent(action="agent:configure")
         kind = self._index_kind()
         if kind == "graphindex":
             raise web.HTTPNotImplemented(reason="GraphIndex document deletion is not supported via this endpoint.")

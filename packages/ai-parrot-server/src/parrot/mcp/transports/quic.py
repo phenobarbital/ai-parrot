@@ -538,6 +538,7 @@ class QuicMCPServer(RemoteMCPServerBase):
     
     async def start(self) -> None:
         """Start the QUIC MCP server."""
+        self._require_no_authentication("QUIC")
         self.logger.info(
             f"Starting QUIC MCP server on {self.config.host}:{self.config.port}"
         )
@@ -711,6 +712,7 @@ class QuicMCPSession:
         """Save session ticket for future 0-RTT connections."""
         if self.quic_config.session_ticket_path:
             try:
+                import pickle
                 path = Path(self.quic_config.session_ticket_path)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(pickle.dumps(ticket))

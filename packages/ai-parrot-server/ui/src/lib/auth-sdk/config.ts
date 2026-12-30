@@ -19,7 +19,7 @@ const KNOWN_METHODS: readonly AuthMethod[] = ["basic", "device", "azure", "adfs"
 const C2_METHODS: readonly AuthMethod[] = ["device", "azure", "adfs"];
 const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
 const DISCOVERY_TIMEOUT_MS = 5_000;
-const DEFAULT_DEVICE_SCOPE = "read";
+const DEFAULT_DEVICE_SCOPE = "default read";
 const DISALLOWED_SCOPE_TOKENS: readonly string[] = ["offline_access"];
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9._~:-]{1,200}$/;
 /** RFC 6749 scope-token characters, separated by single spaces. */
@@ -61,8 +61,8 @@ function normalizeMethods(methods: readonly string[]): AuthMethod[] {
 
 /**
  * Build a device profile, or null (C2 disabled) when the client ID is absent or malformed, or when the scope
- * is not a valid scope list or requests `offline_access`. An empty scope falls back to the least-privilege
- * default `read`.
+ * is not a valid scope list or requests `offline_access`. A missing or blank scope falls back to
+ * `default read`.
  */
 export function normalizeDevice(clientId: string | undefined, scope: string | undefined): DeviceProfile | null {
 	const id = (clientId ?? "").trim();

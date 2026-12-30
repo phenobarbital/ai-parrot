@@ -6,6 +6,7 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from parrot.auth.permission import build_principal_context
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from navigator_session.conf import SESSION_OBJECT
@@ -348,6 +349,7 @@ def _post_handler(monkeypatch, manager, base, payload, session=None):
     handler.logger = MagicMock()
     handler.query_parameters = lambda request: {}
     handler._check_pbac_agent_access = AsyncMock(return_value=None)
+    handler._turn_context = build_principal_context("u1", channel="http", tenant_id="acme")
     handler.handle_upload = AsyncMock(return_value=({}, dict(payload)))
     handler._get_user_session = AsyncMock(return_value=("u1", "s1"))
     handler._resolve_bot = AsyncMock(return_value=(base, False))

@@ -12,6 +12,10 @@ from parrot.mcp.config import MCPServerConfig
 from parrot.mcp.transports.base import RemoteMCPServerBase
 from parrot.mcp.oauth_server import OAuthRoutesMixin
 from parrot.mcp.client import MCPClientConfig, MCPConnectionError
+from parrot.tools.egress import guarded_session
+
+#: Set on a client config whose destination a user chose: connect to public addresses only.
+PUBLIC_ONLY_ATTR = "_public_only_destination"
 
 
 @dataclass
@@ -20,6 +24,7 @@ class WebSocketConnection:
     websocket: web.WebSocketResponse
     session_id: str
     message_queue: asyncio.Queue
+    owner: str = ""
     last_ping: float = 0.0
 
 
@@ -97,7 +102,7 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
 
     async def _handle_info(self, request: web.Request) -> web.Response:
         """Return server info endpoint."""
-        auth_response = self._authenticate_request(request)
+        auth_response = await self._authenticate_request(request)
         if auth_response:
             return auth_response
 
@@ -124,12 +129,18 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
     async def _handle_websocket(self, request: web.Request) -> web.WebSocketResponse:
         """Handle WebSocket connection upgrade and message loop."""
         # OAuth authentication check
-        auth_response = self._authenticate_request(request)
+        auth_response = await self._authenticate_request(request)
         if auth_response:
             return auth_response
 
         session_id = self._get_session_id(request)
-        
+        owner = self._session_owner(request)
+
+        # A live session belongs to whoever opened it: another principal gets a fresh id.
+        if session_id in self.sessions and self.sessions[session_id].owner != owner:
+            self.logger.warning("Refusing a live session id presented by another principal")
+            session_id = str(uuid.uuid4())
+
         # Close existing connection for this session (SEP-1288: single connection per session)
         if session_id in self.sessions:
             old_conn = self.sessions[session_id]
@@ -143,11 +154,17 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
         ws = web.WebSocketResponse(heartbeat=30.0)
         await ws.prepare(request)
 
+        # Another principal may have taken the id during the awaits above: check again, then insert.
+        if session_id in self.sessions and self.sessions[session_id].owner != owner:
+            self.logger.warning("Refusing a live session id presented by another principal")
+            session_id = str(uuid.uuid4())
+
         # Create connection object
         connection = WebSocketConnection(
             websocket=ws,
             session_id=session_id,
-            message_queue=asyncio.Queue()
+            message_queue=asyncio.Queue(),
+            owner=owner,
         )
         self.sessions[session_id] = connection
 
@@ -167,7 +184,7 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
             # Message handling loop
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
-                    await self._handle_message(session_id, msg.data)
+                    await self._handle_message(session_id, msg.data, ws)
                 elif msg.type == WSMsgType.ERROR:
                     self.logger.error("WebSocket error for %s: %s", session_id, ws.exception())
                     break
@@ -181,14 +198,16 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
             self.logger.error("Error in WebSocket handler for %s: %s", session_id, e)
         finally:
             # Cleanup
-            self.sessions.pop(session_id, None)
+            # A reconnection may already have replaced this entry: never remove the new one.
+            if self.sessions.get(session_id) is connection:
+                self.sessions.pop(session_id)
             if not ws.closed:
                 await ws.close()
             self.logger.info("WebSocket client disconnected: %s", session_id)
 
         return ws
 
-    async def _handle_message(self, session_id: str, message_data: str):
+    async def _handle_message(self, session_id: str, message_data: str, reply_to: web.WebSocketResponse):
         """Handle incoming JSON-RPC message from WebSocket client."""
         try:
             data = json.loads(message_data)
@@ -231,24 +250,16 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
                     }
                 }
 
-            # Send response back to client
-            connection = self.sessions.get(session_id)
-            if connection:
-                await self._send_message(connection.websocket, response)
+            # Reply on the socket that asked, never on whatever now holds the session id.
+            await self._send_message(reply_to, response)
 
         except json.JSONDecodeError as e:
             self.logger.error("Invalid JSON from %s: %s", session_id, e)
             # Send parse error
-            connection = self.sessions.get(session_id)
-            if connection:
-                await self._send_message(connection.websocket, {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {
-                        "code": -32700,
-                        "message": "Parse error"
-                    }
-                })
+            await self._send_message(
+                reply_to,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+            )
 
     async def _send_message(self, ws: web.WebSocketResponse, message: Dict[str, Any]):
         """Send JSON-RPC message to WebSocket client."""
@@ -308,7 +319,8 @@ class WebSocketMCPSession:
 
         try:
             # Create aiohttp session
-            self._session = ClientSession()
+            public_only = getattr(self.config, PUBLIC_ONLY_ATTR, False)
+            self._session = guarded_session() if public_only else ClientSession()
 
             # Build WebSocket URL
             url = self.config.url

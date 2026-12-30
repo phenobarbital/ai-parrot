@@ -27,6 +27,9 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from aiohttp import web
 
+from parrot.auth.permission import PermissionContext, build_principal_context
+from parrot.handlers.navigator_access import ToolGate, authorize_protected_action
+from parrot.tools.manager import protected_dispatch, protected_turn_denied
 from parrot.outputs.a2ui.deeplink import (
     DeepLinkExpiredError,
     DeepLinkService,
@@ -120,8 +123,17 @@ class DeepLinkResumeHandler:
             self.logger.info("A2UI deep-link resume rejected (expired/replayed).")
             return {"status": "expired", "detail": _EXPIRED_MESSAGE}, 410
 
+        context = build_principal_context(
+            principal=payload.user_id, channel=payload.channel, tenant_id=payload.tenant_id
+        )
+        return await self._inject(payload, context)
+
+    async def _inject(self, payload: ResumePayload, context: PermissionContext) -> tuple[dict[str, Any], int]:
+        """Run the surface action and the conversational turn under the same identity."""
         if self.runtime_factory is not None:
-            await self._dispatch(payload)
+            await self._dispatch(payload, context)
+            if protected_turn_denied():
+                raise web.HTTPForbidden(reason="Access denied")
 
         query = build_structured_message(payload)
         result = await self.invoker(
@@ -132,7 +144,7 @@ class DeepLinkResumeHandler:
         )
         return {"status": "resumed", "session_id": payload.session_id, "result": result}, 200
 
-    async def _dispatch(self, payload: ResumePayload) -> None:
+    async def _dispatch(self, payload: ResumePayload, context: PermissionContext) -> None:
         """Route the resumed ``action`` envelope through ``A2UIRuntime`` (spec §3 Module 7).
 
         ``payload.action_payload`` is already a validated v1.0 ``action``
@@ -142,7 +154,6 @@ class DeepLinkResumeHandler:
         failure must not block the (already-consumed, single-use) resume's
         turn injection.
         """
-        from parrot.auth.permission import build_principal_context
         from parrot.outputs.a2ui.runtime.models import A2UICallContext
 
         try:
@@ -152,9 +163,13 @@ class DeepLinkResumeHandler:
                 user_id=payload.user_id,
                 session_id=payload.session_id,
                 transport="deeplink",
-                permission_context=build_principal_context(principal=payload.user_id, channel=payload.channel),
+                permission_context=context,
             )
             await runtime.dispatch(payload.action_payload, ctx)
+        except web.HTTPException:
+            raise
+        except PermissionError as exc:
+            raise web.HTTPForbidden(reason="Access denied") from exc
         except Exception:
             self.logger.exception("A2UI deep-link dispatch failed; continuing with turn injection only.")
 
@@ -174,7 +189,29 @@ class DeepLinkResumeHandler:
     async def resume(self, request: web.Request) -> web.Response:
         """POST entry point: consume the token and inject the action."""
         token = request.query.get("token", "")
-        body, status = await self.handle(token)
+        if not token:
+            raise web.HTTPBadRequest(reason="Missing token")
+        try:
+            expected = await self.service.peek(token)
+            context = await authorize_protected_action(request, action="agent:chat", resource_name=expected.agent_id)
+            if expected.channel != "web" or (expected.user_id, expected.tenant_id) != (
+                context.user_id,
+                context.tenant_id,
+            ):
+                raise web.HTTPForbidden(reason="Access denied")
+            payload = await self.service.consume(token)
+            if payload != expected:
+                raise web.HTTPForbidden(reason="Access denied")
+        except DeepLinkExpiredError:
+            return web.json_response({"status": "expired", "detail": _EXPIRED_MESSAGE}, status=410)
+
+        gate = ToolGate(request, context)
+        with protected_dispatch(context, gate):
+            body, status = await self._inject(payload, context)
+            if gate.denial is not None:
+                raise gate.denial
+            if protected_turn_denied():
+                raise web.HTTPForbidden(reason="Access denied")
         return web.json_response(body, status=status)
 
 

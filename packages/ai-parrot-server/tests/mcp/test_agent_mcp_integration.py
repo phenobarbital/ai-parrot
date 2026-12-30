@@ -189,12 +189,15 @@ class TestAgentMCPIntegration:
 
             # 2. Mock introspection (TASK-2610: navigator-auth is not
             # reachable from CI — mock the introspection leg).
+            granted = {"scope": "mcp:access read write"}
+
             async def fake_get_token_info(self, token):
                 return {
                     "active": True,
                     "sub": "oauth-user",
+                    "client_id": "claude-client",
                     "aud": ["https://h/mcp/agents/finance"],
-                    "scope": "mcp:access",
+                    "scope": granted["scope"],
                 }
 
             monkeypatch.setattr(ExternalOAuthValidator, "get_token_info", fake_get_token_info)
@@ -214,6 +217,17 @@ class TestAgentMCPIntegration:
                 )
             ).json()
             assert called["result"]["isError"] is False
+
+            # A delegated token without the read/write scopes lists and runs nothing.
+            granted["scope"] = "mcp:access"
+            r = await client.post("/mcp/agents/finance", json=_INIT_REQ, headers=headers)
+            assert r.status == 200
+            listed = await (await client.post("/mcp/agents/finance", json=_LIST_REQ, headers=headers)).json()
+            assert listed["result"]["tools"] == []
+            refused = await (
+                await client.post("/mcp/agents/finance", json=_call_req("forecast", {"q": "x"}), headers=headers)
+            ).json()
+            assert "error" in refused or refused["result"]["isError"] is True
         finally:
             await client.close()
 
@@ -255,6 +269,7 @@ class TestAgentMCPIntegration:
             return {
                 "active": True,
                 "sub": "oauth-user",
+                "client_id": "claude-client",
                 "aud": ["https://h/mcp/agents/finance"],
                 "scope": "mcp:access",
             }

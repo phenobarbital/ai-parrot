@@ -6,16 +6,12 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from parrot.handlers.scope import SUPERUSER_GROUP  # noqa: F401 — re-exported by this package
+
 try:
     from navigator_auth.conf import AUTH_SESSION_OBJECT
 except ImportError:  # pragma: no cover — navigator-auth always installed in prod
     AUTH_SESSION_OBJECT = "userinfo"
-
-# Superuser/admin group convention — mirrors
-# navigator_auth.decorators.SUPERUSER_GROUP / `_check_superuser` (private
-# helpers in that module; the check is small enough to replicate here
-# rather than reach into navigator_auth internals).
-SUPERUSER_GROUP = "superuser"
 
 # Studio agent/asset slug convention — same regex as
 # handlers/bots.py `_AGENT_SLUG_RE` (:85).

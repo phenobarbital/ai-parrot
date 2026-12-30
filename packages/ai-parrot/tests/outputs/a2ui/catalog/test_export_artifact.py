@@ -46,7 +46,7 @@ def test_artifact_validates_and_carries_the_version():
     schema = load_spec("catalog_definition")
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls(schema, registry=schema_registry()).validate(document)
-    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.9.0"
+    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.10.0"
 
 
 def test_lock_is_consistent_with_the_artifact():
@@ -417,7 +417,8 @@ def test_single_release_opens_five_gates():
 
     five = {ix.MAP_PARITY, ix.REPORT_PARITY, ix.DASHBOARD_PARITY, ix.THERMOMETER_TARGETS, ix.CATEGORY_TILES}
     assert five <= ix.ENABLED_FEATURES
-    assert PARROT_CATALOG_VERSION == "1.9.0"
+    # opened in 1.9.0; later minors keep them open
+    assert tuple(map(int, PARROT_CATALOG_VERSION.split("."))) >= (1, 9, 0)
     artifact, lock = export.render_artifact()
     assert artifact == ARTIFACT.read_text(encoding="utf-8")
     assert lock == LOCK.read_text(encoding="utf-8")
@@ -441,3 +442,23 @@ def test_single_release_opens_five_gates():
     for name in ("label", "category_order", "neutral_values", "intensity_field", "marker_shape", "toggle", "visible",
                  "aggregate", "tone", "split_fields", "split_domain"):
         assert name in layer_description, name
+
+
+def test_release_1_10_opens_section_card_gates():
+    """FEAT-1095: 1.10.0 opens the five section-card gates together; the committed artifact carries them."""
+    from parrot.outputs.a2ui.catalog import export
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+
+    five = {ix.SECTION_CARDS, ix.HEAD_ICON, ix.HEAD_META, ix.LEDGER_SHARE_TOTAL, ix.SPLIT_CLICK}
+    assert five <= ix.ENABLED_FEATURES
+    assert PARROT_CATALOG_VERSION == "1.10.0"
+    artifact, lock = export.render_artifact()
+    assert artifact == ARTIFACT.read_text(encoding="utf-8")
+    assert lock == LOCK.read_text(encoding="utf-8")
+    components = json.loads(artifact)["components"]
+    assert {"title", "icon", "meta", "children"} <= set(components["Section"]["properties"])
+    for name in ("Chart", "DataTable", "InfoCard"):
+        assert {"icon", "meta"} <= set(components[name]["properties"]), name
+    table = json.dumps(components["DataTable"])
+    assert '"shareOf"' in table and '"totalLabel"' in table
+    assert '"pointClick"' in json.dumps(components["Chart"])

@@ -21,6 +21,7 @@ from parrot.models.outputs import StructuredChartConfig
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
 from parrot.outputs.a2ui.catalog.parrot._derive import derive_schema
+from parrot.outputs.a2ui.catalog.parrot._head import head_props_schema
 from parrot.outputs.a2ui.catalog.parrot._interactions import DRILL_SCHEMA, interactions_schema
 from parrot.outputs.a2ui.models import Component
 
@@ -35,6 +36,8 @@ CHART_SCHEMA: dict[str, Any] = derive_schema(
 CHART_SCHEMA["properties"]["interactions"] = interactions_schema("Chart", enabled_only=False)
 # FEAT-983 D1: `drill` is catalog-only like `interactions`; offered_schema pops it while the gate is closed.
 CHART_SCHEMA["properties"]["drill"] = DRILL_SCHEMA
+# FEAT-1095: head icon chip + data-driven head note (presentation-only, hand-added; gated in offered_schema).
+CHART_SCHEMA["properties"].update(head_props_schema())
 
 CHART_INSTRUCTIONS = (
     "Use Chart to visualize numeric series over a categorical/temporal axis. "
@@ -77,6 +80,11 @@ CHART_INSTRUCTIONS = (
     "⟦category-tiles| `variant: 'tiles'`: one tile per x with the sum of y, `iconMap` {value: 'prefix:name'}, "
     "`defaultIcon`, `totalTile` (true or a label); tiles emit `pointClick` (e.g. openOverlay with the people list), the "
     "one variant exempt from the no-`variant` click rule.⟧"
+    "⟦head-icon|`icon` ('prefix:name', e.g. 'tabler:map-pin'): icon chip next to the title.⟧"
+    "⟦head-meta|`meta` {template, aggregate?}: note next to the title filled from the rows, e.g. "
+    "{template: '{value} stores', aggregate: {column: 'stores', fn: 'sum'}}; placeholders {value} {rows} {shown}.⟧"
+    "⟦split-click|`variant: 'split'` emits `pointClick` per segment (category = segment label); the `split` variant is "
+    "exempt from the no-`variant` click rule.⟧"
     "⟦cross-filter|`interactions` takes `pointClick` and `blankClick`; they are emitted only by bar, horizontalBar, "
     "line, area, pie, donut and scatter with no `variant` (never gauge, funnel, waterfall, heatmap, "
     "treemap, radar, map) and `type` must be a literal. With `stacked` pointClick fires for the clicked "

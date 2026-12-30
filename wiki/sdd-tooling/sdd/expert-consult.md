@@ -28,16 +28,18 @@ parrot sdd experts promote CONTRIBUTION FINDING_ID
    client that makes no model call. A failing stage or expert is logged and skipped.
 3. Parses each expert's answer as a JSON array of findings (fenced JSON accepted); unparseable text becomes a single
    `info` finding holding the raw text.
-4. Writes one `Contribution` per expert: `sdd/state/<FEAT-ID>/contributions/<expert>.json`, or
-   `sdd/state/.contributions/<doc-slug>/<expert>.json` when no `--feature` is given.
+4. Writes one `<expert>.json` contribution per expert in a fresh run directory. The directory is
+   `<FEAT-ID>/contributions/<run-id>/` when `--feature` is supplied and
+   `.contributions/<doc-slug>/<run-id>/` otherwise. Both are relative to the primary checkout's shared
+   `.parrot/research/` directory.
 
 `--feature` must look like `FEAT-<number>` (it becomes a directory name); anything else is a usage error. Apart from that,
 consult never fails the SDD flow: any error while consulting is logged and reported as one `Expert consult skipped: ...` line
 with exit code 0. The document is passed to the experts as escaped data inside a `<document>` wrapper, so text in it cannot close the
 wrapper.
 
-Each contribution stores the SHA-256 of the document; any contribution in the directory made for a different digest is
-marked `stale: true`.
+Each contribution stores the SHA-256 of the document. Within the current run directory, any contribution made
+for a different digest is marked `stale: true`.
 
 ### Finding
 
@@ -56,8 +58,11 @@ built first (`wikitoolkit build`); the decision then goes through the normal dec
 ## In the SDD commands
 
 `/sdd-proposal` and `/sdd-spec` carry an optional, non-blocking **Consult experts** step (and their twins under
-`.agents/skills/` and `.agent/workflows/`). `/sdd-spec` also promotes `sdd/state/.contributions/<doc-slug>/` to
-`sdd/state/<FEAT-ID>/contributions/` once the feature id is known, without overwriting an existing directory.
+`.agents/skills/` and `.agent/workflows/`). Triage only the contribution files returned by the current
+`experts consult` invocation. Once the feature ID is known, move only that run from
+`.contributions/<doc-slug>/<run-id>/` to `<FEAT-ID>/contributions/<run-id>/` within the shared research directory.
+Use a no-replace move. On collision or failure, warn, preserve the original run, and leave the destination untouched.
+Skip the move for empty results or a run already scoped to a feature.
 
 ## Related
 

@@ -60,6 +60,12 @@ ENABLED_FEATURES: frozenset[str] = frozenset(
         "dashboard-parity",
         "thermometer-targets",
         "category-tiles",
+        # parrot-catalog 1.10.0 opens the five FEAT-1095 gates after navigator-svelte renders them.
+        "section-cards",
+        "head-icon",
+        "head-meta",
+        "ledger-share-total",
+        "split-click",
     }
 )
 
@@ -104,6 +110,11 @@ CATEGORY_TILES: Final[str] = "category-tiles"
 CATEGORY_TILE_PROPS: Final[tuple[str, ...]] = ("iconMap", "defaultIcon", "totalTile")
 #: FEAT-1091: the Chart variants offered only while ``category-tiles`` is open.
 CATEGORY_TILE_VARIANTS: Final[tuple[str, ...]] = ("tiles",)
+#: FEAT-1095: head icon chip / data-driven head note on titled components (closed until navigator-svelte renders them).
+HEAD_ICON: Final[str] = "head-icon"
+HEAD_META: Final[str] = "head-meta"
+#: components that carry the head props.
+HEAD_PROP_COMPONENTS: Final[tuple[str, ...]] = ("Chart", "DataTable", "InfoCard", "Section")
 #: FEAT-984 D2: pivot props offered only while ``micro-charts`` is open.
 MICRO_PIVOT_PROPS: Final[tuple[str, ...]] = ("sort", "mutedRows")
 #: FEAT-985 D11: Map styling, layer control, filterable regions (closed until navigator-svelte FEAT-1099 renders them;
@@ -142,7 +153,10 @@ _DASHBOARD_OVERLAY_ARGS: Final[tuple[str, ...]] = ("subtitle", "size")
 #: FEAT-985 D15: the MapLayer props ``dashboard-parity`` hides.
 _DASHBOARD_LAYER_PROPS: Final[tuple[str, ...]] = ("tone", "splitFields", "splitDomain")
 #: FEAT-985 D16/M10: components hidden as a whole (export, guide, validation) while their gate is closed.
-GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY}
+SECTION_CARDS: Final[str] = "section-cards"
+LEDGER_SHARE_TOTAL: Final[str] = "ledger-share-total"
+SPLIT_CLICK: Final[str] = "split-click"
+GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY, "Section": SECTION_CARDS}
 
 
 def component_offered(name: str) -> bool:
@@ -557,6 +571,10 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
     if component == "Chart" and not _gate_open(THERMOMETER_TARGETS):
         for name in THERMOMETER_TARGET_PROPS:
             props.pop(name, None)
+    if component in HEAD_PROP_COMPONENTS and not _gate_open(HEAD_ICON):
+        props.pop("icon", None)
+    if component in HEAD_PROP_COMPONENTS and not _gate_open(HEAD_META):
+        props.pop("meta", None)
     if component == "Chart" and not _gate_open(CATEGORY_TILES):
         _drop_enum_values(props.get("variant"), CATEGORY_TILE_VARIANTS)
         for name in CATEGORY_TILE_PROPS:
@@ -578,6 +596,10 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         column = out.get("$defs", {}).get("TableColumn", {})
         if isinstance(column.get("properties"), dict):
             column["properties"].pop("dateFormat", None)
+    if component == "DataTable" and not _gate_open(LEDGER_SHARE_TOTAL):
+        column = out.get("$defs", {}).get("TableColumn", {})
+        if isinstance(column.get("properties"), dict):
+            column["properties"].pop("shareOf", None)
     if component == "DataTable" and GROUPED_INTERACTIONS not in ENABLED_FEATURES:
         formats = props.get("formats")
         branches = formats.get("additionalProperties", {}).get("oneOf") if isinstance(formats, dict) else None

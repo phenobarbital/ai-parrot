@@ -402,7 +402,7 @@ from parrot.knowledge.bookstore.helix_projection import BookstoreHelixProjection
 
 ### Module 2: docker/helixdb, Makefile, docs, two-writer spike
 
-- **Path**: `docker/helixdb/{Dockerfile,docker-compose.yml,README.md}` (new); `Makefile` (`:920`, `:1097`); `docs/wiki/cheatsheet.md` (`:43`); `docs/wiki/helixdb.md` (new); `sdd/state/FEAT-670/spike-embedded-two-writers.md` (new)
+- **Path**: `docker/helixdb/{Dockerfile,docker-compose.yml,README.md}` (new); `Makefile` (`:920`, `:1097`); `docs/wiki/cheatsheet.md` (`:43`); `docs/wiki/helixdb.md` (new); local spike note `.parrot/research/FEAT-670/spike-embedded-two-writers.md` (new)
 - **Responsibility**: the local/shared server stack and operator docs; the embedded two-writer spike (resolved Q4, wording only).
 - **Depends on**: none (M1 for the smoke test only)
 - **Interface Skeleton** (file contracts):
@@ -425,7 +425,7 @@ from parrot.knowledge.bookstore.helix_projection import BookstoreHelixProjection
   # Makefile:1097 — help line added next to docker-whatsapp-bridge
   ```
   README sections (fixed): Start · Env vars (`HELIXDB_URL`, `HELIXDB_API_KEY`, `HELIXDB_IMAGE_TAG`, `HELIXDB_PORT`) · Persistence · **Upgrading (one-way index storage version; backup first)** with the `docker run --rm -v parrot-helixdb-data:/data -v "$PWD":/backup alpine tar czf /backup/helixdb-<date>.tgz -C /data .` command · Troubleshooting (`/healthz`, `/readyz`, uid 65532 on bind mounts).
-  Spike output: `sdd/state/FEAT-670/spike-embedded-two-writers.md` with the exact exception class/message observed when two processes open the same `Disk` writer; feeds the guard message in M3 and the docs.
+  Spike note (local, never staged): `.parrot/research/FEAT-670/spike-embedded-two-writers.md`; the Completion Note of TASK-4375 records the exact exception class/message observed when two processes open the same `Disk` writer; feeds the guard message in M3 and the docs.
 
 ### Module 3: `HelixWikiStore` + `SourceCollectionManager` backend
 
@@ -996,7 +996,7 @@ def helix_live_settings():
 - [ ] **AC10** Vector indexes are created lazily per dimension; a query vector with no matching index returns `[]` with a warning, never an exception (M1/M3).
 - [ ] **AC11** `search_fts` clamps `limit` to 800 and `search_text` to `body_max_chars`; a HelixDB admission rejection surfaces as `HelixWriteRejected` naming the key (M3).
 - [ ] **AC12** `docker/helixdb/docker-compose.yml` uses `${HELIXDB_IMAGE_TAG:-v0.0.12}`, a named volume at `HELIX_DATA_DIR`, a `/readyz` healthcheck; `make docker-helixdb` exists; there is **no** embedded Makefile target; README has the backup-before-upgrade section (M2).
-- [ ] **AC13** `sdd/state/FEAT-670/spike-embedded-two-writers.md` records the observed error class, and `helix_mode=embedded` is refused while `wiki.lock` is held, with a message pointing to server mode (M2/M3).
+- [ ] **AC13** The Completion Note of TASK-4375 records the observed error class, and `helix_mode=embedded` is refused while `wiki.lock` is held, with a message pointing to server mode (M2/M3).
 - [ ] **AC14** Extras `helixdb` and `helixdb-embedded` exist; root `dev` group installs both wheels; `ruff check` passes with `TID251` exempted **only** for `parrot/knowledge/helix/client.py`; no sync `helixdb.Client` is used anywhere (M1).
 - [ ] **AC15** CI (`uv sync --all-packages`) runs the embedded unit tier; live tests are `-m live` and skip without `HELIXDB_URL` (M11).
 - [ ] **AC16** No file under `wiki/arango_store.py`, `graphindex/persist_arango.py` (FEAT-540's name for the ArangoDB persistence), `ontology/graph_store.py` or `docker/arango/` changes; no deprecation warning mentions ArangoDB (Q8).
@@ -1208,7 +1208,6 @@ Verified against: `246f1bb6d` (dev, 2026-10-14); the v0.4 rows (M8a, M12) agains
 | `Makefile` | MODIFY | `	@echo "    docker-whatsapp-bridge   - Build and run in Docker"` | `Makefile:1097` | 1 |
 | `docs/wiki/cheatsheet.md` | MODIFY | `wikitoolkit build --backend arangodb # plano compartido en ArangoDB` | `cheatsheet.md:43` | 1 |
 | `docs/wiki/helixdb.md` | CREATE | — | — | — |
-| `sdd/state/FEAT-670/spike-embedded-two-writers.md` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/helix_store.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/helix_sources.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/store.py` | MODIFY | built-in `WikiBackendSpec` table (FEAT-540 M7) — one `"helixdb"` row after the `"postgres"` row | (unverified — created by FEAT-540; check before use) | — |
@@ -1375,7 +1374,7 @@ Verified against: `246f1bb6d` (dev, 2026-10-14); the v0.4 rows (M8a, M12) agains
 ## 9. Design Research Cross-Check
 
 > Model: `gpt-5.6-luna` (codex-cli 0.160.0, reasoning high, 2m37s) · Status: completed
-> · Transcript: `sdd/state/FEAT-670/design_research/` (brief = brainstorm sections + 28 code paths only; no spec text)
+> · Transcript (local, not published): `.parrot/research/FEAT-670/design_research/` (brief = brainstorm sections + 28 code paths only; no spec text)
 > Reviewer summary: "The main risks are not the Helix data mapping itself, but incomplete backend seams, leaky existing contracts, and projection consistency." Every `affected_paths` entry passed containment + `test -e`; every factual claim was re-read in the source before disposition.
 
 | # | Suggestion (kind) | Disposition | Reason | Landed in |

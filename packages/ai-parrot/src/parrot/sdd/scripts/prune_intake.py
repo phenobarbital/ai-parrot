@@ -1,10 +1,10 @@
 """``prune_intake.py`` — prune stale /sdd-spec intake staging (FEAT-577).
 
-Staged intake runs live under ``sdd/state/.intake/<slug>-<RUN_ID>/`` (git-ignored).
+Staged intake runs live under the primary checkout's ``.parrot/research/.intake/``.
 A git hook (installed by ``scripts/sdd/install_hooks.py``) calls this with
 ``--daily --apply`` on checkout/merge/commit; ``--daily`` lets it run at most once
 per 24 h. Dry-run by default; only direct, non-symlink child directories of a
-root that resolves to ``.../sdd/state/.intake`` are ever deleted.
+validated primary intake directory are ever deleted.
 """
 
 from __future__ import annotations
@@ -20,9 +20,10 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from parrot.sdd.scripts.worktree_environment import _directory_components_valid, repository_paths, research_root
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_ROOT: Path = Path("sdd/state/.intake")
 DEFAULT_MAX_AGE_DAYS: int = 10
 DAILY_INTERVAL: timedelta = timedelta(hours=24)
 STAMP_NAME: str = "sdd-intake-prune.stamp"
@@ -38,25 +39,42 @@ class StaleIntake(BaseModel):
 
 def _repo_root() -> Path | None:
     """Resolved top-level directory of the current git work tree, or None outside a repo."""
-    result = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=False)
+    try:
+        result = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=False)
+    except OSError:
+        return None
     if result.returncode != 0:
         return None
     return Path(result.stdout.strip()).resolve()
 
 
 def _check_root(root: Path, repo_root: Path | None = None) -> Path:
-    """Return the resolved root, or raise ValueError when it is not an intake staging root inside a repo.
+    """Require the exact primary intake directory or raise ValueError."""
+    try:
+        checkout, git_dir = repository_paths(repo_root if repo_root is not None else Path.cwd())
+        if git_dir is None:
+            raise ValueError("refusing to prune without live Git metadata")
+        # A marker that points to a directory is insufficient on its own.
+        git = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+            cwd=checkout,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if git.returncode != 0 or git.stdout.splitlines() != [str(checkout), str(git_dir)]:
+            raise ValueError("refusing to prune without live Git metadata")
 
-    ``repo_root`` defaults to the current git work tree's top level (via ``_repo_root()``);
-    callers may pass it explicitly (e.g. tests pinning a synthetic repo boundary).
-    """
-    resolved = root.resolve()
-    if resolved.parts[-3:] != ("sdd", "state", ".intake"):
-        raise ValueError(f"refusing to prune outside sdd/state/.intake: {root}")
-    repo_root = repo_root.resolve() if repo_root is not None else _repo_root()
-    if repo_root is None or not (resolved == repo_root or resolved.is_relative_to(repo_root)):
-        raise ValueError(f"refusing to prune a root outside the repository: {root}")
-    return resolved
+        expected = research_root(checkout) / ".intake"
+        if (
+            root.absolute() != expected
+            or not _directory_components_valid(git_dir.parent, expected, allow_missing=True)
+            or root.resolve() != expected
+        ):
+            raise ValueError(f"refusing to prune outside the primary intake directory: {root}")
+        return expected
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"unable to validate the intake directory: {root}") from exc
 
 
 def run_age(run_dir: Path, now: datetime) -> tuple[timedelta, str]:
@@ -82,9 +100,9 @@ def find_stale(
     repo_root: Path | None = None,
 ) -> list[StaleIntake]:
     """Direct child dirs of ``root`` (no symlinks) older than ``max_age_days``. Missing root → []."""
-    if not root.exists():
-        return []
     resolved = _check_root(root, repo_root)
+    if not resolved.exists():
+        return []
     now = now or datetime.now(timezone.utc)
     max_age = timedelta(days=max_age_days)
     stale: list[StaleIntake] = []
@@ -107,10 +125,10 @@ def prune(
 ) -> list[StaleIntake]:
     """Return the stale runs; delete them only when ``apply``. Raises ValueError for an unsafe root."""
     stale = find_stale(root, max_age_days, now, repo_root)
-    if apply and root.exists():
-        resolved_root = _check_root(root, repo_root)
+    if apply:
         for run in stale:
-            if run.path.parent != resolved_root or run.path.is_symlink():
+            resolved_root = _check_root(root, repo_root)
+            if run.path.parent != resolved_root or not _directory_components_valid(resolved_root, run.path):
                 continue
             shutil.rmtree(run.path)
             logger.info("pruned %s", run.path)
@@ -142,7 +160,7 @@ def claim_daily_slot(stamp: Path, now: datetime | None = None) -> bool:
 def main(argv: list[str] | None = None) -> int:
     """CLI: --root, --older-than-days (default 10), --apply, --daily, --stamp. Exit 0; 2 on an unsafe root."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    parser.add_argument("--root", type=Path, default=None, help="intake directory (default: primary checkout)")
     parser.add_argument("--older-than-days", type=int, default=DEFAULT_MAX_AGE_DAYS)
     parser.add_argument("--apply", action="store_true", help="delete (default: dry-run)")
     parser.add_argument("--daily", action="store_true", help="run at most once per 24 h (git hook mode)")
@@ -150,12 +168,19 @@ def main(argv: list[str] | None = None) -> int:
         "--stamp", type=Path, default=None, help="daily stamp file (default: <git-common-dir>/" + STAMP_NAME + ")"
     )
     args = parser.parse_args(argv)
-    if args.daily:
-        stamp = args.stamp or default_stamp()
-        if stamp is None or not claim_daily_slot(stamp):
-            return 0
     try:
-        stale = prune(args.root, args.older_than_days, apply=args.apply)
+        repo_root = _repo_root()
+        if repo_root is None:
+            raise ValueError("refusing to prune without live Git metadata")
+        root = args.root if args.root is not None else research_root(repo_root) / ".intake"
+        root = _check_root(root, repo_root)
+        if not root.exists():
+            return 0
+        if args.daily:
+            stamp = args.stamp or default_stamp()
+            if stamp is None or not claim_daily_slot(stamp):
+                return 0
+        stale = prune(root, args.older_than_days, apply=args.apply, repo_root=repo_root)
     except ValueError as exc:
         print(str(exc))  # noqa: T201 - CLI output
         return 2

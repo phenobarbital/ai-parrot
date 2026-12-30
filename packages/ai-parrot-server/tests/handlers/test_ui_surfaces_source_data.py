@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiohttp import web
 from parrot.auth.exceptions import AuthorizationRequired
 from parrot.handlers.models.ui_surfaces import SurfaceVisibility
 from parrot.handlers.ui_surfaces_scope import SurfaceScope
@@ -13,7 +14,7 @@ from parrot.outputs.a2ui.linked.service import LinkedGuardRequired, SourceFetchO
 
 from .test_ui_surfaces_linked_handler import _app, _decode, _handler, _linked_service, _make_record, _post, _store
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("surface_authorization")]
 
 PATH = "/api/v1/ui/surfaces/surface-1/sources/activity/data"
 
@@ -207,3 +208,18 @@ async def test_source_data_static_key_404(key, monkeypatch):
 
     assert response.status == 404
     assert guard.calls == []
+
+
+async def test_signed_in_caller_without_agent_chat_is_refused_before_any_fetch(monkeypatch):
+    """The stored agent's policy applies to source data, not only to refresh."""
+
+    async def deny(request, *, action, resource_name):
+        raise web.HTTPForbidden(reason="Access denied")
+
+    monkeypatch.setattr("parrot.handlers.ui_surfaces.authorize_protected_action", deny)
+    service = _service()
+
+    with pytest.raises(web.HTTPForbidden):
+        await _post(_request(service=service, body={}))
+
+    service.fetch_source.assert_not_awaited()

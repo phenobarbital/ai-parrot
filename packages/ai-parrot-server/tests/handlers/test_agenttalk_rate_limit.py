@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from parrot.auth.permission import build_principal_context
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
@@ -25,6 +26,7 @@ def _handler(*, data: dict[str, Any] | None = None, match_info: dict[str, Any] |
     )
     handler.query_parameters = Mock(return_value={})
     handler._check_pbac_agent_access = AsyncMock(return_value=None)
+    handler._turn_context = build_principal_context("trusted-user", channel="http", tenant_id="acme")
     handler.handle_upload = AsyncMock(return_value=({}, data if data is not None else {"query": "hello"}))
     handler._get_user_session = AsyncMock(return_value=("trusted-user", "session"))
     handler._resolve_bot = AsyncMock(return_value=(web.Response(status=202), False))
@@ -140,7 +142,7 @@ async def test_http_success_and_uncovered_methods_unchanged(monkeypatch: pytest.
         """Return the pre-existing downstream response without altering its format."""
         return response
 
-    handler._resolve_bot = AsyncMock(return_value=(Mock(), False))
+    handler._resolve_bot = AsyncMock(return_value=(Mock(hitl_journal=None), False))
     handler._run_agent_request = Mock(return_value=continuation())
     assert await unwrap(AgentTalk.post)(handler) is response
     assert response.headers["X-Agent-Format"] == "chunked"

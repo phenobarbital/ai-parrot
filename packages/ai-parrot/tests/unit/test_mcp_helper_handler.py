@@ -1,10 +1,12 @@
 """Unit tests for parrot.handlers.mcp_helper — MCPHelperHandler endpoints."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
+from navigator_session.conf import SESSION_OBJECT
 
 from parrot.handlers.mcp_helper import (
     MCPActiveHandler,
@@ -27,11 +29,31 @@ def _make_mock_request(
 ) -> MagicMock:
     """Build a lightweight mock aiohttp Request."""
     req = MagicMock()
+    req.user = None
+    req.get.return_value = None
     req.method = method
     req.match_info = match_info or {"agent_id": "test-agent"}
     req.json = AsyncMock(return_value=body or {})
     req.session = session or {}
+    resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(user_id="test-user-42", tenant=None)))
+    evaluator = SimpleNamespace(filter_resources=lambda context, kind, names, action: SimpleNamespace(allowed=names))
+    req.app = {"scope_resolver": resolver, "abac": SimpleNamespace(evaluator=evaluator)}
     return req
+
+
+@pytest.fixture(autouse=True)
+def _grant_access():
+    """Simulate Navigator identity and PDP admission; denials are covered by the integration tests."""
+    with (
+        patch(
+            "parrot.handlers.mcp_helper.authorize_protected_action",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(user_id="test-user-42", tenant_id=None),
+        ),
+        patch("parrot.handlers.mcp_helper.filter_protected_resources", new_callable=AsyncMock),
+        patch("parrot.handlers.mcp_helper.build_eval_context", new_callable=AsyncMock, return_value=object()),
+    ):
+        yield
 
 
 def _make_handler(
@@ -43,8 +65,11 @@ def _make_handler(
     # Use object() base so __getattr__ returns None rather than Mock
     handler = MagicMock()
     handler.request = request
-    # Use a real dict so _get_user_id_from_handler can call .get()
-    handler._session = session_data if session_data is not None else {"user_id": "test-user-42"}
+    handler.session = session_data if session_data is not None else {"user_id": "test-user-42"}
+    request.get.side_effect = lambda key, default=None: {
+        SESSION_OBJECT: handler.session,
+        "authenticated": True,
+    }.get(key, default)
     # json_response and error delegate to web.Response for unit tests
     handler.json_response = lambda data, status=200: web.Response(
         status=status, text=str(data), content_type="application/json"
@@ -248,6 +273,7 @@ class TestMCPHelperHandlerPost:
         handler = _make_handler(MCPHelperHandler, req)
 
         mock_config = MagicMock()
+        mock_config.name = "perplexity"
         mock_factory_fn = MagicMock(return_value=mock_config)
         patched_map = dict(get_factory_map())
         patched_map["perplexity"] = mock_factory_fn
@@ -282,7 +308,9 @@ class TestMCPHelperHandlerPost:
         )
         handler = _make_handler(MCPHelperHandler, req)
 
-        mock_factory_fn = MagicMock(return_value=MagicMock())
+        mock_config = MagicMock()
+        mock_config.name = "perplexity"
+        mock_factory_fn = MagicMock(return_value=mock_config)
         patched_map = {"perplexity": mock_factory_fn}
 
         with (
@@ -313,7 +341,9 @@ class TestMCPHelperHandlerPost:
         )
         handler = _make_handler(MCPHelperHandler, req)
 
-        mock_factory_fn = MagicMock(return_value=MagicMock())
+        mock_config = MagicMock()
+        mock_config.name = "perplexity"
+        mock_factory_fn = MagicMock(return_value=mock_config)
         patched_map = {"perplexity": mock_factory_fn}
 
         with (
@@ -352,6 +382,10 @@ class TestMCPActiveHandlerGet:
         with patch("parrot.handlers.mcp_helper._get_tool_manager", new_callable=AsyncMock) as mock_tm:
             mock_tool_manager = MagicMock()
             mock_tool_manager.list_mcp_servers.return_value = ["perplexity", "fireflies"]
+            resolved = await req.app["scope_resolver"].resolve(req)
+            config = MagicMock()
+            config._activator_tenant = resolved.tenant
+            mock_tool_manager.get_mcp_config.return_value = config
             mock_tm.return_value = mock_tool_manager
 
             response = await MCPActiveHandler.get(handler)

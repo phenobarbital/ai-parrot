@@ -62,6 +62,7 @@ from parrot.core.events.lifecycle.events import (
 from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
 from parrot.observability.cost import last_call_cost as _last_call_cost
 from ..tools.ambient_context import bind_ambient_permission_context, scoped_permission_context
+from ..tools.manager import protected_turn_denied
 from ..tools.sources import bind_tool_sources, merge_source_documents, reset_tool_sources
 from .internal_call import in_internal_llm_call
 from parrot.observability.context import (
@@ -347,6 +348,8 @@ class BaseBot(AbstractBot):
             question: The user question of this turn.
             response_text: The persisted assistant text, or ``None``.
         """
+        if protected_turn_denied():
+            return
         unit = asyncio.ensure_future(
             self._complete_agent_memory_unit(scope=scope, question=question, response_text=response_text)
         )

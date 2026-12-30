@@ -1,0 +1,7 @@
+{
+  "identity": "scheduler-manager-fixes",
+  "issue_type": "Improvement",
+  "namespace": "spec",
+  "project": "NAV",
+  "source": "sdd/specs/scheduler-manager-fixes.spec.md"
+}

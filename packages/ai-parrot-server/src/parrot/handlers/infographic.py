@@ -21,7 +21,6 @@ from datetime import datetime, timezone
 from aiohttp import web
 from navconfig.logging import logging
 from navigator_auth.decorators import is_authenticated, user_session
-from navigator_session import get_session
 from pydantic import ValidationError
 
 from .agent import AgentTalk
@@ -47,6 +46,8 @@ from ..helpers.infographics import (
     register_theme,
 )
 from ..conf import INFOGRAPHIC_RENDER_TEMPLATE_DIRS
+from parrot.handlers.navigator_access import ToolGate, authorize_protected_action
+from parrot.tools.manager import protected_dispatch
 
 if TYPE_CHECKING:
     from ..tools.infographic_toolkit import InfographicToolkit
@@ -74,6 +75,11 @@ _GENERATE_RESERVED_KEYS = frozenset(
         "persist_turn",
     }
 )
+
+
+#: PDP resource name of the operations that act on no agent (bot-less render, template and theme
+#: registration). The PBAC helper refuses "*"; an ``agent:*`` policy still matches this name.
+_SERVICE_RESOURCE = "infographic_service"
 
 
 @is_authenticated()
@@ -186,6 +192,15 @@ class InfographicTalk(AgentTalk):
         if pbac_denied is not None:
             return pbac_denied
 
+        gate = ToolGate(self.request, getattr(self, "_turn_context", None))
+        with protected_dispatch(gate.context, gate):
+            response = await self._generate(agent_id)
+        if gate.denial is not None and not getattr(response, "prepared", False):
+            return self.json_response({"error": "Tool execution was not authorized"}, status=gate.denial_status)
+        return response
+
+    async def _generate(self, agent_id: str) -> web.Response:
+        """Run the admitted infographic turn with tool dispatch protected."""
         try:
             data = await self.request.json()
         except Exception:
@@ -366,12 +381,11 @@ class InfographicTalk(AgentTalk):
         """
         # PBAC gate BEFORE decoding — same existing action/decorator the LLM
         # generation path already uses (spec's resolution: "no NEW auth
-        # scheme" — this reuses "agent:chat", scoped "*" since there is no
+        # scheme" — this reuses "agent:chat" on _SERVICE_RESOURCE since there is no
         # per-agent id here, matching the templates/themes register pattern
-        # at _handle_templates_register/_handle_themes_register). Fails
-        # open (returns None) when PBAC isn't configured, same as every
-        # other action on this handler.
-        pbac_denied = await self._check_pbac_agent_access(agent_id="*", action="agent:chat")
+        # at _handle_templates_register/_handle_themes_register). A
+        # missing or failing PDP denies, same as every other action here.
+        pbac_denied = await self._check_pbac_agent_access(agent_id=_SERVICE_RESOURCE, action="agent:chat")
         if pbac_denied is not None:
             return pbac_denied
 
@@ -484,7 +498,7 @@ class InfographicTalk(AgentTalk):
         # endpoint's spec-mandated 50 MB ceiling at the right granularity.
         return await parse_json_render_request(self.request)
 
-    async def _resolve_render_attribution(self, parsed: RenderRequest):
+    async def _resolve_render_attribution(self, parsed: RenderRequest) -> tuple[str, str, str]:
         """Resolve ``(user_id, agent_id, session_id)`` attribution for a render.
 
         ``user_id`` comes ONLY from the authenticated session (never the
@@ -497,14 +511,7 @@ class InfographicTalk(AgentTalk):
         Returns:
             The resolved ``(user_id, agent_id, session_id)`` tuple.
         """
-        user_id = None
-        try:
-            request_session = self.request.session or await get_session(self.request)
-            if request_session:
-                user_id = request_session.get("user_id")
-        except AttributeError:
-            pass
-        user_id = user_id or "_anon"
+        user_id = self._turn_context.user_id
         agent_id = parsed.agent_id or "_anon"
         session_id = parsed.session_id or uuid.uuid4().hex
         return str(user_id), str(agent_id), str(session_id)
@@ -589,11 +596,20 @@ class InfographicTalk(AgentTalk):
         Returns:
             ``202`` JSON response with ``{"job_id": ...}``.
         """
+        context = self._turn_context
+        resource = parsed.agent_id or _SERVICE_RESOURCE
+        if resource != _SERVICE_RESOURCE:
+            current = await authorize_protected_action(self.request, action="agent:chat", resource_name=resource)
+            if (current.user_id, current.tenant_id) != (context.user_id, context.tenant_id):
+                raise web.HTTPForbidden(reason="Access denied")
         job_store = self._get_render_job_store()
         job_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc)
         job = RenderJob(
             job_id=job_id,
+            owner_id=context.user_id,
+            tenant_id=context.tenant_id,
+            resource_name=resource,
             status="pending",
             created_at=now.isoformat(),
             deadline=now.isoformat(),  # placeholder — job_store.create() stamps the real one
@@ -679,11 +695,23 @@ class InfographicTalk(AgentTalk):
             ``200`` with the ``RenderJob`` state, or ``404`` when
             unknown/expired.
         """
+        context = await authorize_protected_action(self.request, action="agent:chat", resource_name=_SERVICE_RESOURCE)
         job_store = self._get_render_job_store()
-        job = await job_store.get(job_id)
-        if job is None:
-            return self.error(f"Unknown or expired job '{job_id}'.", status=404)
-        return self.json_response(job.model_dump())
+        job = await job_store.peek(job_id)
+        if (
+            job is None
+            or not job.resource_name
+            or (job.owner_id, job.tenant_id) != (context.user_id, context.tenant_id)
+        ):
+            raise web.HTTPNotFound(reason="Unknown or expired job")
+        if job.resource_name != _SERVICE_RESOURCE:
+            current = await authorize_protected_action(
+                self.request, action="agent:chat", resource_name=job.resource_name
+            )
+            if (current.user_id, current.tenant_id) != (job.owner_id, job.tenant_id):
+                raise web.HTTPForbidden(reason="Access denied")
+        job = await job_store.apply_watchdog(job)
+        return self.json_response(job.model_dump(exclude={"owner_id", "tenant_id", "resource_name"}))
 
     async def _handle_templates_get(self, name: Optional[str]) -> web.Response:
         """Handle GET requests for templates.
@@ -733,7 +761,7 @@ class InfographicTalk(AgentTalk):
             201 JSON response on success, 400 on validation error,
             403 on session scope or PBAC denial.
         """
-        pbac_denied = await self._check_pbac_agent_access(agent_id="*", action="agent:configure")
+        pbac_denied = await self._check_pbac_agent_access(agent_id=_SERVICE_RESOURCE, action="agent:configure")
         if pbac_denied is not None:
             return pbac_denied
 
@@ -779,7 +807,7 @@ class InfographicTalk(AgentTalk):
             201 JSON response on success, 400 on validation error,
             403 on session scope or PBAC denial.
         """
-        pbac_denied = await self._check_pbac_agent_access(agent_id="*", action="agent:configure")
+        pbac_denied = await self._check_pbac_agent_access(agent_id=_SERVICE_RESOURCE, action="agent:configure")
         if pbac_denied is not None:
             return pbac_denied
 
