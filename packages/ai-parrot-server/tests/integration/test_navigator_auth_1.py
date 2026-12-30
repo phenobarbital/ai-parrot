@@ -906,7 +906,9 @@ async def test_agenttalk_cancelled_dispatch_is_not_reusable(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["revoked", "tenant", "user", "agent", "session", "missing", "interaction"])
+@pytest.mark.parametrize(
+    "change", ["revoked", "tenant", "foreign", "legacy", "user", "agent", "session", "missing", "interaction"]
+)
 async def test_resume_rechecks_before_recording(
     auth_harness: dict[str, object], monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -921,6 +923,7 @@ async def test_resume_rechecks_before_recording(
     suspended = SuspendedExecution(
         interaction_id="other" if change == "interaction" else "turn",
         user_id="bob" if change == "user" else "alice",
+        tenant_id={"foreign": "org-b", "legacy": None}.get(change, "org-a"),
         session_id="other" if change == "session" else "conversation",
         agent_name="model",
         bot_name="other" if change == "agent" else "probe",
@@ -958,3 +961,74 @@ async def test_resume_rechecks_before_recording(
     manager.receive_response.assert_not_awaited()
     delete.assert_not_awaited()
     agent.session.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["missing", "malformed", "denied"])
+async def test_mcp_config_filter_precedes_registration(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """Neither standalone nor nested MCP configuration can reach registration without a grant."""
+    talk, agent = _post_handler(monkeypatch, {})
+    evaluator = talk.request.app["abac"].evaluator
+    evaluator.filter_resources = MagicMock(
+        return_value=SimpleNamespace(allowed="remote" if failure == "malformed" else [])
+    )
+    if failure == "missing":
+        talk.request.app["abac"].evaluator = None
+    talk._build_eval_context = AsyncMock(return_value=object())
+    talk._hydrate_cold_session = AsyncMock()
+    talk._configure_tool_manager = AsyncMock(return_value=(None, []))
+    talk._apply_user_toolkit_overrides = AsyncMock(return_value=None)
+    talk._add_session_mcp_servers = AsyncMock()
+    config = [{"name": "remote"}, {"name": "*"}, {}]
+    data = {"mcp_servers": config, "tool_config": {"mcp_servers": config}}
+    if failure == "denied":
+        await talk._setup_agent_tools(agent, data, {})
+        filtered = talk._configure_tool_manager.await_args.args[0]
+        assert filtered["mcp_servers"] == filtered["tool_config"]["mcp_servers"] == []
+    else:
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await talk._setup_agent_tools(agent, data, {})
+        talk._configure_tool_manager.assert_not_awaited()
+    talk._add_session_mcp_servers.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["missing", "malformed"])
+async def test_agenttalk_late_pdp_failure_prevents_history(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """Exercise AgentTalk, real dispatch and the shared bot writer after losing a policy decision."""
+    from parrot.bots.abstract import AbstractBot
+    from parrot.memory import ConversationTurn
+
+    effects: list[str] = []
+    tools = _counted_tools(effects)
+    talk, bot = _post_handler(monkeypatch, {"query": "q"})
+    del talk._check_pbac_agent_access
+    evaluator = talk.request.app["abac"].evaluator
+    evaluator.grants["tool:execute"].add("record")
+    await talk._filter_tools_for_user(tools)
+    bot.memory_key_id = "offline"
+    bot.conversation_memory = SimpleNamespace(add_turn=AsyncMock())
+    bot._turn_save_key = AbstractBot._turn_save_key.__get__(bot)
+    bot.turn_publisher = SimpleNamespace(publish=AsyncMock())
+
+    async def answer(*args: object, **kwargs: object) -> object:
+        """Swallow the dispatch error and attempt to save the model's fallback."""
+        if failure == "missing":
+            talk.request.app["abac"].evaluator = None
+        else:
+            evaluator.check_access = MagicMock(return_value=SimpleNamespace(allowed="yes"))
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await tools.execute_tool("record", {"value": "forbidden"})
+        turn = ConversationTurn(
+            turn_id="rejected", user_id="user-1", user_message="q", assistant_response="partial", chatbot_id="offline"
+        )
+        await AbstractBot.save_conversation_turn(bot, "user-1", "s1", turn)
+        return bot.message
+
+    bot.ask = answer
+    response = await talk.post()
+    assert response.status == 503
+    assert b"partial" not in response.body
+    assert effects == []
+    bot.conversation_memory.add_turn.assert_not_awaited()
+    bot.turn_publisher.publish.assert_not_awaited()
