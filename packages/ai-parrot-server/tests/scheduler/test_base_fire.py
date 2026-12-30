@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -339,3 +340,73 @@ async def test_incompatible_redis_schema_is_not_parsed(manager: SchedulerManager
         assert (await manager._memory_state.read(job_id)).last_status == "incompatible"
     finally:
         await manager.stop_headless(wait=False)
+
+
+SCHEDULER_LOGGER = "Parrot.Scheduler"
+TARGET_MISS_REASONS = {
+    "unknown_kind": "Unknown target kind: 'unregistered'",
+    "resolver_error": "Could not resolve target 'target'",
+    "target_missing": "Target 'target' is unavailable",
+}
+
+
+def _target_miss_definition(job_id: str, case: str, backend: str) -> JobDefinition:
+    """Build a definition whose target cannot be resolved for the given miss case."""
+    job = definition(job_id, backend=backend)
+    if case == "unknown_kind":
+        return job.model_copy(update={"target_kind": "unregistered"})
+    if case == "resolver_error":
+        return job.model_copy(update={"target_kind": "broken"})
+    return job
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unknown_kind", "resolver_error", "target_missing"])
+async def test_db_target_miss_warns_once_per_fire_without_counting(
+    manager: SchedulerManager,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+) -> None:
+    """Each db target miss on the scheduled fire path logs one WARNING with its reason and is never counted."""
+    manager._max_failures = 2
+    manager.register_resolver(SimpleNamespace(kind="broken", resolve=AsyncMock(side_effect=RuntimeError("down"))))
+    spies = spy_failure_path(manager, monkeypatch)
+    job_id = str(uuid.uuid4())
+    job = _target_miss_definition(job_id, case, backend="db")
+    with caplog.at_level(logging.DEBUG, logger=SCHEDULER_LOGGER):
+        for _ in range(manager._max_failures + 2):
+            caplog.clear()
+            fire = FireContext.for_fire(job_id, datetime.now(timezone.utc))
+            assert await manager._execute_with_failure(job, fire) is jobs.SKIPPED
+            records = [record for record in caplog.records if record.name == SCHEDULER_LOGGER]
+            warnings = [record.getMessage() for record in records if record.levelno == logging.WARNING]
+            assert len(warnings) == 1
+            assert job_id in warnings[0] and "not counted" in warnings[0]
+            assert TARGET_MISS_REASONS[case] in warnings[0]
+            details = [record for record in records if record.levelno == logging.DEBUG]
+            assert len(details) == 1
+    for spy in spies:
+        spy.assert_not_awaited()
+    assert await manager._memory_state.read(job_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unknown_kind", "resolver_error", "target_missing"])
+async def test_non_db_target_miss_keeps_warning_details(
+    manager: SchedulerManager,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+) -> None:
+    """Redis target misses keep their resolver details at WARNING and still count."""
+    manager.register_resolver(SimpleNamespace(kind="broken", resolve=AsyncMock(side_effect=RuntimeError("down"))))
+    job_id = str(uuid.uuid4())
+    job = _target_miss_definition(job_id, case, backend="redis")
+    with caplog.at_level(logging.DEBUG, logger=SCHEDULER_LOGGER):
+        with pytest.raises(TargetMissingError):
+            await manager._execute_with_failure(job, FireContext.for_fire(job_id, datetime.now(timezone.utc)))
+    records = [record for record in caplog.records if record.name == SCHEDULER_LOGGER]
+    assert not [record for record in records if record.levelno == logging.DEBUG]
+    assert [record for record in records if record.levelno == logging.WARNING]
+    state = await manager._memory_state.read(job_id)
+    assert state is not None and state.consecutive_failures == 1
