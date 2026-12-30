@@ -9,7 +9,6 @@ from pydantic import BaseModel, Field
 
 from parrot.sdd.scripts.worktree_environment import _directory_components_valid, research_root
 
-
 class Finding(BaseModel):
     """One expert finding about a document."""
 
