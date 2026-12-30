@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-1097
 **Date**: 2026-12-30
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 3.1.5
 
 ---
