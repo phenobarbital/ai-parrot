@@ -1,5 +1,6 @@
 """Arm, inspect and cancel the supervisor that suspends the host once every sdd-worker is quiet."""
 
+import argparse
 from collections.abc import Callable, Iterator, Mapping, Sequence
 import contextlib
 from contextvars import ContextVar
@@ -88,6 +89,9 @@ _EXIT_TIMEOUT_SECONDS = 5.0
 _WAIT_STEP_SECONDS = 0.1
 _COMMAND_TIMEOUT_SECONDS = 10.0
 _CANCEL_COMMAND = "parrot sdd supervision cancel"
+# Keep the host path disabled until the operator records the passing AC24 dry run.
+_HOST_SUSPEND_ENABLED = False
+_DRY_RUN_REQUIRED = "host suspension is disabled pending dry-run verification; use arm --dry-run"
 
 # Discovery results per repository, scoped to one write_report call.
 _DISCOVERY_CACHE: ContextVar[dict[Path, "list[WorktreeReport] | None"] | None] = ContextVar(
@@ -1282,11 +1286,13 @@ def _begin_dispatch(
     run: Runner = _run,
     wall_clock: Callable[[], float] = time.time,
     pid: int | None = None,
+    start: Callable[[], None] | None = None,
+    dry_run: bool = False,
 ) -> bool:
-    """Cross the cancellation deadline: verify ownership and record ``suspending`` under the lock.
+    """Verify ownership and finish a dry run or start the suspend under the lock.
 
     Returns:
-        True when this caller, and only this call, may now issue the suspend. False aborts grace.
+        True when this run crossed the deadline. False aborts grace.
     """
     own_pid = os.getpid() if pid is None else pid
     with _locked(directory):
@@ -1295,11 +1301,18 @@ def _begin_dispatch(
             return False
         if state["phase"] not in ("watching", "grace"):
             return False
+        if (start is not None or dry_run) and state["phase"] != "grace":
+            return False
         rows = _list_sessions(run) or []
         if not any(_owns(row, state) and row[3] == "0" and row[4] == str(own_pid) for row in rows):
             return False
+        if dry_run:
+            _remove_state(directory)
+            return True
         state["phase"] = "suspending"
         _save_state(directory, state, wall_clock)
+        if start is not None:
+            start()
     return True
 
 
@@ -1452,3 +1465,276 @@ def _cancel(
         return 1
     _say("Supervisor cancelled")
     return 0
+
+
+class _WatchHistory:
+    """Keep the activity baseline separate from the last complete view of each worker."""
+
+    def __init__(self, samples: Sequence[WorkerSample], now: float) -> None:
+        """Start every live worker's window at the first owned observation."""
+        self.current = {sample.session_id: sample for sample in samples}
+        self.samples = self.current.copy()
+        self.baseline = self.current
+        self.last_active = {sample.session_id: now for sample in samples if sample.panes}
+        self.quiet = {sample.session_id: 0.0 if sample.panes else None for sample in samples}
+        self.last_signal: dict[str, str] = {}
+
+    def fold(self, samples: Sequence[WorkerSample], *, now: float, elapsed: float) -> None:
+        """Update live windows and freeze durations for workers missing from a complete listing."""
+        signals = observe(self.last_active, self.baseline, samples, now=now, elapsed=elapsed)
+        self.current = {sample.session_id: sample for sample in samples}
+        self.baseline = self.current
+        self.samples.update(self.current)
+        for session_id in self.current:
+            since = self.last_active.get(session_id)
+            self.quiet[session_id] = None if since is None else now - since
+            signal = signals[session_id]
+            if signal is not None:
+                self.last_signal[session_id] = signal
+
+    def invalidate(self) -> None:
+        """Discard every live baseline until another complete poll arrives."""
+        self.baseline = {}
+        self.last_active.clear()
+
+    def entries(self, *, incomplete: bool = False) -> list[dict[str, object]]:
+        """Render last-known presence, duration and signal for status."""
+        workers = _worker_entries(list(self.samples.values()))
+        for worker in workers:
+            session_id = str(worker["session_id"])
+            if session_id not in self.current:
+                worker["presence"] = "vanished"
+            if not incomplete or worker["presence"] != "live":
+                worker["quiet_seconds"] = self.quiet[session_id]
+            worker["last_signal"] = self.last_signal.get(session_id)
+        return workers
+
+
+def _report_grace(
+    claim: _Claim, history: _WatchHistory, *, run: Runner, wall_clock: Callable[[], float]
+) -> Path | None:
+    """Write and publish a report only while this run still owns the sampling phase."""
+    with _locked(claim.directory):
+        state = _load_state(claim.directory)
+        if state is None or state["run_id"] != claim.run_id or state["phase"] not in _SAMPLING_PHASES:
+            return None
+        path = write_report(
+            history.samples, set(history.current), history.quiet, wall_now=wall_clock(), run=run, directory=claim.directory
+        )
+        state.update(phase="grace", report_path=str(path), workers=history.entries(), error=None)
+        _save_state(claim.directory, state, wall_clock)
+        return path
+
+
+def _notify_grace(path: Path, *, run: Runner, env: Mapping[str, str]) -> None:
+    """Send the optional notification after the report is available."""
+    executable = shutil.which("notify-send", path=env.get("PATH"))
+    if executable is None:
+        return
+    try:
+        result = run((executable, "SDD supervision", f"Workers are quiet. Report: {path}"))
+        if result.returncode:
+            logger.warning("notify-send exited %s", result.returncode)
+    except _RUN_ERRORS as exc:
+        logger.warning("notify-send failed: %s", exc)
+
+
+def _dispatch_watch(
+    claim: _Claim, *, dry_run: bool, run: Runner, wall_clock: Callable[[], float]
+) -> int | None:
+    """Start at most one suspend and reap it outside the lock. None means ownership was unverified."""
+    process: subprocess.Popen[str] | None = None
+    result: subprocess.CompletedProcess[str] | None = None
+    error: str | None = None
+
+    def start() -> None:
+        """Start the host child or run the injected command double under the lock."""
+        nonlocal process, result, error
+        try:
+            if run is _run:
+                process = subprocess.Popen(SUSPEND_COMMAND, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            else:
+                result = run(SUSPEND_COMMAND)
+        except _RUN_ERRORS as exc:
+            error = str(exc)
+
+    if not _begin_dispatch(
+        claim.directory, claim.run_id, run=run, wall_clock=wall_clock, start=start, dry_run=dry_run
+    ):
+        return None
+    if dry_run:
+        return 0
+    if process is not None:
+        try:
+            with process:
+                try:
+                    _, stderr = process.communicate(timeout=_COMMAND_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    raise
+                result = subprocess.CompletedProcess(SUSPEND_COMMAND, process.returncode, stderr=stderr)
+        except _RUN_ERRORS as exc:
+            error = str(exc)
+    if result is not None and result.returncode:
+        error = f"exit {result.returncode}"
+        if result.stderr and result.stderr.strip():
+            error = f"{error}: {result.stderr.strip()}"
+    if error is not None:
+        message = f"systemctl suspend failed: {error}"
+        _fail_suspend(claim.directory, claim.run_id, message, wall_clock=wall_clock)
+        _complain(message)
+        return 1
+    _finish(claim.directory, claim.run_id)
+    return 0
+
+
+def _watch_claimed(
+    claim: _Claim,
+    *,
+    quiet_seconds: float,
+    grace_seconds: float,
+    dry_run: bool,
+    run: Runner,
+    clock: Callable[[], float],
+    wall_clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    proc_root: Path,
+    env: Mapping[str, str],
+) -> int:
+    """Poll an owned run until cancellation, verified quiet or an operational error."""
+    last_poll = clock()
+    history = _WatchHistory(claim.samples, last_poll)
+    deadline: float | None = None
+    reported_presence: dict[str, bool] = {}
+    delay = POLL_SECONDS
+    while True:
+        sleep(delay)
+        delay = POLL_SECONDS
+        poll_started = clock()
+        error = None
+        try:
+            samples = sample_workers(run, proc_root=proc_root)
+            now = clock()
+            history.fold(samples, now=now, elapsed=now - last_poll)
+        except _RUN_ERRORS as exc:
+            error = str(exc)
+            now = clock()
+        last_poll = now
+        if error is None:
+            quiet = all_quiet(history.last_active, samples, now=now, quiet_seconds=quiet_seconds)
+            if not quiet:
+                deadline = None
+                if not _publish(
+                    claim.directory, claim.run_id, wall_clock=wall_clock,
+                    phase="watching", workers=history.entries(), error=None,
+                ):
+                    return 0
+                continue
+
+            presence = {session_id: bool(sample.panes) for session_id, sample in history.current.items()}
+            if deadline is None or presence != reported_presence:
+                try:
+                    path = _report_grace(claim, history, run=run, wall_clock=wall_clock)
+                except _RUN_ERRORS:
+                    _finish(claim.directory, claim.run_id)
+                    raise
+                if path is None:
+                    return 0
+                reported_presence = presence
+                if deadline is None:
+                    _notify_grace(path, run=run, env=env)
+                    deadline = clock() + grace_seconds
+            else:
+                if not _publish(
+                    claim.directory, claim.run_id, wall_clock=wall_clock,
+                    phase="grace", workers=history.entries(), error=None,
+                ):
+                    return 0
+                if poll_started >= deadline:
+                    result = _dispatch_watch(claim, dry_run=dry_run, run=run, wall_clock=wall_clock)
+                    if result is not None:
+                        return result
+                    error = "could not verify the live watcher pane at the grace deadline"
+
+            if error is None:
+                remaining = deadline - clock()
+                delay = min(POLL_SECONDS, remaining) if remaining > 0 else _WAIT_STEP_SECONDS
+                continue
+
+        history.invalidate()
+        deadline = None
+        if not _publish(
+            claim.directory, claim.run_id, wall_clock=wall_clock,
+            phase="observation-failed", workers=history.entries(incomplete=True), error=error,
+        ):
+            return 0
+
+
+def watch(
+    *,
+    quiet_minutes: float,
+    grace_seconds: float,
+    dry_run: bool,
+    run: Runner,
+    clock: Callable[[], float] = time.monotonic,
+    wall_clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
+    proc_root: Path = Path("/proc"),
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Claim the matching arm launch and watch until disarm, dispatch or failure."""
+    if not dry_run and run is _run and not _HOST_SUSPEND_ENABLED:
+        _complain(_DRY_RUN_REQUIRED)
+        return 2
+    values = os.environ if env is None else env
+    try:
+        claim = _claim(
+            quiet_minutes=quiet_minutes, grace_seconds=grace_seconds, dry_run=dry_run,
+            run=run, wall_clock=wall_clock, proc_root=proc_root, env=values,
+        )
+        if claim is None:
+            return 2
+        return _watch_claimed(
+            claim, quiet_seconds=quiet_minutes * 60, grace_seconds=grace_seconds, dry_run=dry_run,
+            run=run, clock=clock, wall_clock=wall_clock, sleep=sleep, proc_root=proc_root, env=values,
+        )
+    except (OSError, ValueError) as exc:
+        _complain(str(exc))
+        return 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Dispatch ``arm``, ``status``, ``cancel`` and ``watch`` with argparse."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    verbs = parser.add_subparsers(dest="verb", required=True)
+    status = verbs.add_parser("status", help="Show the supervisor and worker activity.")
+    status.add_argument("--json", action="store_true", help="Return the state as JSON.")
+    verbs.add_parser("cancel", help="Disarm the supervisor.")
+    arm = verbs.add_parser("arm", help="Arm the worker supervisor.")
+    child = verbs.add_parser("watch", help="Run the internal watcher for an owned launch.")
+    for subcommand in (arm, child):
+        required = subcommand is child
+        subcommand.add_argument("--quiet-minutes", type=float, default=30.0, required=required)
+        subcommand.add_argument("--grace-seconds", type=float, default=120.0, required=required)
+        subcommand.add_argument("--dry-run", action="store_true", help="Disarm after grace without suspending.")
+    args = parser.parse_args(argv)
+    try:
+        if args.verb == "status":
+            return _status(as_json=args.json)
+        if args.verb == "cancel":
+            return _cancel()
+        reason = _duration_error(args.quiet_minutes, args.grace_seconds)
+        if reason is None and not args.dry_run and not _HOST_SUSPEND_ENABLED:
+            reason = _DRY_RUN_REQUIRED
+        if reason is not None:
+            _complain(reason)
+            return 2
+        command = _arm if args.verb == "arm" else watch
+        return command(quiet_minutes=args.quiet_minutes, grace_seconds=args.grace_seconds, dry_run=args.dry_run, run=_run)
+    except (OSError, ValueError) as exc:
+        _complain(str(exc))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
