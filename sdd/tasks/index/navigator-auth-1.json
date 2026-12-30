@@ -646,7 +646,7 @@
       "feature": "navigator-auth-1",
       "feature_id": "FEAT-1089",
       "spec": "sdd/specs/navigator-auth-1.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -657,8 +657,9 @@
       "parallelism_notes": "TASK-6909 modifica navigator_access.py y su prueba.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6910-nav-device-clients.md"
+      "completed_at": "2026-12-30T01:03:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6910-nav-device-clients.md",
+      "verification": "verified"
     }
   ]
 }

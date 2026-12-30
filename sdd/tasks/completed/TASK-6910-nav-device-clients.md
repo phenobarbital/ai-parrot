@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6909, TASK-6846
@@ -161,3 +161,15 @@ Trabaja en el worktree de FEAT-1089. Usa la .venv compartida con PYTHONPATH de l
 con el flujo habitual. No cierres el issue: lo hace `/sdd-done`.
 
 ## Completion Note
+
+- Task: TASK-6910
+- Feature: navigator-auth-1
+- Implementation SHA: 5125341e4963bc2dffc8a27d4963df160f1c282a
+- Closed at (UTC): 2026-12-30T01:03:48+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |
