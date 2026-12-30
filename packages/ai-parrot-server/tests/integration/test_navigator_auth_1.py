@@ -18,7 +18,8 @@ from navigator_auth import AuthHandler
 import navigator_auth.auth as navigator_auth_module
 from navigator_auth.decorators import apikey_required
 from navigator_auth.exclusions import exclude_methods
-from navigator_session.conf import SESSION_NAME
+from navigator_session import SessionData
+from navigator_session.conf import SESSION_ID, SESSION_NAME, SESSION_OBJECT
 from yarl import URL
 
 import parrot.handlers.navigator_access as access
@@ -964,8 +965,11 @@ async def test_resume_rechecks_before_recording(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["missing", "malformed", "denied"])
-async def test_mcp_config_filter_precedes_registration(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("failure", ["missing", "malformed", "denied", "invalid_config"])
+async def test_mcp_config_filter_precedes_registration(
+    monkeypatch: pytest.MonkeyPatch, failure: str, nested: bool
+) -> None:
     """Neither standalone nor nested MCP configuration can reach registration without a grant."""
     talk, agent = _post_handler(monkeypatch, {})
     evaluator = talk.request.app["abac"].evaluator
@@ -975,20 +979,31 @@ async def test_mcp_config_filter_precedes_registration(monkeypatch: pytest.Monke
     if failure == "missing":
         talk.request.app["abac"].evaluator = None
     talk._build_eval_context = AsyncMock(return_value=object())
+    session = SessionData(data={**talk.request[SESSION_OBJECT], SESSION_ID: "test-login"})
+    talk._get_user_session = AsyncMock(return_value=(session["user_id"], "s1"))
     talk._hydrate_cold_session = AsyncMock()
     talk._configure_tool_manager = AsyncMock(return_value=(None, []))
     talk._apply_user_toolkit_overrides = AsyncMock(return_value=None)
     talk._add_session_mcp_servers = AsyncMock()
-    config = [{"name": "remote"}, {"name": "*"}, {}]
-    data = {"mcp_servers": config, "tool_config": {"mcp_servers": config}}
-    if failure == "denied":
-        await talk._setup_agent_tools(agent, data, {})
-        filtered = talk._configure_tool_manager.await_args.args[0]
-        assert filtered["mcp_servers"] == filtered["tool_config"]["mcp_servers"] == []
+    servers = [{"name": "remote"}]
+    if failure == "invalid_config":
+        servers.extend([{"name": "*"}, {}])
+    config = {"mcp_servers": servers}
+    data = {"tool_config": config} if nested else config
+    before = session.session_data().copy()
+    if failure == "invalid_config":
+        response = await talk._setup_agent_tools(agent, data, session)
+        assert response.status == 400
+        evaluator.filter_resources.assert_not_called()
     else:
-        with pytest.raises(web.HTTPServiceUnavailable):
-            await talk._setup_agent_tools(agent, data, {})
-        talk._configure_tool_manager.assert_not_awaited()
+        expected = web.HTTPForbidden if failure == "denied" else web.HTTPServiceUnavailable
+        with pytest.raises(expected):
+            await talk._setup_agent_tools(agent, data, session)
+        if failure != "missing":
+            evaluator.filter_resources.assert_called_once()
+            assert evaluator.filter_resources.call_args.args[2] == ["remote"]
+    assert session.session_data() == before
+    talk._configure_tool_manager.assert_not_awaited()
     talk._add_session_mcp_servers.assert_not_awaited()
 
 
