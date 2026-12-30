@@ -53,7 +53,7 @@ closure, durable retry and conservative abandoned-claim recovery across features
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:1dcf68e210ffd60ad067173bd13c43939f177cbcc58ee911b2f212d48b541751 evaluation_digest=sha256:3e12d5d33f3e0b2fadc8bb901b897be6fdb17de2a1edbe223aa7bd29b43b0635 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:b6462f2b2b46efd8082d1cc20bcbcd6c65ae828f416fefbf95cc93edfba3bb13 evaluation_digest=sha256:686b962d418b8286bb062e04f0a375fe4769515dfc121ab99542fe14d4ad4cd4 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -100,6 +100,37 @@ guarded `issue.closed`. Retry can run from the primary checkout after the origin
 7. Copy the required evidence into the durable operation before acknowledging preparation; `/tmp` paths and
    a `verification` string alone cannot become the sole surviving evidence. The commit/tree manifest includes
    file modes and absence for deletions; include both paths of a rename. Reject symlink/path traversal in inputs.
+
+### Inline fixes without tasks
+
+Only the fast inline lane creates an untracked `sdd/state/.brief/<run_id>/closure.index.json` in its worktree.
+Use a fresh UUID per run and exclusive creation under real directories. Reuse this same path for
+`record-resolution`, `plan` and `prepare`. The header contains `type: inline`, `feature_id: inline:<run_id>`,
+the intended `base_branch`, the session's `claim_actor`, its nonempty `ledger_issues`, `tasks: []` and initially
+`issue_resolutions: {}`. No spec or synthetic task is required. Never stage the file.
+Only allow commit-backed eligibility for this confined path and matching run ID, with empty assertion task IDs,
+an exact running binding per issue for this actor and execution key, and the same reviewed validation as above.
+Use `inline:<run_id>` as the binding execution key. The host checks ownership at preparation.
+A read-only plan reports any unverified prerequisite.
+An empty task list in a feature, brief or plan cannot select this route. Persist the assertions and provenance
+in the intent so confirmation and retry never need the temporary index.
+
+### Final commit identity (FEAT-1059)
+
+Worker assertions are provisional until the host finishes any deferred signing. Keep the existing authorization,
+review, E2E, acceptance and hotfix gates. At the authorized pre-push step, run the existing
+`parrot sdd worktree push-protection disable` where required. It can rewrite every unpushed commit.
+Stop on failure, unreadable signing state or a true `parrot-sdd.signingDeferred` marker.
+Compare HEAD before and after the command.
+If rewritten, have the owner re-attest the implementing commits in the signed range with `record-resolution`.
+Never substitute SHAs by subject or tree similarity. Commit tracked assertion changes as bookkeeping.
+Refresh review and validation on the resulting HEAD and rerun applicable gates, including the required
+acceptance check and recheck. Preserve original evidence and Step 7 stamps. Never synthesize a pass.
+Only then plan and prepare. Require the validated HEAD to equal or be an ancestor of the prepared HEAD,
+allowing only the bookkeeping exception above. Check HEAD again before push. A further rewrite invalidates
+preparation and requires fresh evidence and a new operation. Never retarget an existing operation.
+If the host stops after disabling a previously enabled guard and before pushing, restore that guard before
+returning control to a worker. Dry runs never change signing or protection state.
 
 ### Durable operation and merge proof
 
@@ -190,6 +221,18 @@ implemented work.
 uses the guarded ledger transaction. Default release requires positively inactive binding. A separate
 `--reviewed-orphan` operator assertion supports legacy/unobservable claims, records its reason, remains
 per-issue, and cannot override a positive active observation. Workflows never supply this flag automatically.
+
+Voluntary withdrawal is distinct from recovery. On Cancel or abort before delegation, the running owner may
+pass its original `ClaimBinding` as `--owner-binding FILE`, mutually exclusive with `--reviewed-orphan`.
+Under the binding lock require an exact stored binding match, a current claimed expectation and matching actor,
+issue, revision and execution key. Independently verify the local supervisor as the invoking process or its
+ancestor by host, boot, PID and start token with a bounded process walk. A file or actor string alone grants
+no authority. Only the verified owner's own activity is expected.
+Never replace a live binding to authorize withdrawal. Refuse unknown identity, another active
+owner, pending launch, handoff, pending closure or a changed binding. Check the revision again inside the
+ledger transaction and record the voluntary reason with one guarded unclaim. On refusal retain the claim and
+report the blocker. Never select this mode during audit or unattended recovery.
+
 No bulk force release, heartbeat daemon or time-based expiry is added.
 
 ### CLI and outcomes
@@ -205,7 +248,7 @@ parrot sdd closeout resolve-issues --action retry --root PATH [--operation ID]
 parrot sdd closeout resolve-issues --action status --root PATH
 parrot sdd closeout resolve-issues --action bind-claim --root PATH --binding-file JSON
 parrot sdd closeout resolve-issues --action audit-claims --root PATH
-parrot sdd closeout resolve-issues --action release-claim --root PATH --issue ID --expected-revision EVENT --reason TEXT [--reviewed-orphan]
+parrot sdd closeout resolve-issues --action release-claim --root PATH --issue ID --expected-revision EVENT --reason TEXT [--reviewed-orphan | --owner-binding FILE]
 ```
 
 All actions produce one JSON report. Mutation actions accept `--dry-run`, which performs no writes, fetches,
@@ -373,15 +416,16 @@ for each excluded owned claim by an explicit release, an active handoff, or a re
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1 Association and assertions | R7 | `collect_links`, close planner; verified: `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:131`; no complete collector/assertion schema exists (N1) | G1–G2, AC1–AC4 | Models, collector and evidence validation | 250 |
-| M2 Durable intents | R7 | Outbox atomic writer at `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/outbox.py:163`; evidence store at `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:154`; no intention journal (N2) | G3, AC5–AC7 | Bounded manifest/receipt/binding store | 190 |
-| M3 Guarded ledger transitions | R7 | Transactional close/unclaim at `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py:593`; no lifecycle expectation API (N3) | G4, AC8–AC11 | Optional event metadata, guarded apply and replay checks | 180 |
-| M4 Confirmation and coordinator | R7 | Existing CLI at `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349`; Git/gh pattern at `packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py:422`; no closure merge-proof/retry coordinator (N4) | G2–G3, G6, AC12–AC17 | Merge proof, action dispatch, retry/report | 260 |
-| M5 Claim recovery | R7 | Session naming at `packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:662`; no tri-state ownership audit (N5) | G4–G5, AC18–AC21 | Binding/probe/audit/release policy | 160 |
+| M1 Association and assertions | R7 | `collect_links`, close planner; verified: `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:131`; no complete collector/assertion schema exists (Does NOT Exist N1, query: `rg -g '*.py' -e ResolutionPlan -e IssueResolution -e issue_resolutions packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) | G1–G2, AC1–AC4 | Models, collector and evidence validation | 250 |
+| M2 Durable intents | R7 | Outbox atomic writer at `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/outbox.py:163`; evidence store at `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/evidence.py:173`; no intention journal (Does NOT Exist N2, query: `rg -g '*.py' -e ClosureIntent -e ClosureStore packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) | G3, AC5–AC7 | Bounded manifest/receipt/binding store | 190 |
+| M3 Guarded ledger transitions | R7 | Transactional close/unclaim at `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py:593`; no lifecycle expectation API (Does NOT Exist N3, query: `rg -g '*.py' -e lifecycle_event_id -e apply_guarded_resolution -e IssueExpectation packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) | G4, AC8–AC11 | Optional event metadata, guarded apply and replay checks | 180 |
+| M4 Confirmation and coordinator | R7 | Existing CLI at `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349`; Git/gh pattern at `packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py:438`; no closure merge-proof/retry coordinator (Does NOT Exist N4, query: `rg -g '*.py' -e confirm_closure -e retry_closures packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) | G2–G3, G6, AC12–AC17 | Merge proof, action dispatch, retry/report | 260 |
+| M5 Claim recovery | R7 | Session naming at `packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py:765`; no tri-state ownership audit (Does NOT Exist N5, query: `rg -g '*.py' -e ClaimBinding -e audit_claims -e release_claim packages/ai-parrot/src/parrot/{sdd,knowledge/wiki/ledger}`) | G4–G5, AC18–AC21 | Binding/probe/audit/release policy | 160 |
 | M6 Workflow integration | R2 | Existing fix/done/brief/worker workflows; verified: `.claude/commands/sdd-done.md:6` and §6 edit sites | G6, AC22–AC24 | Call sites, packaged twins, documentation | 100 |
 
-Totals: 6 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · new 5 · deferred 2 ·
-estimated new non-test LOC 1,140. Models and parser branches are counted as new code even where existing
+Totals: 6 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · new 5 · deferred 2 · est. new LOC 1140
+
+Models and parser branches are counted as new code even where existing
 primitives are reused. No new framework, hook event or service is required. Estimates exclude regression tests.
 
 #### Delegation-eligible modules
@@ -393,12 +437,16 @@ primitives are reused. No new framework, hook event or service is required. Esti
 | M3 | yes | Lifecycle compare-and-swap, replay parity and legacy handling | — |
 | M4 | yes | Proof routes, fixed revisions, action grammar and exit precedence | — |
 | M5 | yes | Matching host/boot/process/pane identity, unknown blocks, explicit reviewed-orphan override | — |
-| M6 | yes | Shared commands, host-only mutation and twin parity | — |
+| M6 | no | Shared commands and twin parity | TASK-6474 requires the host for protected Claude files. |
 
 ### Module 1: Association, assertions and validation
 
-- **Paths:** new `knowledge/wiki/ledger/resolution_models.py`; modify `sdd/scripts/close_resolved_issues.py`
-  and `sdd/scripts/brief_meta.py` under the core source root; new package tests `sdd/test_issue_resolution_plan.py`.
+- **Path**: `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py`,
+  `packages/ai-parrot/tests/sdd/test_issue_resolution_plan.py`,
+  `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py`,
+  `packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py`,
+  `tests/sdd_scripts/test_close_resolved_issues.py`,
+  `packages/ai-parrot/tests/sdd/test_close_resolved_issues.py`
 - **Depends on:** existing validation/evidence vocabulary. M2/M3 are not needed for pure planning.
 - **Interface Skeleton** (new models above; existing collector anchor verified in §6):
 
@@ -420,7 +468,8 @@ into `packages/ai-parrot/tests/sdd/test_close_resolved_issues.py`; retain the im
 
 ### Module 2: Durable operation store
 
-- **Path:** new `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py`.
+- **Path**: `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py`,
+  `packages/ai-parrot/tests/knowledge/wiki/test_closure_store.py`
 - **Depends on:** M1 models; existing shared-root resolver, evidence storage and atomic file primitive.
 - **Interface Skeleton:**
 
@@ -450,7 +499,11 @@ claim bindings and Git pin orchestration; it does not duplicate the evidence sto
 
 ### Module 3: Revision-guarded transitions
 
-- **Paths:** modify `ledger/events.py`, `ledger/index.py`, `ledger/service.py`, `ledger/integration.py`.
+- **Path**: `packages/ai-parrot/tests/knowledge/wiki/test_guarded_issue_resolution.py`,
+  `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py`,
+  `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py`,
+  `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py`,
+  `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py`
 - **Depends on:** M1 `IssueExpectation` and `GuardedMutationResult`.
 - **Interface Skeleton** (new methods on verified existing classes):
 
@@ -474,15 +527,18 @@ class LedgerService:
         """Delegate one checked transition and expose its exact durable event identity."""
 ```
 
-Reuse existing `ledger_transaction`, `append_durably` and reducer ordering. The optional payload fields and
+Reuse existing `ledger_transaction`, `_append_durably` and reducer ordering. The optional payload fields and
 materialized lifecycle/operation IDs require no SQLite table migration. A guarded close of a superseded issue
 must never reopen/overwrite it. Update both live and delivery replay, including guarded events hidden by the
-current terminal-event redundancy filter. Legacy unguarded payloads continue their existing semantics.
+current terminal-event redundancy filter. Retain lifecycle and operation IDs in compacted rows. Legacy unguarded payloads continue their existing semantics.
 
 ### Module 4: Integration proof, coordinator and CLI
 
-- **Paths:** new `sdd/scripts/issue_closure.py`; extend `sdd/scripts/close_resolved_issues.py`; modify the existing
-  wheel-only scenario for this command. No new CLI noun or user-configured closeout hook.
+- **Path**: `packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py`,
+  `packages/ai-parrot/tests/sdd/test_issue_closure.py`,
+  `packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py`,
+  `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py`,
+  `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py`
 - **Depends on:** M1 planning, M2 store and M3 guarded mutation.
 - **Interface Skeleton:**
 
@@ -507,7 +563,9 @@ closure. No automatic merge, push-protection override or remote mutation is intr
 
 ### Module 5: Binding, activity audit and explicit recovery
 
-- **Path:** new `packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py`; action dispatch in the existing CLI.
+- **Path**: `packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py`,
+  `packages/ai-parrot/tests/sdd/test_issue_claims.py`,
+  `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py`
 - **Depends on:** M1 models, M2 binding store, M3 expectation/mutation, M4 pending-closure classification.
 - **Interface Skeleton:**
 
@@ -520,8 +578,9 @@ async def audit_claims(*, repo_root: Path) -> list[ClaimAudit]:
 
 async def release_claim(
     *, repo_root: Path, issue_id: str, expected_revision: str, reason: str, reviewed_orphan: bool = False,
+    owner_binding: ClaimBinding | None = None,
 ) -> GuardedMutationResult:
-    """Re-probe, prefer pending closure, then release only the exact reviewed inactive claim."""
+    """Prioritize closure and guard recovery or verified voluntary withdrawal by revision."""
 ```
 
 Linux process identity uses host/boot/PID/starttime with bounded `/proc` reads; unavailable equivalents on other
@@ -530,7 +589,7 @@ Do not modify the launcher's capacity semantics as part of this feature. No proc
 
 ### Module 6: Workflow and packaged-host parity
 
-- **Paths:** done/fix/brief workflow twins, Claude/Codex worker instructions and their packaged assets; three
+- **Path**: done/fix/brief workflow twins, Claude/Codex worker instructions and their packaged assets; three
   existing wiki pages listed in §10. Exact paths/anchors are listed in §6.
 - **Depends on:** M1–M5 public commands. Existing test helpers validate installed-command scenarios.
 - **Interface Skeleton:** workflow call sites only — invoke the action grammar in §2, with no independent
@@ -560,6 +619,7 @@ two later additions that must survive: the FEAT-1093 acceptance steps of `/sdd-d
 | Malformed IDs/escaping paths/duplicate assertions | M1 | Structured errors without silent omission or writes |
 | Follow-up cause fixed outside `about` | M1 | Explicit file/commit evidence accepted; unrelated overlap rejected |
 | Partial, forced, missing tasks and missing/empty validation | M1 | Ineligible with reason; no vacuous all-tasks success |
+| Inline index | M1 | Only a confined inline run with explicit commit evidence may have zero tasks |
 | Final metadata-only commit and changed implementation blob | M1 | First accepted, second invalidates evidence |
 | Durable publication crash boundaries | M2 | No acknowledged partial manifest; evidence/refs remain recoverable |
 | Concurrent prepare/receipt and corrupt/hash/symlink inputs | M2 | Idempotence or explicit conflict, never overwritten evidence |
@@ -568,10 +628,12 @@ two later additions that must survive: the FEAT-1093 acceptance steps of `/sdd-d
 | Crash after append, terminal replay and retry | M3 | One effective event; original closure evidence preserved |
 | Legacy state/event replay and guarded delivery conflict | M3 | Backward-compatible reads; strict revision reconstruction; live/delivery parity |
 | Ancestry, merge, squash, rebase and changed PR head | M4 | Exact repo/base/head/blob proof; ambiguous cases remain blocked |
+| Deferred signing | M4 | Reject pre-signing evidence even for identical trees and verify the final signed HEAD |
 | API/fetch timeout, already-merged empty diff and deleted worktree | M4 | Durable pending or successful proof from pinned objects, never moving-base diff |
 | Local close succeeds but receipt/delivery/Jira fails | M4 | Retry cannot duplicate close; each downstream state remains visible |
 | CLI default, dry-run, JSON and aggregate exits | M4 | Default preview; no dry-run writes; documented 0/2/3/4 outcomes |
 | PID reuse, reboot, foreign host, denied tmux and missing binding | M5 | Active/unknown/inactive remain distinct; no false release |
+| Voluntary cancellation | M5 | Only the verified running supervisor can withdraw before handoff, with no pending closure |
 | Launch failure/handoff, pending closure and explicit orphan override | M5 | Preserve ownership, prefer closure, operator override cannot bypass active owner |
 
 ### Integration Tests
@@ -580,6 +642,9 @@ Use temporary repositories, bare remotes, real local ledger transactions and fak
 No production ledger, real Jira, live provider, network request or actual worker termination in tests.
 
 - Feature and brief both prepare before merge, remain claimed while PR is open, close exactly once after merge.
+- Run inline without a pre-existing index, then retry after removing it. An empty ordinary feature stays ineligible.
+- Exercise a signing rewrite, refusal, refreshed assertions and post-prepare HEAD drift in a temporary repository.
+- Cancel an inline plan from the verified owner. Reject a copied binding, a new claim and a concurrent handoff.
 - Remove the feature worktree and branch, run Git GC, retry from primary; pins/evidence still prove the closure.
 - Two host processes race one operation and a claim reassignment; only the valid lifecycle transition applies.
 - Publish guarded close/unclaim through the existing outbox; conflicting remote lifecycle blocks delivery.
@@ -607,6 +672,15 @@ runners:
     - tests/sdd_scripts/test_sdd_brief_command_contract.py
     - tests/sdd/test_ledger_workflow_twins.py
     - packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py
+    - packages/ai-parrot/tests/sdd/test_acceptance_workflow.py
+    - tests/sdd/test_sdd_fix_docs.py
+    - tests/sdd/test_codex_sdd_sync.py
+    - tests/sdd_scripts/test_sdd_brief_twin_contract.py
+    - tests/sdd_scripts/test_sdd_worker_brief_contract.py
+    - tests/sdd_scripts/test_e2e_closeout_contract.py
+    - tests/sdd_scripts/test_check_asset_sync.py
+    - packages/ai-parrot/tests/sdd/test_worktree_signing.py
+    - tests/sdd_scripts/test_worktree_push_protection.py
   markers: none
 
 ### Validation Scope
@@ -643,8 +717,8 @@ issue is reopened or closed by the suite. Store test logs under `artifacts/logs/
 - [ ] **AC16** Retry after local close/receipt/delivery failures creates no duplicate close and keeps publication state visible.
 - [ ] **AC17** CLI JSON, exit codes, dry-run and default-preview migration are implemented and documented.
 - [ ] **AC18** New claims have revision-bound execution bindings; failed launches and unbound legacy claims are visible.
-- [ ] **AC19** Unknown host/process/tmux activity never implies inactivity; matching active observations block release.
-- [ ] **AC20** Recovery is per-issue, reasoned and revision-guarded; reviewed-orphan override cannot bypass active owners.
+- [ ] **AC19** Unknown host/process/tmux activity never implies inactivity. A matching active owner blocks recovery, including reviewed-orphan requests.
+- [ ] **AC20** Every release requires an issue, reason and exact revision. Only a verified running owner may voluntarily withdraw before delegation.
 - [ ] **AC21** Pending closure is retried before a claim becomes available for duplicate work.
 - [ ] **AC22** All workflow twins and packaged assets use the same contracts; automatic force/pre-push closes are removed.
 - [ ] **AC23** Existing review/E2E/hotfix/outbox gates remain intact; Jira failure stays advisory after valid closure.
@@ -658,33 +732,33 @@ issue is reopened or closed by the suite. Store test logs under `artifacts/logs/
 Core source prefix below is `packages/ai-parrot/src/parrot/`. These are existing symbols, not proposed APIs:
 
 ```python
-from parrot.knowledge.wiki.ledger.service import LedgerService  # verified: service.py:165
+from parrot.knowledge.wiki.ledger.service import LedgerService  # verified: service.py:195
 from parrot.knowledge.wiki.ledger.index import LedgerIndex  # verified: index.py:139
-from parrot.knowledge.wiki.ledger.events import LedgerEvent  # verified: events.py:117
+from parrot.knowledge.wiki.ledger.events import LedgerEvent  # verified: events.py:118
 from parrot.knowledge.wiki.ledger.outbox import _atomic_write_bytes  # verified: outbox.py:163
 from parrot.knowledge.wiki.project import find_shared_root, load_effective_config  # project.py:1602,1294
-from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore  # evidence.py:154
+from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore  # evidence.py:173
 from parrot.flows.dev_loop.sdd_coder.optimization_models import EvidenceRef  # optimization_models.py:124
-from parrot.flows.dev_loop.test_scope.verdict import verdict_from_json  # verdict.py:231
+from parrot.flows.dev_loop.test_scope.verdict import verdict_from_json  # verdict.py:236
 ```
 
 The private atomic writer is reused internally within the ledger package; do not extract a general filesystem
 framework. `LedgerService.from_root(root: Path | None = None)` resolves shared configuration and creates storage
-(`service.py:183`), so read-only actions instead resolve configuration paths without constructing it.
+(`service.py:213`), so read-only actions instead resolve configuration paths without constructing it.
 `LedgerIndex.close_issue(self, issue_id, actor, reason, resolved_by=None, force=False) -> bool` and
 `unclaim_issue(self, issue_id, actor, reason, force=False) -> bool` currently provide owner checks, not revision
 CAS (`index.py:593,640`). `LedgerIndex._sync_locked` and `_append_durably` are the transaction seams
 (`index.py:380,512`). `_apply_issue_claimed` only stores `claimed_by` today (`index.py:246`).
 
 `ExecutionEvidenceStore(root: Path).put_artifact(execution_id: str, payload: BaseModel) -> EvidenceRef` is async
-(`evidence.py:170`); `read_artifact(execution_id, artifact_id, offset=0, limit=8192)` is bounded (`:177`).
+(`evidence.py:189`); `read_artifact(execution_id, artifact_id, offset=0, limit=8192)` is bounded (`:196`).
 `verdict_from_json(payload: Mapping[str, object]) -> ValidationVerdict` restores existing runner verdicts.
 `TaskCompletionEvidence`/`finalize_task._verify_evidence_refs` alone do NOT prove passing validation: the latter
-explicitly validates raw references without inspecting whether they passed (`sdd/scripts/finalize_task.py:181`).
+explicitly validates raw references without inspecting whether they passed (`sdd/scripts/finalize_task.py:264`).
 This feature must not mistake those hashes for a green result.
 
 Existing `HookContext.merge_sha` is only a context field; hook events are `pre_pr/post_pr/on_failure`, with no
-automatic `post_merge` dispatcher (`sdd/scripts/closeout_hooks_config.py:14,71`). Optional hooks cannot own
+automatic `post_merge` dispatcher (`sdd/scripts/closeout_hooks_config.py:16,83`). Optional hooks cannot own
 this feature's mandatory persistence/confirmation. No modification to the hook framework is needed.
 
 ### Does NOT Exist (Anti-Hallucination)
@@ -703,10 +777,9 @@ Verified searches at the base below:
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against base commit `c994e6a421ef8876bcd992c9e546f04fc7ef46f7`. All MODIFY anchors occur exactly once
-when matched as complete lines (`grep -Fxc`). Re-checked on 2026-12-30 at `2d7ed0884c`: every anchor still occurs exactly
-once, but several line numbers moved; the task files carry the refreshed numbers. The four document-contract test rows
-were added in revision 0.2.
+Verified at `adab4527eb746ffc4eca9d1e5302fbd7941a8245` on 2026-12-30. Each source anchor matches one complete line.
+The host signing step calls `resign_deferred_commits` at `sdd/scripts/worktree_push_protection.py:157`.
+Its HEAD rewrite is in `sdd/scripts/worktree_signing.py:225`. Both files remain read-only dependencies.
 
 The four `.claude/` paths below are host-protected (`parrot.flows.dev_loop.protected_paths`): a host session applies
 those edits on the feature branch, and no task may declare them as coder write targets.
@@ -714,12 +787,12 @@ those edits on the feature branch, and no task may declare them as coder write t
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
 | `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py` | MODIFY | `def collect_links(worktree: Path, index: dict) -> dict[str, set[str]]:` | `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:131` | 1 |
-| `packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py` | MODIFY | `def write_brief_index(` | `packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py:270` | 1 |
-| `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py` | MODIFY | `class IssueClosedPayload(BaseModel):` | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:69` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py` | MODIFY | `def write_brief_index(` | `packages/ai-parrot/src/parrot/sdd/scripts/brief_meta.py:274` | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py` | MODIFY | `class IssueClosedPayload(BaseModel):` | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:70` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py` | MODIFY | `class LedgerIndex:` | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py:139` | 1 |
-| `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py` | MODIFY | `class LedgerService:` | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:165` | 1 |
-| `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py` | MODIFY | `def find_transition_conflicts(` | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:93` | 1 |
-| `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | `SCENARIOS: dict[str, Scenario] = {` | `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py:424` | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py` | MODIFY | `class LedgerService:` | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:195` | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py` | MODIFY | `def find_transition_conflicts(` | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:101` | 1 |
+| `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | `SCENARIOS: dict[str, Scenario] = {` | `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py:448` | 1 |
 | `.claude/commands/sdd-done.md` | MODIFY | `# /sdd-done — Verify, Check Blockers, Snapshot, Push, and Cleanup a Feature` | `.claude/commands/sdd-done.md:6` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md` | MODIFY | `# /sdd-done — Verify, Check Blockers, Snapshot, Push, and Cleanup a Feature` | `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md:6` | 1 |
 | `.claude/commands/sdd-fix.md` | MODIFY | `# /sdd-fix — Ledger-Driven Fix Lane` | `.claude/commands/sdd-fix.md:1` | 1 |
@@ -738,10 +811,10 @@ those edits on the feature branch, and no task may declare them as coder write t
 | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md` | MODIFY | `# SDD Fix` | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md:6` | 1 |
 | `.agents/skills/sdd-brief/SKILL.md` | MODIFY | `# SDD Brief` | `.agents/skills/sdd-brief/SKILL.md:6` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-brief/SKILL.md` | MODIFY | `# SDD Brief` | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-brief/SKILL.md:6` | 1 |
-| `.claude/agents/sdd-worker.md` | MODIFY | `## Completion` | `.claude/agents/sdd-worker.md:666` | 1 |
-| `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md` | MODIFY | `## Completion` | `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md:666` | 1 |
-| `.codex/agents/sdd-worker.toml` | MODIFY | `## Deterministic task inspection and closure (FEAT-584)` | `.codex/agents/sdd-worker.toml:125` | 1 |
-| `packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml` | MODIFY | `## Deterministic task inspection and closure (FEAT-584)` | `packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml:125` | 1 |
+| `.claude/agents/sdd-worker.md` | MODIFY | `## Completion` | `.claude/agents/sdd-worker.md:790` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md` | MODIFY | `## Completion` | `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md:790` | 1 |
+| `.codex/agents/sdd-worker.toml` | MODIFY | `## Deterministic task inspection and closure (FEAT-584)` | `.codex/agents/sdd-worker.toml:208` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml` | MODIFY | `## Deterministic task inspection and closure (FEAT-584)` | `packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml:208` | 1 |
 | `wiki/sdd-tooling/sdd/ledger-outbox.md` | MODIFY | `# Ledger outbox (FEAT-758)` | `wiki/sdd-tooling/sdd/ledger-outbox.md:5` | 1 |
 | `wiki/sdd-tooling/sdd/ledger-fix-groups.md` | MODIFY | `# Ledger issue and fix-group identifiers (FEAT-934)` | `wiki/sdd-tooling/sdd/ledger-fix-groups.md:6` | 1 |
 | `wiki/sdd-tooling/sdd/delegated-fix-lane.md` | MODIFY | `# Delegated fix lane (FEAT-965)` | `wiki/sdd-tooling/sdd/delegated-fix-lane.md:6` | 1 |
@@ -852,7 +925,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:1dcf68e210ffd60ad067173bd13c43939f177cbcc58ee911b2f212d48b541751 evaluation_digest=sha256:3e12d5d33f3e0b2fadc8bb901b897be6fdb17de2a1edbe223aa7bd29b43b0635 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:b6462f2b2b46efd8082d1cc20bcbcd6c65ae828f416fefbf95cc93edfba3bb13 evaluation_digest=sha256:686b962d418b8286bb062e04f0a375fe4769515dfc121ab99542fe14d4ad4cd4 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -902,10 +975,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:3e12d5d33f3e0b2fadc8bb901b897be6fdb17de2a1edbe223aa7bd29b43b0635",
+  "evaluation_digest": "sha256:686b962d418b8286bb062e04f0a375fe4769515dfc121ab99542fe14d4ad4cd4",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:1dcf68e210ffd60ad067173bd13c43939f177cbcc58ee911b2f212d48b541751",
+  "input_digest": "sha256:b6462f2b2b46efd8082d1cc20bcbcd6c65ae828f416fefbf95cc93edfba3bb13",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -921,7 +994,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:de8579be4050a51d1bb5d9bd97d209fcc45331dd618899157d0a27e2cec7ca70",
+    "structural_revision": "sha256:495dca2e1f051dc53f47bddd0842411a33616c1381862cbfad75a09c1901ec93",
     "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
   },
   "status": "pass"
@@ -935,7 +1008,7 @@ Coverage:
 - [x] Closure timing — accepted design: confirm integration for features, briefs and inline fixes alike.
 - [x] Claim expiry — no automatic TTL release; unknown activity requires explicit host review.
 - [x] Recovery trigger — bounded host retry at closeout entry or explicit CLI invocation; no scheduler/webhook service.
-- [x] Spec status/version — draft for review; next release, version unassigned, matching existing SDD specs.
+- [x] Spec status/version — approved for the next release, version unassigned.
 
 No unresolved design blocker is delegated to implementation. Changing the proof policy, ownership guard or
 storage contract requires revising this spec before task creation.
@@ -952,7 +1025,7 @@ the necessity ladder were checked in this authoring session.
 - `wiki/sdd-tooling/sdd/ledger-outbox.md` — update: intention store versus event outbox, pending states, durable
   receipts/pins, retry after worktree deletion and independent Jira/publication outcomes.
 - `wiki/sdd-tooling/sdd/delegated-fix-lane.md` — update: claim bindings, handoff/launch failure, explicit assertions,
-  feature/brief parity and conservative stale-claim recovery.
+  the inline index, signing order, voluntary cancellation and conservative stale-claim recovery.
 - `wiki/sdd-tooling/sdd/ledger-fix-groups.md` — update: association versus source feature, closure status report,
   partial resolution, legacy migration and per-issue reviewed recovery.
 - **API modules:** `parrot.knowledge.wiki.ledger.resolution_models`, `parrot.knowledge.wiki.ledger.closure_store`,
@@ -964,3 +1037,4 @@ the necessity ladder were checked in this authoring session.
 |---|---|---|---|
 | 0.1 | 2026-12-15 | Jesus Lara / Codex | Initial draft from the 24-claim reconciliation and accepted full scope |
 | 0.2 | 2026-12-30 | Jesus Lara / Claude | Review against current `dev`: criterion IDs in the FEAT-1093 format (statements unchanged), host-applied `.claude/` edits, four document-contract tests added to M6 and the Validation Contract |
+| 0.3 | 2026-12-30 | Jesus Lara / Codex | Align the ladder, anchors and validation with dev. Define signed evidence, the inline index and voluntary owner withdrawal. Clarify AC19 and AC20 while retaining all 24 IDs. |
