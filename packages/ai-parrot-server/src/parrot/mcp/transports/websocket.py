@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
@@ -123,24 +122,6 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
         )
         return session_id
 
-    def _session_owner(self, request: web.Request) -> str:
-        """Identify the authenticated principal of a connection.
-
-        Args:
-            request: The request ``_authenticate_request`` just accepted.
-
-        Returns:
-            The published identity when there is one, otherwise a digest of the presented credential.
-        """
-        user = request.get("mcp_user")
-        if user and user.get("user_id"):
-            return json.dumps(["user", user.get("user_id"), user.get("client_id"), user.get("tenant_id")], default=str)
-        credential = [
-            request.headers.get("Authorization", ""),
-            request.headers.get(self.config.api_key_header, ""),
-        ]
-        return hashlib.sha256(json.dumps(credential).encode("utf-8")).hexdigest()
-
     async def _handle_websocket(self, request: web.Request) -> web.WebSocketResponse:
         """Handle WebSocket connection upgrade and message loop."""
         # OAuth authentication check
@@ -169,6 +150,11 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
         ws = web.WebSocketResponse(heartbeat=30.0)
         await ws.prepare(request)
 
+        # Another principal may have taken the id during the awaits above: check again, then insert.
+        if session_id in self.sessions and self.sessions[session_id].owner != owner:
+            self.logger.warning("Refusing a live session id presented by another principal")
+            session_id = str(uuid.uuid4())
+
         # Create connection object
         connection = WebSocketConnection(
             websocket=ws,
@@ -194,7 +180,7 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
             # Message handling loop
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
-                    await self._handle_message(session_id, msg.data)
+                    await self._handle_message(session_id, msg.data, ws)
                 elif msg.type == WSMsgType.ERROR:
                     self.logger.error("WebSocket error for %s: %s", session_id, ws.exception())
                     break
@@ -217,7 +203,7 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
 
         return ws
 
-    async def _handle_message(self, session_id: str, message_data: str):
+    async def _handle_message(self, session_id: str, message_data: str, reply_to: web.WebSocketResponse):
         """Handle incoming JSON-RPC message from WebSocket client."""
         try:
             data = json.loads(message_data)
@@ -260,24 +246,16 @@ class WebSocketMCPServer(OAuthRoutesMixin, RemoteMCPServerBase):
                     }
                 }
 
-            # Send response back to client
-            connection = self.sessions.get(session_id)
-            if connection:
-                await self._send_message(connection.websocket, response)
+            # Reply on the socket that asked, never on whatever now holds the session id.
+            await self._send_message(reply_to, response)
 
         except json.JSONDecodeError as e:
             self.logger.error("Invalid JSON from %s: %s", session_id, e)
             # Send parse error
-            connection = self.sessions.get(session_id)
-            if connection:
-                await self._send_message(connection.websocket, {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {
-                        "code": -32700,
-                        "message": "Parse error"
-                    }
-                })
+            await self._send_message(
+                reply_to,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+            )
 
     async def _send_message(self, ws: web.WebSocketResponse, message: Dict[str, Any]):
         """Send JSON-RPC message to WebSocket client."""

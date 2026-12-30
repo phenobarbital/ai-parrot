@@ -341,6 +341,53 @@ async def navigator_request_identity(
     )
 
 
+def navigator_bearer_identity(request: web.Request, *, resource: str | None) -> dict[str, object]:
+    """Read the Bearer identity Navigator's middleware validated, without delegation rules.
+
+    For independently configured servers: no tenant, grant or scope requirement. A
+    delegated OAuth token is still accepted only for the resource it was issued for.
+
+    Args:
+        request: The request the authentication middleware has processed.
+        resource: The server's OAuth resource identifier, when it configures one.
+
+    Returns:
+        ``user_id``, ``credential_type`` and, for an OAuth token, ``client_id`` and ``scopes``.
+
+    Raises:
+        web.HTTPUnauthorized: The middleware published no valid Bearer user identity.
+    """
+    if request.get("authenticated") is not True or request.get(AUTH_MECHANISM_KEY) != "bearer":
+        raise web.HTTPUnauthorized(reason="A validated Navigator Bearer credential is required")
+    bearer_context = request.get(AUTH_BEARER_CONTEXT_KEY)
+    claims = request.get("userdata")
+    if not callable(getattr(bearer_context, "get", None)) or not callable(getattr(claims, "get", None)):
+        raise web.HTTPUnauthorized(reason="Navigator bearer evidence is missing")
+    user_id = _text(_value(bearer_context, "user_id"))
+    if not _same_identity(user_id, _value(claims, "user_id")):
+        raise web.HTTPUnauthorized(reason="Navigator bearer subject is invalid")
+
+    oauth = is_oauth_user_token(claims)
+    if (oauth or (_value(claims, "aud") is not None and resource is not None)) and (
+        resource is None or not _resource_audience(claims, resource)
+    ):
+        raise web.HTTPUnauthorized(reason="Navigator resource audience is invalid")
+    if not oauth:
+        if _value(bearer_context, "client_id") not in (None, ""):
+            raise web.HTTPUnauthorized(reason="Navigator machine credential is not a user identity")
+        return {"user_id": user_id, "credential_type": "session"}
+
+    client_id = _text(_value(claims, "client_id"))
+    if not _same_identity(client_id, _value(bearer_context, "client_id")):
+        raise web.HTTPUnauthorized(reason="Navigator OAuth client evidence is invalid")
+    return {
+        "user_id": user_id,
+        "credential_type": "oauth",
+        "client_id": client_id,
+        "scopes": sorted(request_token_scopes(request) or ()),
+    }
+
+
 async def _admit_protected_action(
     request: web.Request, action: str
 ) -> tuple[PermissionContext, ResourceType, object, object]:

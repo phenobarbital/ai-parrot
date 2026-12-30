@@ -1,9 +1,11 @@
+import hashlib
+import json
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiohttp import web
-from parrot.handlers.navigator_access import navigator_request_identity
+from parrot.handlers.navigator_access import navigator_bearer_identity, navigator_request_identity
 from parrot.mcp.config import AuthMethod, MCPServerConfig
 from parrot.mcp.oauth_server import (
     WELL_KNOWN_PRM_PATH,
@@ -197,10 +199,52 @@ class RemoteMCPServerBase(_CoreMCPServerBase):
         elif auth_method == AuthMethod.BEARER:
             return await self._authenticate_bearer(request)
 
-        return None
+        return await self._reject_identity(request, 401, "Unsupported authentication method")
+
+    def _require_no_authentication(self, transport: str) -> None:
+        """Refuse to serve when authentication is configured on a transport that cannot check it.
+
+        Args:
+            transport: Transport name, for the error message.
+
+        Raises:
+            ValueError: ``auth_method`` is not ``NONE``.
+        """
+        if self.config.auth_method != AuthMethod.NONE:
+            raise ValueError(
+                f"The {transport} MCP transport cannot check {self.config.auth_method.value!r} authentication"
+            )
+
+    @property
+    def navigator_delegation(self) -> bool:
+        """True for a Navigator agent mount, which requires a delegated user identity.
+
+        Independently configured servers keep the rules of their own authentication method.
+        """
+        return getattr(self, "_mount", None) is not None
+
+    def _session_owner(self, request: web.Request) -> str:
+        """Identify the authenticated principal that opens or uses a transport session.
+
+        Args:
+            request: The request ``_authenticate_request`` just accepted.
+
+        Returns:
+            The published identity when there is one, otherwise a digest of the presented credential.
+        """
+        user = request.get("mcp_user")
+        if user and user.get("user_id"):
+            return json.dumps(["user", user.get("user_id"), user.get("client_id"), user.get("tenant_id")], default=str)
+        credential = [
+            request.headers.get("Authorization", ""),
+            request.headers.get(self.config.api_key_header, ""),
+        ]
+        return hashlib.sha256(json.dumps(credential).encode("utf-8")).hexdigest()
 
     async def _authenticate_api_key(self, request: web.Request) -> web.Response | None:
         """Validate API key from header."""
+        if self.api_key_store is None:
+            return await self._reject_identity(request, 401, "API key validation is unavailable")
         api_key = request.headers.get(self.config.api_key_header)
         if not api_key:
             return self._unauthorized_response(
@@ -224,7 +268,7 @@ class RemoteMCPServerBase(_CoreMCPServerBase):
     def _authenticate_oauth_internal(self, request: web.Request) -> web.Response | None:
         """Validate OAuth access token from internal OAuth server."""
         if not self.oauth_server:
-            return None
+            return self._unauthorized_response("Token validation is unavailable", request=request)
 
         token = self.oauth_server.bearer_token_from_header(request.headers.get("Authorization"))
         if not self.oauth_server.is_token_valid(token):
@@ -265,12 +309,16 @@ class RemoteMCPServerBase(_CoreMCPServerBase):
         audience = token_info.get("aud")
         if isinstance(audience, str):
             audience = [audience]
-        if not resource or not isinstance(audience, (list, tuple)) or resource not in audience:
+        audience_matches = isinstance(audience, (list, tuple)) and resource in audience
+        # A mount requires an audience; a standalone server checks the one it configures.
+        if (self.navigator_delegation or resource) and not (resource and audience_matches):
             return await self._reject_identity(request, 401, "Invalid token audience")
 
         subject = token_info.get("sub")
         client_id = token_info.get("client_id")
-        if not isinstance(subject, str) or not subject or subject == client_id:
+        if not self.navigator_delegation:
+            subject = subject or client_id  # machine clients stay valid on independent servers
+        if not isinstance(subject, str) or not subject or (self.navigator_delegation and subject == client_id):
             return await self._reject_identity(request, 401, "A user subject is required")
 
         scope = token_info.get("scope")
@@ -290,8 +338,10 @@ class RemoteMCPServerBase(_CoreMCPServerBase):
     async def _authenticate_bearer(self, request: web.Request) -> web.Response | None:
         """Adapt the Bearer identity validated by Navigator's middleware.
 
-        Only a delegated OAuth user token for this server's resource is
-        accepted. The token itself is never read, stored or introspected.
+        A Navigator agent mount accepts only a delegated OAuth user token for its
+        resource, with tenant membership. A standalone server accepts any Bearer
+        identity the middleware validated. Without that evidence both refuse. The
+        token itself is never read, stored or introspected.
 
         Args:
             request: The inbound request.
@@ -301,6 +351,15 @@ class RemoteMCPServerBase(_CoreMCPServerBase):
         """
         request.pop("mcp_user", None)
         resource = self.config.oauth2_resource_server_url
+        if not self.navigator_delegation:
+            try:
+                request["mcp_user"] = navigator_bearer_identity(request, resource=resource)
+            except web.HTTPException as error:
+                return await self._reject_identity(request, error.status, error.reason)
+            except Exception as error:  # noqa: BLE001 - dependency failures never grant access
+                self.logger.error("Navigator identity check failed: %s", type(error).__name__)
+                return await self._reject_identity(request, 503, "Navigator authorization is temporarily unavailable")
+            return None
         try:
             context = await navigator_request_identity(
                 request, resource=resource, channel=MCP_CHANNEL, single_tenant=self._single_tenant()

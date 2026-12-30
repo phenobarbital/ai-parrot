@@ -363,6 +363,11 @@ class StreamableHttpMCPServer(HttpMCPServer):
     # Session management
     # ------------------------------------------------------------------
 
+    @property
+    def _requires_delegated_binding(self) -> bool:
+        """True when a session must be bound to user, tenant, client and resource."""
+        return self.navigator_delegation and self.config.auth_method in DELEGATED_AUTH_METHODS
+
     def _principal(self, request: web.Request) -> Any:
         """Return a stable identifier for the request's authenticated caller.
 
@@ -378,9 +383,13 @@ class StreamableHttpMCPServer(HttpMCPServer):
         ``None`` only when no authentication is configured at all, where
         there is no identity to bind to and ownership is not enforced.
         """
-        if self.config.auth_method in DELEGATED_AUTH_METHODS:
+        if self._requires_delegated_binding:
             return self._delegated_binding(request)
         user = request.get("mcp_user")
+        if self.config.auth_method in DELEGATED_AUTH_METHODS and isinstance(user, dict):
+            # Standalone servers: keep two OAuth clients of one user in separate sessions.
+            if user.get("user_id") and user.get("client_id"):
+                return json.dumps([str(user["user_id"]), str(user["client_id"])])
         if isinstance(user, dict):
             for key in ("user_id", "id", "sub", "username", "email"):
                 value = user.get(key)
@@ -485,7 +494,7 @@ class StreamableHttpMCPServer(HttpMCPServer):
         """
         await self._prune_sessions()
         principal = self._principal(request)
-        if principal is None and self.config.auth_method in DELEGATED_AUTH_METHODS:
+        if principal is None and self._requires_delegated_binding:
             return None  # an incomplete identity owns nothing, not even a record without one
         session = self._sessions.get(session_id)
         if session is None:
@@ -653,7 +662,7 @@ class StreamableHttpMCPServer(HttpMCPServer):
         auth_response = await self._authenticate_request(request)
         if auth_response:
             return auth_response
-        if self.config.auth_method in DELEGATED_AUTH_METHODS and self._principal(request) is None:
+        if self._requires_delegated_binding and self._principal(request) is None:
             return await self._reject_identity(request, 401, "Delegated identity is incomplete")
         for check in (self._check_origin, self._check_protocol_header):
             error = check(request)

@@ -27,6 +27,8 @@ import asyncio
 import contextlib
 import json
 
+from types import SimpleNamespace
+
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
@@ -1088,8 +1090,9 @@ class TestPrincipalBinding:
         assert server._principal(request) == "alice@example.com"
 
     def test_incomplete_delegated_identity_does_not_bind(self):
-        """FEAT-1089: delegated sessions need user, tenant, client and resource."""
+        """FEAT-1089: agent-mount sessions need user, tenant, client and resource."""
         server = make_server(auth_method=AuthMethod.BEARER)
+        server._mount = SimpleNamespace(_config=SimpleNamespace(default_tenant_id=None))
         request = self._request(server, Authorization="Bearer x")
         request["mcp_user"] = {"email": "alice@example.com"}
         assert server._principal(request) is None
