@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1096 - Private SDD research
 **Spec**: `sdd/specs/private-sdd-research.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6888, TASK-6893, TASK-6892, TASK-6898, TASK-6899, TASK-6900, TASK-6901, TASK-6902, TASK-6897
@@ -144,4 +144,14 @@ Check the page with the spec-scoped techwiki command and verify the API link res
 
 ## Completion Note
 
-Reserved for the finalizer.
+- Task: TASK-6908
+- Feature: private-sdd-research
+- Implementation SHA: bb5471267a75c69c53e03913a04de29a916d7793
+- Closed at (UTC): 2026-12-30T11:12:42+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| verification | Checked the privacy module, term and credential handling, retention, recovery and the reference link. Spec-scoped techwiki check passed. |

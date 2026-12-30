@@ -568,7 +568,7 @@
       "feature": "private-sdd-research",
       "feature_id": "FEAT-1096",
       "spec": "sdd/specs/private-sdd-research.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -590,8 +590,9 @@
       "parallelism_notes": "TASK-6888 defines research_root and research_dirs. TASK-6893 defines the current consultation layout. TASK-6892 enforces prune behavior. TASK-6898 provides published_patches and added_lines. TASK-6899 creates PrivacyFinding, load_terms, forbidden_paths, scan_lines and main. TASK-6900 registers the public CLI. TASK-6901 adds render_privacy_block and installation behavior. TASK-6902 defines the CI base and secret policy. TASK-6897 ships the revised flow instructions.",
       "assigned_to": null,
       "started_at": "2026-12-30T00:33:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6908-document-private-research.md"
+      "completed_at": "2026-12-30T11:12:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6908-document-private-research.md",
+      "verification": "verified"
     }
   ]
 }
