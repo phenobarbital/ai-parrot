@@ -1,0 +1,7 @@
+{
+  "identity": "scripts-issue-claims-fixes",
+  "issue_type": "Improvement",
+  "namespace": "spec",
+  "project": "NAV",
+  "source": "sdd/specs/scripts-issue-claims-fixes.spec.md"
+}
