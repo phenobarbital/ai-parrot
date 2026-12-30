@@ -2,10 +2,10 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
-**Depends-on**: TASK-6842, TASK-6844, TASK-6845, TASK-6846, TASK-6847, TASK-6848
+**Depends-on**: TASK-6842, TASK-6844, TASK-6845, TASK-6846, TASK-6847, TASK-6848, TASK-6909, TASK-6910
 **Assigned-to**: unassigned
 
 ## Context
@@ -14,7 +14,7 @@ La activación depende del estado real de políticas, credenciales y consumidore
 
 ## Scope
 
-**Ladder**: R7 · reuses `permission_context_for` — verified: `packages/ai-parrot-server/src/parrot/handlers/caller_context.py:29`. Does NOT Exist `guard_navigator_credentials` (query: `rg 'def guard_navigator_credentials' packages`) · est. 115 LOC
+**Ladder**: R7 · reuses `permission_context_for` — verified: `packages/ai-parrot-server/src/parrot/handlers/caller_context.py:29`. Does NOT Exist `guard_navigator_credentials` (query: `rg 'def guard_navigator_credentials' packages`) · est. 115 LOC **Estado actual de la rama** (sustituye las afirmaciones Does NOT Exist de esta línea): `protected_dispatch` ya existe en `packages/ai-parrot/src/parrot/tools/manager.py` (TASK-6828) y `guard_navigator_credentials` / `navigator_request_identity` en `handlers/navigator_access.py` (TASK-6826/6827). Reutilizarlos, no recrearlos; no es un conflicto de alcance.
 
 M3: Identidad · Filtro de transporte, identidad por petición y guía · AC 3, AC 4, AC 10. La estimación corresponde al módulo completo.
 
@@ -140,4 +140,17 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6849
+- Feature: navigator-auth-1
+- Implementation SHA: a078f2b11b0be44f5edc579798f7d1d0c09fb0e6
+- Closed at (UTC): 2026-12-30T14:29:40+00:00
+- Fix commits: a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review | Manual implementation review. Independent review outstanding. |
+| scope | Reviewed the migration guide against the deployment conditions. Only the check command appears before cutover. Backup verification and write suspension precede the destructive migration. Client recreation, joint recovery, legacy HITL pauses and public delegation restrictions are documented. No deployment or migration was performed. |
+| tested_head | a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f |
+| tests | 1080 feature and regression tests, 41 observer tests, 6 UI tests passed. Ruff and techwiki passed. |

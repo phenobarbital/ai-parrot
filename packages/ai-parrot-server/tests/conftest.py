@@ -229,3 +229,108 @@ def host_pyproject_text() -> str:
     """The host's current pyproject.toml text."""
     here = Path(__file__).parent.parent.parent  # packages/
     return (here / "ai-parrot" / "pyproject.toml").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1089: validated Navigator identity and a real PDP for handler tests.
+# ---------------------------------------------------------------------------
+
+#: Subject group the default PDP grants to.
+NAVIGATOR_GROUP = "staff"
+#: Default ``(resource, action)`` grants of :func:`navigator_pdp`.
+NAVIGATOR_GRANTS = (
+    ("agent:*", "agent:list"),
+    ("agent:*", "agent:chat"),
+    ("tool:*", "tool:list"),
+    ("tool:*", "tool:execute"),
+)
+
+
+def navigator_session(user_id, *, tenant="server-tenant", groups=(NAVIGATOR_GROUP,), superuser=False) -> dict:
+    """Session data as Navigator stores it for one authenticated single-tenant user."""
+    from navigator_auth.conf import AUTH_SESSION_OBJECT
+
+    return {
+        "user_id": user_id,
+        AUTH_SESSION_OBJECT: {
+            "user_id": user_id,
+            "username": user_id,
+            "programs": [tenant],
+            "groups": list(groups),
+            "superuser": superuser,
+        },
+    }
+
+
+def identify(request, user_id, **session_kwargs):
+    """Publish on ``request`` what Navigator's middlewares publish for a validated cookie session."""
+    from navigator_auth.conf import AUTH_MECHANISM_KEY
+    from navigator_session.conf import SESSION_OBJECT
+
+    request["authenticated"] = True
+    request[AUTH_MECHANISM_KEY] = "cookie"
+    request[SESSION_OBJECT] = navigator_session(user_id, **session_kwargs)
+    request.user = types.SimpleNamespace(id=user_id)
+    return request
+
+
+def navigator_middleware(user_id, **session_kwargs):
+    """aiohttp middleware standing in for Navigator's session and authentication middlewares."""
+    from aiohttp import web
+
+    @web.middleware
+    async def _identity(request, handler):
+        identify(request, user_id, **session_kwargs)
+        return await handler(request)
+
+    return _identity
+
+
+def navigator_pdp(grants=NAVIGATOR_GRANTS):
+    """A deny-by-default ``PolicyEvaluator`` allowing ``grants`` to :data:`NAVIGATOR_GROUP` only.
+
+    The result is installed as ``app["abac"]``.
+    """
+    from navigator_auth.abac.policies.abstract import PolicyEffect
+    from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+    from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+
+    evaluator = PolicyEvaluator()
+    evaluator.load_policies(
+        [
+            ResourcePolicy(
+                name=f"test_allow_{index}",
+                effect=PolicyEffect.ALLOW,
+                resources=[resource],
+                actions=[action],
+                subjects={"groups": [NAVIGATOR_GROUP]},
+            )
+            for index, (resource, action) in enumerate(grants)
+        ]
+    )
+    return types.SimpleNamespace(evaluator=evaluator)
+
+
+def host_method(bot, name, func):
+    """Give ``bot`` a method declared by a host class, the kind a chat user may call by name."""
+    bot.__class__ = type(f"Host{type(bot).__name__}", (type(bot),), {name: staticmethod(func)})
+
+
+@pytest.fixture
+def surface_authorization(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the lightweight surface request doubles a Navigator session and policy evaluator."""
+    from typing import Any
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+    from parrot.auth.permission import PermissionContext
+    from parrot.handlers.navigator_access import authorize_protected_action
+
+    async def authorize(request: Any, *, action: str, resource_name: str) -> PermissionContext:
+        """Apply the real policy check to the subject of the fake request."""
+        req = make_mocked_request("POST", "/", app=web.Application())
+        req.app["abac"] = request.app.get("abac", navigator_pdp())
+        if request.user:
+            identify(req, request.user.user_id)
+        return await authorize_protected_action(req, action=action, resource_name=resource_name)
+
+    monkeypatch.setattr("parrot.handlers.ui_surfaces.authorize_protected_action", authorize)

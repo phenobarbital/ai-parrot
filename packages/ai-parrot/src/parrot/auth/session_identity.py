@@ -8,13 +8,15 @@ differs per backend — ``user_id`` (BasicAuth / Troc / Django), ``id``
 setting. Reading ``session["user_id"]`` therefore only works for the
 BasicAuth-shaped backends; nothing at all sets ``request["user_id"]``.
 
-The one field EVERY backend populates is ``Identity.id`` on the
+The canonical identity is the local Navigator ``user_id`` on the
 :class:`navigator_auth.identities.AuthUser` object that the auth middleware
 and ``@user_session()`` attach to ``request.user`` (and, for class-based
-views, to ``self.user``). ``Identity.id`` is typed ``Any``: an ``int``
-primary key for DB-backed users, a string for token/external identities —
-so callers that key caches, memory, or permission principals by it must
-normalize it to ``str``, which :func:`resolve_user_id` does.
+views, to ``self.user``). External backends (Azure, GitHub, ...) publish the
+provider's account id on ``Identity.id`` and the local user on ``user_id``,
+so ``user_id`` wins and ``id`` is the fallback for identities without it.
+Both are typed loosely (an ``int`` primary key or a string), so callers that
+key caches, memory, or permission principals by the id must normalize it to
+``str``, which :func:`resolve_user_id` does.
 
 Public API:
     - :func:`resolve_session_user`: the ``AuthUser``/``Identity`` object.
@@ -32,9 +34,10 @@ logger = logging.getLogger("parrot.auth.session_identity")
 __all__ = ["resolve_session_user", "resolve_user_id", "resolve_session_email"]
 
 # Attribute names carrying an id on an ``Identity``/``AuthUser``, most
-# canonical first. ``id`` is ``Identity``'s own required column; the rest
-# cover backends that also expose their native attribute on the object.
-_IDENTITY_ID_ATTRS: tuple[str, ...] = ("id", "user_id", "userid", "object_id", "upn", "username")
+# canonical first. ``user_id`` is the local Navigator user; ``id`` is
+# ``Identity``'s own required column (the provider's account id on external
+# backends); the rest cover backends exposing their native attribute.
+_IDENTITY_ID_ATTRS: tuple[str, ...] = ("user_id", "id", "userid", "object_id", "upn", "username")
 
 
 def _conf(name: str, fallback: str) -> str:
@@ -94,9 +97,9 @@ def resolve_user_id(request: Any, session: Any = None) -> str | None:
 
     Resolution order (first non-empty wins):
 
-    1. ``request.user`` / ``request["user"]`` -> ``Identity.id`` (the only
-       field every navigator-auth backend sets), then that object's native
-       id attributes and finally its ``username``.
+    1. ``request.user`` / ``request["user"]`` -> the local ``user_id``, then
+       ``Identity.id``, then that object's native id attributes and finally
+       its ``username``.
     2. The session's flat ``AUTH_USERID_ATTRIBUTE`` key (``user_id`` by
        default) — what BasicAuth-shaped backends write.
     3. The same key nested under ``AUTH_SESSION_OBJECT`` — navigator-auth's

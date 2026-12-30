@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6833
@@ -14,12 +14,14 @@ Una respuesta humana puede llegar después de que cambien las pertenencias o los
 
 ## Scope
 
-**Ladder**: R7 · reuses `ToolManager` — verified: `packages/ai-parrot/src/parrot/tools/manager.py:2042`. Does NOT Exist `protected_dispatch` (query: `rg 'def protected_dispatch' packages`) · est. 110 LOC
+**Ladder**: R7 · reuses `ToolManager` — verified: `packages/ai-parrot/src/parrot/tools/manager.py:2042`. Does NOT Exist `protected_dispatch` (query: `rg 'def protected_dispatch' packages`) · est. 110 LOC **Estado actual de la rama** (sustituye las afirmaciones Does NOT Exist de esta línea): `protected_dispatch` ya existe en `packages/ai-parrot/src/parrot/tools/manager.py` (TASK-6828) y `guard_navigator_credentials` / `navigator_request_identity` en `handlers/navigator_access.py` (TASK-6826/6827). Reutilizarlos, no recrearlos; no es un conflicto de alcance.
 
 M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5. La estimación corresponde al módulo completo.
 
 - En _handle_hitl_resume resuelve de nuevo usuario, tenant y agente antes de entrar al procesamiento interno. Verifica coincidencia con el turno esperado y aplica el mismo protected_dispatch usado en el turno normal.
 - Una interacción autorizada se reanuda una sola vez. Un cambio de identidad o revocación no consume la interacción ni ejecuta herramientas.
+
+El responsable autorizó el 2026-12-30 conservar el tenant de origen en la suspensión y rechazar la reanudación si falta o difiere, incluido el acceso al catálogo de la pausa.
 
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
@@ -28,6 +30,12 @@ M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | Reautorizar AgentTalk._handle_hitl_resume |
+| `packages/ai-parrot-server/src/parrot/human/suspended_store.py` | MODIFY | Conservar y validar el tenant junto a la identidad del turno |
+| `packages/ai-parrot-server/tests/test_suspended_store.py` | MODIFY | Verificar la serialización y el rechazo de pausas antiguas |
+| `packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py` | MODIFY | Probar la reanudación con tenant verificado |
+| `packages/ai-parrot-server/tests/test_hitl_web_suspend_resume.py` | MODIFY | Comprobar el tenant al suspender y reanudar |
+| `packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py` | MODIFY | Aislar catálogos de pausas de otro tenant |
+| `packages/ai-parrot/tests/human/test_hitl_audit_ingress.py` | MODIFY | Conservar la identidad autenticada y la correlación de auditoría |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -121,4 +129,17 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6834
+- Feature: navigator-auth-1
+- Implementation SHA: 9153a6d7a9e0205da891dc5f5d323427dcd0e34b
+- Closed at (UTC): 2026-12-30T14:29:32+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review | Manual implementation review. Independent review outstanding. |
+| scope | The approved tenant binding supplements the receipt and winner checks from 3ce47fabf2. Both dataset lookup and receipt require the stored interaction, bot, tenant, user and session to match. The tenant comes from the authenticated turn. Missing or foreign tenants cannot consume the reply. The original-turn audit and duplicate response tests passed. |
+| tested_head | a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f |
+| tests | 1080 feature and regression tests, 41 observer tests, 6 UI tests passed. Ruff and techwiki passed. |

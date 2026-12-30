@@ -2,10 +2,10 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
-**Depends-on**: TASK-6834, TASK-6835, TASK-6836
+**Depends-on**: TASK-6834, TASK-6835, TASK-6836, TASK-6910
 **Assigned-to**: unassigned
 
 ## Context
@@ -14,7 +14,7 @@ Los controles repartidos entre handlers y gestor necesitan una prueba observable
 
 ## Scope
 
-**Ladder**: R7 · reuses `ToolManager` — verified: `packages/ai-parrot/src/parrot/tools/manager.py:2042`. Does NOT Exist `protected_dispatch` (query: `rg 'def protected_dispatch' packages`) · est. 110 LOC
+**Ladder**: R7 · reuses `ToolManager` — verified: `packages/ai-parrot/src/parrot/tools/manager.py:2042`. Does NOT Exist `protected_dispatch` (query: `rg 'def protected_dispatch' packages`) · est. 110 LOC **Estado actual de la rama** (sustituye las afirmaciones Does NOT Exist de esta línea): `protected_dispatch` ya existe en `packages/ai-parrot/src/parrot/tools/manager.py` (TASK-6828) y `guard_navigator_credentials` / `navigator_request_identity` en `handlers/navigator_access.py` (TASK-6826/6827). Reutilizarlos, no recrearlos; no es un conflicto de alcance.
 
 M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5. La estimación corresponde al módulo completo.
 
@@ -91,7 +91,7 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 ### `packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py` (MODIFY)
 
 ```python
-# AFTER — `async def test_request_identity_requires_membership() -> None:` en packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py (alta de TASK-6826)
+# AFTER — `async def test_request_identity_requires_membership(` (firma multilínea con fixtures) en packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py (alta de TASK-6826)
 # occurrences: 1 prevista al integrar la dependencia. Verificar con grep -Fxc antes de editar.
 # El archivo no existe en la base. Si cambia la firma, reconciliar con la tarea creadora.
 async def test_protected_dispatch_denies_before_effect() -> None:
@@ -128,4 +128,17 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6837
+- Feature: navigator-auth-1
+- Implementation SHA: 0b5f81051b2fa6b77f0c14c3b6c8598c3a8e21f6
+- Closed at (UTC): 2026-12-30T14:29:35+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review | Manual implementation review. Independent review outstanding. |
+| scope | The HTTP tests exercise refused MCP registration, missing and malformed decisions after listing, the shared history writer, tenant mismatches, and authorized and cancelled dispatch. Reviewed the streaming tests alongside the handler framing regressions and the new partial-turn tests. |
+| tested_head | a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f |
+| tests | 1080 feature and regression tests, 41 observer tests, 6 UI tests passed. Ruff and techwiki passed. |

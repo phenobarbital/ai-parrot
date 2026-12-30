@@ -1,9 +1,8 @@
-"""PBAC (fail-open) mixin of :class:`StudioBaseView` — ``astudio:<area>`` resource checks."""
+"""PBAC (fail-closed) mixin of :class:`StudioBaseView` — ``astudio:<area>`` resource checks."""
 
 from __future__ import annotations
 
-# PBAC (Policy-Based Access Control) — optional, fail-open if absent.
-# Mirrors handlers/bots.py `_PBACHandlerMixin` exactly.
+# PBAC (Policy-Based Access Control): without it no Studio mutation is allowed (FEAT-1089).
 try:
     from navigator_auth.abac.policies.resources import ResourceType as _ResourceType
 
@@ -17,10 +16,10 @@ from parrot.auth.eval_context import build_eval_context as _core_build_eval_cont
 
 
 class _StudioPbacMixin:
-    """Fail-open PBAC checks under the ``astudio:<area>`` resource namespace."""
+    """Fail-closed PBAC checks under the ``astudio:<area>`` resource namespace."""
 
     def _get_pbac_evaluator(self):
-        """Return the PDP evaluator from ``app['abac']``, or ``None`` (fail-open).
+        """Return the PDP evaluator from ``app['abac']``, or ``None``.
 
         Returns:
             ``PolicyEvaluator`` instance when PBAC is configured, ``None``
@@ -36,14 +35,14 @@ class _StudioPbacMixin:
 
         Returns:
             ``EvalContext`` instance, or ``None`` if unavailable
-            (fail-open — callers must handle ``None``).
+            (callers must treat ``None`` as unavailable).
         """
         if not _PBAC_AVAILABLE:
             return None
         return await _core_build_eval_context(self.request)
 
-    async def _pbac_allowed(self, resource: str, action: str) -> bool:
-        """Fail-open PBAC check for a Studio resource id.
+    async def _pbac_allowed(self, resource: str, action: str) -> bool | None:
+        """PBAC check for a Studio resource id.
 
         Args:
             resource: Studio area, e.g. ``"agents"`` — namespaced
@@ -53,43 +52,35 @@ class _StudioPbacMixin:
             action: The action string, e.g. ``"astudio:agents:create"``.
 
         Returns:
-            ``True`` when access is allowed OR when no PDP is configured
-            (fail-open — same posture as ``_PBACHandlerMixin``); ``False``
-            only on an explicit deny from a configured evaluator.
+            ``True`` only on an explicit allow, ``False`` on a deny, and
+            ``None`` when no decision can be made (no PDP, no evaluation
+            context, evaluator error or malformed answer).
         """
-        evaluator = self._get_pbac_evaluator()
-        if evaluator is None:
-            return True
-        ctx = await self._build_eval_context()
-        if ctx is None:
-            return True
         resource_name = f"astudio:{resource}"
         try:
-            result = evaluator.check_access(ctx, _ResourceType.URI, resource_name, action)
-            return bool(getattr(result, "allowed", True))
-        except Exception as exc:  # pylint: disable=broad-except
+            evaluator = self._get_pbac_evaluator()
+            ctx = None if evaluator is None else await self._build_eval_context()
+            if ctx is None:
+                self.logger.warning("Studio PBAC: no decision point for resource=%s", resource_name)
+                return None
+            allowed = evaluator.check_access(ctx, _ResourceType.URI, resource_name, action).allowed
+        except Exception as exc:  # noqa: BLE001 - a failed evaluation never grants access
             self.logger.warning(
-                "Studio PBAC: evaluator error for resource=%s action=%s, " "failing open: %s",
+                "Studio PBAC: evaluator error for resource=%s action=%s: %s",
                 resource_name,
                 action,
-                exc,
+                type(exc).__name__,
             )
-            return True
+            return None
+        return allowed if isinstance(allowed, bool) else None
 
     async def _pbac_gate(self, resource: str, action: str):
-        """Enforce a PBAC check; return a 403 response on deny, else ``None``.
+        """Enforce a PBAC check before a mutating Studio verb.
 
-        Adversarial-review fix: ``_pbac_allowed`` was implemented (and
-        unit-tested) but never CALLED by any concrete handler — a
-        configured PDP denying ``astudio:*`` had zero effect. Every
-        mutating Studio verb now opens with::
+        Every mutating verb opens with::
 
             if (denied := await self._pbac_gate("agents", "astudio:agents:create")) is not None:
                 return denied
-
-        Still fail-open by design: with no PDP configured (or on
-        evaluator errors) ``_pbac_allowed`` returns ``True`` and this
-        returns ``None``.
 
         Args:
             resource: Studio area (``"agents"``, ``"skills"``, ...) —
@@ -97,15 +88,18 @@ class _StudioPbacMixin:
             action: The action string, e.g. ``"astudio:agents:create"``.
 
         Returns:
-            An aiohttp 403 JSON response on an explicit deny; ``None``
-            when access is allowed.
+            ``None`` on an explicit allow; otherwise a 403 (denied) or 503
+            (no decision possible) JSON response.
         """
-        if await self._pbac_allowed(resource, action):
+        allowed = await self._pbac_allowed(resource, action)
+        if allowed:
             return None
         from ..models import StudioError  # local import — keeps _base dependency-light
 
+        if allowed is None:
+            error = StudioError(message="Authorization is temporarily unavailable.", code="pbac_unavailable")
+            return self.json_response(error.model_dump(), status=503)
         return self.json_response(
             StudioError(message=f"Access denied by policy for '{action}'.", code="pbac_denied").model_dump(),
             status=403,
         )
-

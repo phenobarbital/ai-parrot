@@ -43,6 +43,7 @@ class SuspendedExecution(BaseModel):
         interaction_id: UUID of the pending :class:`~parrot.human.models.HumanInteraction`.
         session_id: Agent session identifier (forwarded to ``agent.resume``).
         user_id: Authenticated user who initiated the chat request.
+        tenant_id: Server-authorized tenant. Legacy records without it load but cannot be resumed.
         agent_name: Name of the agent that was running when the interrupt fired.
         tool_call_id: LLM tool-call ID of the pending ``ask_human`` invocation.
         messages: Provider-shaped message history at the point of suspension.
@@ -55,6 +56,7 @@ class SuspendedExecution(BaseModel):
     interaction_id: str
     session_id: str
     user_id: str
+    tenant_id: str | None = None
     agent_name: str
     tool_call_id: str
     messages: list[dict[str, Any]]
@@ -63,6 +65,19 @@ class SuspendedExecution(BaseModel):
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
     )
+
+    def matches_turn(
+        self, *, interaction_id: str, bot_name: str, tenant_id: str, user_id: str | None, session_id: str | None
+    ) -> bool:
+        """Check the complete trusted binding before reusing a suspended turn or its dataset."""
+        return (
+            bool(interaction_id and bot_name and tenant_id and user_id and session_id)
+            and self.interaction_id == interaction_id
+            and (self.bot_name or self.agent_name) == bot_name
+            and self.tenant_id == tenant_id
+            and self.user_id == user_id
+            and self.session_id == session_id
+        )
 
 
 class SuspendedExecutionStore:

@@ -13,7 +13,8 @@ from navigator_session.middleware import session_middleware
 from navigator_session.storages import redis as redis_storage
 
 from parrot.auth.agent_guard import AgentAccessDenied
-from parrot.core.ws_auth import TokenValidator
+from parrot.core import ws_auth
+from parrot.core.ws_auth import AuthenticatedUser, TokenValidator
 from parrot.handlers import voice_ws
 from parrot.handlers.voice_ws import AuthenticatedVoiceWS, VoiceWSContext
 
@@ -364,3 +365,87 @@ async def test_voice_ws_session_recheck_closes_on_logout(aiohttp_client: Any) ->
     assert await _receive_json(disabled_ws) == {"type": "pong"}
     assert disabled_storage.calls == []
     await disabled_ws.close()
+
+
+class _RevocableValidator:
+    """One-argument injected validator whose verdict can be withdrawn."""
+
+    def __init__(self) -> None:
+        self.verdict: Any = "u1"
+        self.calls: list[str] = []
+
+    async def validate(self, token: str) -> AuthenticatedUser | None:
+        self.calls.append(token)
+        if isinstance(self.verdict, Exception):
+            raise self.verdict
+        if self.verdict is None or token != "good":
+            return None
+        return AuthenticatedUser(user_id=self.verdict, username="ana")
+
+
+async def _revocable_client(aiohttp_client: Any, validator: Any, interval: float = 0.0) -> Any:
+    """Serve the ping handler with a given validator and a session that stays live."""
+
+    @web.middleware
+    async def install_storage(request: web.Request, handler: Any) -> web.StreamResponse:
+        request[SESSION_STORAGE] = _FakeStorage(object())
+        return await handler(request)
+
+    app = web.Application(middlewares=[install_storage])
+    app["initial_session"] = object()
+    app["get_session_calls"] = []
+    app["bot_manager"] = _FakeManager()
+    handler = _PingWS(token_validator=validator, session_recheck_interval=interval)
+    app.router.add_get("/ws/test/{agent_id}", handler.handle)
+    return await aiohttp_client(app)
+
+
+@pytest.mark.parametrize("channel", ["subprotocol", "first_message"])
+@pytest.mark.parametrize("verdict", [None, RuntimeError("idp down"), "u2"], ids=["revoked", "idp_error", "other_user"])
+async def test_ws_revocation_is_final(aiohttp_client: Any, channel: str, verdict: Any) -> None:
+    """A new turn rechecks the token once and closes; pings do not."""
+    validator = _RevocableValidator()
+    client = await _revocable_client(aiohttp_client, validator)
+    protocols = ("jwt", "good") if channel == "subprotocol" else ()
+    ws = await client.ws_connect("/ws/test/guide", protocols=protocols)
+    if not protocols:
+        await ws.send_json({"type": "auth", "token": "good"})
+    await _receive_handshake(ws)
+
+    validator.verdict = verdict
+    await ws.send_json({"type": "ping"})
+    assert await _receive_json(ws) == {"type": "pong"}
+    await ws.send_json({"type": "speak"})
+    await _assert_closed(ws, voice_ws.WS_CLOSE_UNAUTHORIZED, "token_revoked")
+    assert validator.calls == ["good", "good"]
+
+
+async def test_ws_watcher_closes_a_revoked_token(aiohttp_client: Any) -> None:
+    """An idle socket is closed when its token is revoked, even with a live session."""
+    validator = _RevocableValidator()
+    client = await _revocable_client(aiohttp_client, validator, interval=0.02)
+    ws = await client.ws_connect("/ws/test/guide", protocols=("jwt", "good"))
+    await _receive_handshake(ws)
+
+    validator.verdict = None
+    await _assert_closed(ws, voice_ws.WS_CLOSE_UNAUTHORIZED, "token_revoked")
+
+
+async def test_ws_default_validator_receives_the_connection_request(
+    aiohttp_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stock validator reaches the IdP with the request of each channel; its refusal closes."""
+    seen: list[tuple[str, str]] = []
+
+    async def fake_navigator(request: web.Request, token: str) -> None:
+        seen.append((request.path, token))
+
+    monkeypatch.setattr(ws_auth, "validate_navigator_token", fake_navigator)
+    client = await _revocable_client(aiohttp_client, None)
+    ws = await client.ws_connect("/ws/test/guide", protocols=("jwt", "header"))
+    await _assert_closed(ws, voice_ws.WS_CLOSE_UNAUTHORIZED, "unauthorized")
+    ws = await client.ws_connect("/ws/test/guide")
+    await ws.send_json({"type": "auth", "token": "frame"})
+    await _assert_closed(ws, voice_ws.WS_CLOSE_UNAUTHORIZED, "unauthorized")
+
+    assert seen == [("/ws/test/guide", "header"), ("/ws/test/guide", "frame")]

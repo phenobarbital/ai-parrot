@@ -2,89 +2,92 @@ import uuid
 from aiohttp import web
 from navigator.views import BaseView
 from navigator.responses import JSONResponse
-from navconfig.logging import logging
+from navigator_auth.decorators import is_authenticated
 
 from parrot.bots.data import PandasAgent
+from parrot.handlers.navigator_access import ToolGate, authorize_protected_action
 from parrot.registry import agent_registry
+from parrot.tools.manager import protected_dispatch, protected_turn_denied
 from parrot.utils.paths import validate_path_segment
 
+
+@is_authenticated()
 class DataAnalystHandler(BaseView):
-    """
-    Handler for creating in-memory empty PandasAgent instances.
-    
-    This handles spinning up instances of empty PandasAgents which are 
-    used for in-session data analysis (Dataframes can be appended later).
-    These agents are intentionally ephemeral and not persistent unless specified.
-    """
-    async def post(self, request: web.Request) -> web.Response:
+    """Create an ephemeral PandasAgent without replacing an existing registration."""
+
+    async def post(self) -> web.Response:
+        """Require configuration rights before constructing or registering the analyst."""
+        request = self.request
         try:
             payload = await request.json()
-        except Exception:
-            payload = {}
+        except ValueError as exc:
+            raise web.HTTPBadRequest(reason="Invalid analyst request") from exc
+        if not isinstance(payload, dict):
+            raise web.HTTPBadRequest(reason="Expected a JSON object")
 
         name = payload.get("name", "In-Memory Data Analyst")
+        agent_name = payload.get("agent_name", name)
         agent_id = payload.get("agent_id") or str(uuid.uuid4())
         chatbot_id = payload.get("chatbot_id") or str(uuid.uuid4())
-
-        # ``agent_id`` becomes an on-disk path component (STATIC_DIR/<agent_id>/…),
-        # so an unsafe value is a path-traversal vector (CWE-22). Reject it here
-        # with a 400 instead of letting it fail deeper as a 500.
+        if not all(isinstance(value, str) and value.strip() for value in (name, agent_name, agent_id, chatbot_id)):
+            raise web.HTTPBadRequest(reason="Invalid analyst name or identifier")
         try:
             validate_path_segment(agent_id, name="agent_id")
+            validate_path_segment(chatbot_id, name="chatbot_id")
         except ValueError as exc:
-            return JSONResponse(
-                {"status": "error", "message": str(exc)},
-                status=400
-            )
-        agent_name = payload.get("agent_name", name)
-        
-        # Accept LLM config to be similar to other agent creations:
-        use_llm = payload.get("use_llm", "google")
-        llm = payload.get("llm", None)
-        system_prompt = payload.get("system_prompt", None)
-        instructions = payload.get("instructions", "Analyze the provided datasets.")
+            raise web.HTTPBadRequest(reason="Invalid analyst identifier") from exc
 
-        # Create the agent instance
-        try:
+        context = await authorize_protected_action(request, action="agent:configure", resource_name=name)
+        # Client-chosen aliases must not extend a grant for one agent to another.
+        aliases = [agent_name]
+        if payload.get("agent_id"):
+            aliases.append(agent_id)
+        if payload.get("chatbot_id"):
+            aliases.append(chatbot_id)
+        for alias in sorted(set(aliases) - {name}):
+            current = await authorize_protected_action(request, action="agent:configure", resource_name=alias)
+            if (current.user_id, current.tenant_id) != (context.user_id, context.tenant_id):
+                raise web.HTTPForbidden(reason="Access denied")
+
+        manager = request.app.get("bot_manager")
+
+        def check_available() -> None:
+            """Check both registries before construction and again after asynchronous configuration."""
+            if agent_registry.has(chatbot_id) or (manager is not None and chatbot_id in manager.get_bots()):
+                raise web.HTTPConflict(reason="Analyst already registered")
+
+        check_available()
+        gate = ToolGate(request, context)
+        with protected_dispatch(context, gate):
             agent = PandasAgent(
                 name=name,
                 agent_id=agent_id,
                 chatbot_id=chatbot_id,
                 agent_name=agent_name,
-                use_llm=use_llm,
-                llm=llm,
-                system_prompt=system_prompt,
-                instructions=instructions,
-                dataframes={}  # Explicitly empty dict
+                use_llm=payload.get("use_llm", "google"),
+                llm=payload.get("llm"),
+                system_prompt=payload.get("system_prompt"),
+                instructions=payload.get("instructions", "Analyze the provided datasets."),
+                dataframes={},
             )
-            
-            # Optionally configure instance logic and AI clients:
-            if hasattr(agent, 'configure'):
-                await agent.configure(request.app)
-            
-            bot_manager = request.app.get('bot_manager')
-            if bot_manager:
-                bot_manager.add_agent(agent)
-                
-            agent_registry.register_instance(
-                name=chatbot_id,
-                instance=agent,
-                replace=True
-            )
+            await agent.configure(request.app)
+            if gate.denial is not None:
+                raise gate.denial
+            if protected_turn_denied():
+                raise web.HTTPForbidden(reason="Access denied")
+            check_available()
+            agent_registry.register_instance(name=chatbot_id, instance=agent, replace=False)
+            if manager is not None:
+                manager.add_agent(agent)
 
-            return JSONResponse({
+        return JSONResponse(
+            {
                 "status": "success",
                 "message": "Empty PandasAgent created successfully",
                 "chatbot_id": chatbot_id,
                 "agent_id": agent_id,
                 "agent_name": agent_name,
-                "llm": llm,
-                "use_llm": use_llm
-            })
-            
-        except Exception as e:
-            logging.error(f"Failed to create PandasAgent: {e}", exc_info=True)
-            return JSONResponse({
-                "status": "error",
-                "message": f"Failed to instantiate agent: {str(e)}"
-            }, status=500)
+                "llm": payload.get("llm"),
+                "use_llm": payload.get("use_llm", "google"),
+            }
+        )

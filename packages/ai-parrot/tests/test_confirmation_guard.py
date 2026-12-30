@@ -276,3 +276,39 @@ async def test_confirm_window_zero_always_reasks():
     decision2 = await guard.confirm(tool=tool, parameters=params)
     assert decision2.allowed is True
     assert fake_manager.calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["cancelled", "timeout"])
+async def test_declined_confirmation_does_not_mark_a_protected_turn_denied(status):
+    """A user's "no" is not an authorization refusal, so the turn keeps its history."""
+    from parrot.tools.decorators import tool
+    from parrot.tools.manager import ToolManager, protected_dispatch, protected_turn_denied
+
+    ran = []
+
+    @tool(requires_confirmation=True)
+    async def act() -> str:
+        """Perform an action."""
+        ran.append(True)
+        return "done"
+
+    class _Declining:
+        async def confirm(self, **kwargs):
+            return ConfirmationDecision(allowed=False, status=status, reason="declined")
+
+    manager = ToolManager()
+    manager.register_tool(act)
+    manager.set_confirmation_guard(_Declining())
+    context = MagicMock(user_id="u", tenant_id="t")
+
+    async def allow(name):
+        return None
+
+    with protected_dispatch(context, allow):
+        result = await manager.execute_tool("act", {})
+        assert not protected_turn_denied()
+
+    assert not ran
+    assert status in str(result)
+

@@ -15,6 +15,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+
+from ..conftest import identify, navigator_pdp
 
 from parrot.handlers.infographic import InfographicTalk
 from parrot.handlers.infographic_render import RenderJob, RenderPayloadError
@@ -58,6 +61,9 @@ def _job(status="pending", deadline=None) -> RenderJob:
     now = datetime.now(timezone.utc)
     return RenderJob(
         job_id="job-1",
+        owner_id="u1",
+        tenant_id="server-tenant",
+        resource_name="a1",
         status=status,
         created_at=now.isoformat(),
         deadline=(deadline or now).isoformat(),
@@ -234,6 +240,7 @@ def shared_redis():
 @pytest.fixture
 def app(fake_artifact_store, render_toolkit, shared_redis):
     application = web.Application()
+    application["abac"] = navigator_pdp()
     application["artifact_store"] = fake_artifact_store
     application["infographic_render_toolkit"] = render_toolkit
     application["infographic_render_job_store"] = RenderJobStore(redis_client=shared_redis)
@@ -256,7 +263,7 @@ def _descriptor() -> SectionDescriptor:
 def _handler(app: web.Application) -> InfographicTalk:
     h = InfographicTalk.__new__(InfographicTalk)
     h.logger = logging.getLogger("test.render_jobs")
-    h._request = MagicMock(app=app)
+    h._request = identify(make_mocked_request("GET", "/", app=app), "u1")
     return h
 
 
@@ -265,7 +272,9 @@ class TestAsyncBranch:
         from parrot.handlers.infographic_render import decode_inline_datasets
 
         h = _handler(app)
+        assert await h._check_pbac_agent_access("infographic_service") is None
         parsed = _fake_parsed(persist=True)
+        parsed.agent_id = "a1"
         frames = decode_inline_datasets(parsed)
 
         response = await h._enqueue_render_job(
@@ -287,9 +296,38 @@ class TestAsyncBranch:
         assert job.status == "done", job.error
         assert job.result is not None
         assert job.result.persisted is True
+        assert (job.owner_id, job.tenant_id, job.resource_name) == ("u1", "server-tenant", "a1")
+        response = await _handler(app)._get_render_job_status(job_id)
+        payload = json.loads(response.body)
+        assert payload["status"] == "done"
+        assert not {"owner_id", "tenant_id", "resource_name"}.intersection(payload)
+
+        app["abac"] = navigator_pdp([("agent:infographic_service", "agent:chat")])
+        with pytest.raises(web.HTTPForbidden):
+            await _handler(app)._get_render_job_status(job_id)
+
+    @pytest.mark.parametrize("changes", [{"tenant_id": "foreign"}, {"owner_id": "u2"}, {"resource_name": None}])
+    async def test_unowned_jobs_are_hidden_before_watchdog(
+        self, app: web.Application, changes: dict[str, str | None]
+    ) -> None:
+        """Neither a foreign caller nor a legacy record can trigger the watchdog."""
+        handler = _handler(app)
+        store = handler._get_render_job_store()
+        await store.create(_job(status="running").model_copy(update=changes))
+        with pytest.raises(web.HTTPNotFound):
+            await handler._get_render_job_status("job-1")
+        assert (await store.peek("job-1")).status == "running"
+
+    async def test_service_revocation_denies_before_lookup(self, app: web.Application) -> None:
+        """A missing service grant stops polling even for an unknown job."""
+        app["abac"] = navigator_pdp([])
+        with pytest.raises(web.HTTPForbidden):
+            await _handler(app)._get_render_job_status("unknown")
 
     async def test_task_exception_becomes_failed(self, app, monkeypatch):
         h = _handler(app)
+
+        assert await h._check_pbac_agent_access("infographic_service") is None
 
         async def _boom(*args, **kwargs):
             raise RenderPayloadError("hero", "boom")

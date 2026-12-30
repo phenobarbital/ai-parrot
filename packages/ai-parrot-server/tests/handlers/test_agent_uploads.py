@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from parrot.auth.permission import build_principal_context
 
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.agent_voice import AgentVoiceTalk, AgentTranscribeOnly
@@ -161,6 +162,7 @@ def _make_post_handler(*, attachments: dict[str, Any], data: dict[str, Any], age
     handler.query_parameters = lambda _: {}
     handler.handle_upload = AsyncMock(return_value=(attachments, data))
     handler._check_pbac_agent_access = AsyncMock(return_value=None)
+    handler._turn_context = build_principal_context("user-1", channel="http", tenant_id="acme")
     handler._get_user_session = AsyncMock(return_value=("user-1", "session-1"))
     handler._resolve_bot = AsyncMock(return_value=(agent, True))
     handler._get_output_format = lambda *_: "json"

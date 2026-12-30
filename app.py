@@ -25,6 +25,7 @@ from parrot.handlers.artifacts import (
     ArtifactPublicHTMLView,
 )
 from parrot.handlers.jobs.worker import configure_job_manager
+from parrot.handlers.navigator_access import guard_navigator_credentials
 from parrot.handlers.user import UserSocketManager
 from parrot.handlers.llm import LLMClient
 from parrot.handlers.google_generation import GoogleGeneration
@@ -295,6 +296,8 @@ class Main(AppHandler):
 
         ### Auth System
         # create a new instance of Auth System
+        # Credential transport filter: must run before every Navigator auth middleware.
+        self.app.middlewares.append(guard_navigator_credentials)
         auth = AuthHandler()
         auth.setup(self.app)  # configure this Auth system into App.
         self.bot_manager.schedule_oauth2_startup(self.app)

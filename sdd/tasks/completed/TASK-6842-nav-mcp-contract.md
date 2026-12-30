@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6837, TASK-6840, TASK-6841
@@ -93,7 +93,7 @@ Verificación sobre `d71874bb85`. Revalidar las anclas tras integrar las depende
 ### `packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py` (MODIFY)
 
 ```python
-# AFTER — `async def test_request_identity_requires_membership() -> None:` en packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py (alta de TASK-6826)
+# AFTER — `async def test_request_identity_requires_membership(` (firma multilínea con fixtures) en packages/ai-parrot-server/tests/integration/test_navigator_auth_1.py (alta de TASK-6826)
 # occurrences: 1 prevista al integrar la dependencia. Verificar con grep -Fxc antes de editar.
 # El archivo no existe en la base. Si cambia la firma, reconciliar con la tarea creadora.
 async def test_delegated_mount_session_isolation() -> None:
@@ -135,4 +135,17 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6842
+- Feature: navigator-auth-1
+- Implementation SHA: f87e54bf15082feeb435baf576b037f5f987cde5
+- Closed at (UTC): 2026-12-30T14:29:38+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review | Manual implementation review. Independent review outstanding. |
+| scope | Reviewed both direct and aggregate mount cases. Revocation and provider outage after a successful call cause the second introspection and no further execution. Navigator tests simulate identity and storage, check audience, scopes, client and tenant changes, and exercise rotation and revocation. Live client grants and 3LO remain separate release gates under issue:5a354ef8d09f. |
+| tested_head | a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f |
+| tests | 1080 feature and regression tests, 41 observer tests, 6 UI tests passed. Ruff and techwiki passed. |

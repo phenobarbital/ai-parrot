@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1089 — Adecuación de AI-Parrot a navigator-auth 1.0
 **Spec**: `sdd/specs/navigator-auth-1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6829, TASK-6832
@@ -14,12 +14,14 @@ El turno del agente puede perder el contexto de permisos durante la preparación
 
 ## Scope
 
-**Ladder**: R7 · reuses `ToolManager` — verified: `packages/ai-parrot/src/parrot/tools/manager.py:2042`. Does NOT Exist `protected_dispatch` (query: `rg 'def protected_dispatch' packages`) · est. 110 LOC
+**Ladder**: R7 · reuses `ToolManager` — verified: `packages/ai-parrot/src/parrot/tools/manager.py:2042`. Does NOT Exist `protected_dispatch` (query: `rg 'def protected_dispatch' packages`) · est. 110 LOC **Estado actual de la rama** (sustituye las afirmaciones Does NOT Exist de esta línea): `protected_dispatch` ya existe en `packages/ai-parrot/src/parrot/tools/manager.py` (TASK-6828) y `guard_navigator_credentials` / `navigator_request_identity` en `handlers/navigator_access.py` (TASK-6826/6827). Reutilizarlos, no recrearlos; no es un conflicto de alcance.
 
 M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5. La estimación corresponde al módulo completo.
 
 - En _post_with_agent descarta tenant y permission_context del cliente, conserva el contexto autorizado de servidor y falla si se pierde. Envuelve el ciclo completo del turno en protected_dispatch con callback ligado a tool:execute y al nombre efectivo.
 - Sin permiso no se inicia herramienta, conexión ni escritura de historial. La cancelación libera el enlace y no altera el turno siguiente.
+
+El responsable aprobó la opción B el 2026-12-30. Tras una denegación durante el turno tampoco se guarda el historial parcial, se publica el turno ni se registra la respuesta como completada.
 
 **NOT in scope**: Ampliar permisos, modificar otros archivos o activar perfiles en producción.
 
@@ -28,6 +30,10 @@ M4: Autorización HTTP · Vincular decisión a turno e invocación · AC 4, AC 5
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot-server/src/parrot/handlers/agent.py` | MODIFY | Aislar la autorización del turno en AgentTalk._post_with_agent |
+| `packages/ai-parrot/src/parrot/tools/manager.py` | MODIFY | Compartir la denegación entre despachos y tareas del turno protegido |
+| `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY | Omitir historial, instantáneas y publicación tras una denegación |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | Omitir la respuesta completada en la memoria del agente |
+| `packages/ai-parrot/tests/unit/bots/test_turn_publish_after_save.py` | MODIFY | Comprobar respuestas parciales, cancelación, concurrencia y publicación |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -122,4 +128,17 @@ Trabaja en el worktree de FEAT-1089 que provisiona `$sdd-start`. Comprueba depen
 
 ## Completion Note
 
-Pendiente de implementación y evidencia de validación.
+- Task: TASK-6833
+- Feature: navigator-auth-1
+- Implementation SHA: fe8b980479eed734467abd0f92ae9c311ffb0710
+- Closed at (UTC): 2026-12-30T14:29:24+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review | Manual implementation review. Independent review outstanding. |
+| scope | The approved option B covers refusals after admission. The dispatch outcome is shared with nested same-principal checks and child tasks. Both save paths and completed-agent memory check it. Reviewed the AgentTalk entry and stream gates from 8d70abeb92 alongside the new persistence changes. Swallowed refusal, cancellation, parallel allowed turns and history-disabled publication are covered. |
+| tested_head | a0ae070ab25ac2f19dddaa5152e2ef686ecf0a3f |
+| tests | 1080 feature and regression tests, 41 observer tests, 6 UI tests passed. Ruff and techwiki passed. |
