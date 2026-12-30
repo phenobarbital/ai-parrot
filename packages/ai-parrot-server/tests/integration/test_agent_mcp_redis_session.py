@@ -1021,7 +1021,9 @@ async def test_post_connection_error_is_not_echoed(
 
 async def _active(harness: Harness, session: SessionData) -> list[str]:
     """List active servers through the real GET handler."""
-    request = make_mocked_request("GET", "/chat/bot/mcp-servers/active", match_info={"agent_id": "bot"}, app=harness.app)
+    request = make_mocked_request(
+        "GET", "/chat/bot/mcp-servers/active", match_info={"agent_id": "bot"}, app=harness.app
+    )
     request["authenticated"] = True
     request[SESSION_OBJECT] = session
     response = await mcp_helper.MCPActiveHandler(request).get()
