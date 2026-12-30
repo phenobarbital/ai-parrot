@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1099 — Scheduler Manager Fixes
 **Spec**: `sdd/specs/scheduler-manager-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -121,4 +121,8 @@ Covers: AC5, AC6, AC10
 
 ## Completion Note
 
-*(filled in when done)*
+**Completed by**: /sdd-fix inline session
+**Date**: 2026-12-30
+**Notes**: POST checks the declared tenant; every update PATCH checks both the declared and the stored tenant. Stored is checked too, so clearing another tenant's tenant is also rejected.
+
+**Deviations from spec**: also gave the manager double in `packages/ai-parrot-server/tests/scheduler/test_run_now.py` a `get_schedule`, which PATCH now calls.

@@ -136,8 +136,8 @@ schedule_daily_report.__doc__ = """Mark a method for daily report scheduling.
 Timing is read from ``{AGENT_ID}_DAILY_REPORT`` env var at registration time.
 Format: ``HH:MM`` (24-hour, UTC). Defaults to ``08:00``.
 
-The env var key is built from the bot's ``chatbot_id`` (or ``agent_id``, or ``name``)
-at the time ``register_bot_schedules()`` is called — NOT at decoration time.
+The env var key is built from the bot's ``chatbot_id`` when one was supplied (else from
+``agent_id``, or ``name``) at the time ``register_bot_schedules()`` is called — NOT at decoration time.
 
 Usage:
     @schedule_daily_report
@@ -156,8 +156,8 @@ Timing is read from ``{AGENT_ID}_WEEKLY_REPORT`` env var at registration time.
 Format: ``DDD HH:MM`` (e.g. ``MON 09:00``, 24-hour, UTC).
 Defaults to ``MON 09:00``.
 
-The env var key is built from the bot's ``chatbot_id`` (or ``agent_id``, or ``name``)
-at the time ``register_bot_schedules()`` is called — NOT at decoration time.
+The env var key is built from the bot's ``chatbot_id`` when one was supplied (else from
+``agent_id``, or ``name``) at the time ``register_bot_schedules()`` is called — NOT at decoration time.
 
 Usage:
     @schedule_weekly_report
@@ -293,7 +293,7 @@ class AgentResolver:
         self._registry = registry
         self._bot_manager_getter = bot_manager_getter
 
-    async def resolve(self, name: str, *, target_id: str | None = None) -> Any | None:
+    async def resolve(self, name: str, *, target_id: str | None = None, tenant: str | None = None) -> Any | None:
         """Resolve an agent by name; never touches the BotManager's private bot map."""
         registered = self._registry.get(name, kind=self.kind)
         if registered is not None:
@@ -340,7 +340,7 @@ _CREW_PROMPT_MAP = {
 
 
 class CrewResolver:
-    """``crew`` kind: ``await bot_manager.get_crew(name)`` (async)."""
+    """``crew`` kind: ``await bot_manager.get_crew(name, tenant=...)`` (async)."""
 
     kind: str = "crew"
 
@@ -349,18 +349,26 @@ class CrewResolver:
         self._bot_manager_getter = bot_manager_getter
         self._definitions: dict[int, Any] = {}
 
-    async def resolve(self, name: str, *, target_id: str | None = None) -> Any | None:
-        """Resolve a crew by name and remember its definition for :meth:`derive_target_id`."""
+    async def resolve(self, name: str, *, target_id: str | None = None, tenant: str | None = None) -> Any | None:
+        """Resolve a crew by name within ``tenant`` (``None``: the default tenant).
+
+        The definition is remembered for :meth:`derive_target_id`.
+        """
         registered = self._registry.get(name, kind=self.kind)
         if registered is not None:
             return registered
         bot_manager = self._bot_manager_getter()
         if not bot_manager:
             return None
-        entry = await bot_manager.get_crew(name)
+        entry = await bot_manager.get_crew(name, **({"tenant": tenant} if tenant else {}))
         if not entry:
             return None
         crew, crew_def = entry[0], entry[1]
+        # A name such as "acme:sales" can reach another tenant's crew through the legacy, tenantless Redis key.
+        found_tenant = getattr(crew_def, "tenant", None) or "global"
+        if crew is not None and found_tenant != (tenant or "global"):
+            _log.warning("Crew %r belongs to tenant %r, not %r; ignoring it", name, found_tenant, tenant or "global")
+            return None
         if crew is not None:
             self._definitions[id(crew)] = crew_def
         return crew
@@ -431,8 +439,10 @@ class AgentSchedulerManager(SchedulerManager):
             if config is None:
                 continue
             if hasattr(method, "_schedule_report_type"):
-                agent_id = (
-                    getattr(bot, "chatbot_id", None)
+                # An auto-generated chatbot_id is random per process, so it can never name a variable.
+                explicit = getattr(bot, "_chatbot_id_explicit", True)
+                agent_id = str(
+                    (getattr(bot, "chatbot_id", None) if explicit else None)
                     or getattr(bot, "agent_id", None)
                     or getattr(bot, "name", "unknown")
                 )
