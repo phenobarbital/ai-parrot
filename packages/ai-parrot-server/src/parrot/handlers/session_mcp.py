@@ -224,13 +224,20 @@ async def adopt_clients(previous: Any, current: Any) -> None:
     current._mcp_clients = previous._mcp_clients
     current._mcp_configs = previous._mcp_configs
     current._mcp_lock = previous._mcp_lock
-    # add_mcp_server holds the lock across connect and registration: wait so its proxies are copied too.
+    # Copy before awaiting, so a cancelled wait loses nothing already registered. add_mcp_server holds the
+    # lock across connect and registration: copy again under it to pick up servers still connecting.
+    _copy_proxies(previous, current)
     async with previous._mcp_lock:
-        registered = set(current.list_tools())
-        for name in previous.list_mcp_servers():
-            for tool in previous.get_mcp_tools(name):
-                if tool.name not in registered:
-                    current.register_tool(tool)
+        _copy_proxies(previous, current)
+
+
+def _copy_proxies(previous: ToolManager, current: ToolManager) -> None:
+    """Register on *current* the proxies of the owned servers it does not have yet."""
+    registered = set(current.list_tools())
+    for name in previous.list_mcp_servers():
+        for tool in previous.get_mcp_tools(name):
+            if tool.name not in registered:
+                current.register_tool(tool)
 
 
 def _is_caller_proxy(manager: ToolManager, shared: ToolManager | None, name: str) -> bool:

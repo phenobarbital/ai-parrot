@@ -1821,6 +1821,9 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
 
         try:
             await self._hydrate_cold_session(agent, target, user_id)
+            # An ordinary PATCH extends the stored manager in place: keep its state to restore on failure.
+            stored = target.get(manager_key) if target is request_session and target is not None else None
+            snapshot = stored.clone() if isinstance(stored, ToolManager) else None
             base, _ = await self._configure_tool_manager(data, target, agent_name=ref, user_id=user_id, agent_id=ref)
         except ValueError as exc:
             return self.error(str(exc), status=400)
@@ -1851,12 +1854,12 @@ class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
             return manager
         except BaseException:
             if target is request_session and request_session is not None:
-                discarded = request_session.pop(manager_key, None)
+                request_session.pop(manager_key, None)
                 request_session.pop(marker_key, None)
-                if isinstance(discarded, ToolManager) and discarded.list_mcp_servers():
-                    # Drop the partial configuration, not the connections the session owns.
-                    request_session[manager_key] = agent.tool_manager.clone()
-                    await session_mcp.adopt_clients(discarded, request_session[manager_key])
+                if snapshot is not None:
+                    # Drop the partial configuration, not the earlier tools or the session's connections.
+                    request_session[manager_key] = snapshot
+                    await session_mcp.adopt_clients(stored, snapshot)
             raise
 
     async def _apply_user_toolkit_overrides(

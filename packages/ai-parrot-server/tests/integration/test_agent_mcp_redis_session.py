@@ -859,3 +859,32 @@ async def test_activation_during_commit_keeps_its_tools(
     release.set()
     await asyncio.gather(adding, handover)
     assert {"mcp_weather_ping", "mcp_late_ping"} <= set(current.list_tools())
+
+
+async def test_failed_patch_restores_the_previous_manager(harness: Harness, session: SessionData) -> None:
+    """Earlier session tools survive a failed PATCH, and a cold session stays cold."""
+    patch = await harness.handler("PATCH", {"tools": []}, session)
+    patch._restrict_configured_tools = AsyncMock(side_effect=web.HTTPServiceUnavailable())
+    with pytest.raises(web.HTTPServiceUnavailable):
+        await patch.patch()
+    assert "stable_tool_manager" not in session
+    original = await _activate(harness, session)
+    names = original.list_tools()
+    retry = await harness.handler("PATCH", {"tools": []}, session)
+    retry._restrict_configured_tools = AsyncMock(side_effect=web.HTTPServiceUnavailable())
+    with pytest.raises(web.HTTPServiceUnavailable):
+        await retry.patch()
+    assert session["stable_tool_manager"].list_tools() == names
+
+
+async def test_cancelled_handover_keeps_registered_tools(harness: Harness, session: SessionData) -> None:
+    """Cancelling while a connect is still in flight does not lose the tools already registered."""
+    previous = await _activate(harness, session)
+    current = ToolManager()
+    async with previous._mcp_lock:
+        handover = asyncio.create_task(handlers.session_mcp.adopt_clients(previous, current))
+        await asyncio.sleep(0)
+        handover.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await handover
+    assert "mcp_weather_ping" in current.list_tools()
