@@ -23,7 +23,13 @@ from typing import Any, ClassVar
 from aiohttp import web
 from navigator.views import BaseView
 
-from parrot.handlers.scope import RequestScope, get_scope_resolver, has_installed_resolver, is_superuser_session
+from parrot.handlers.scope import (
+    NavigatorTenantResolver,
+    RequestScope,
+    get_scope_resolver,
+    has_installed_resolver,
+    is_superuser_session,
+)
 
 from ._helpers import (
     AUTH_SESSION_OBJECT,
@@ -92,6 +98,16 @@ class StudioBaseView(_StudioPbacMixin, _StudioStorageMixin, BaseView):
 
     _STUDIO_ENABLED_EXEMPT: ClassVar[bool] = False
 
+    @staticmethod
+    def _session_user(session: Any) -> Any:
+        """The decoded session user object, or ``None``."""
+        if not hasattr(session, "decode"):
+            return None
+        try:
+            return session.decode("user")
+        except (AttributeError, KeyError, TypeError, RuntimeError):
+            return None
+
     def _opted_in(self) -> bool:
         """Package X9: a scope resolver is installed on the app."""
         return has_installed_resolver(self.request.app)
@@ -101,7 +117,15 @@ class StudioBaseView(_StudioPbacMixin, _StudioStorageMixin, BaseView):
         cached = getattr(self, "_studio_scope_cache", None)
         if cached is not None:
             return cached
-        scope = await get_scope_resolver(self.request.app).resolve(self.request)
+        resolver = get_scope_resolver(self.request.app)
+        scope = await resolver.resolve(self.request)
+        # The Navigator adapter only selects the tenant: Studio keeps its own, broader superuser rule.
+        # Any other host resolver stays authoritative.
+        if isinstance(resolver, NavigatorTenantResolver) and scope.user_id and not scope.is_superuser:
+            session = await self._resolve_session()
+            userinfo = session.get(AUTH_SESSION_OBJECT) if session else None
+            if isinstance(userinfo, dict) and self._is_superuser(userinfo, self._session_user(session)):
+                scope = dataclasses.replace(scope, is_superuser=True)
         if not scope.tenant:
             scope = dataclasses.replace(scope, tenant=None)
         self._studio_scope_cache = scope
@@ -173,12 +197,7 @@ class StudioBaseView(_StudioPbacMixin, _StudioStorageMixin, BaseView):
         userinfo = session.get(AUTH_SESSION_OBJECT, {}) if hasattr(session, "get") else {}
         if not isinstance(userinfo, dict):
             userinfo = {}
-        user_obj = None
-        if hasattr(session, "decode"):
-            try:
-                user_obj = session.decode("user")
-            except (AttributeError, TypeError, RuntimeError):
-                user_obj = None
+        user_obj = self._session_user(session)
         user = StudioUser(
             user_id=str(user_id),
             email=userinfo.get("email"),
