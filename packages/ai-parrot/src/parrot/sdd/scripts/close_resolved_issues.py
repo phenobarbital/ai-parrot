@@ -18,7 +18,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.test_scope.verdict import verdict_from_json
-from parrot.knowledge.wiki.ledger.resolution_models import ClosureValidation, IssueResolution, ResolutionPlan
+from parrot.knowledge.wiki.ledger.resolution_models import ClaimBinding, ClosureValidation, IssueResolution, ResolutionPlan
 from parrot.sdd.config import load_sdd_config
 
 _ISSUE_RE = re.compile(r"issue:[0-9a-f]{12}")
@@ -28,7 +28,17 @@ _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _INLINE_KEY_RE = re.compile(r"inline:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _OPERATION_ID_RE = re.compile(r"[0-9a-f]{64}")
 _VERDICT_MEDIA_TYPE = "application/vnd.parrot.closure-verdict+json"
-_ACTIONS = ("plan", "record-resolution", "prepare", "confirm", "retry", "status")
+_ACTIONS = (
+    "plan",
+    "record-resolution",
+    "prepare",
+    "confirm",
+    "retry",
+    "status",
+    "bind-claim",
+    "audit-claims",
+    "release-claim",
+)
 
 #: A task file's link line: ``**Discovered-from**: ...`` or ``discovered_from: ...``.
 _DISCOVERED_RE = re.compile(r"^\W*discovered[-_]from\W*:(.*)$", re.IGNORECASE | re.MULTILINE)
@@ -690,6 +700,18 @@ def _read_cli_json(path: Path) -> object:
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
 
 
+def _read_claim_binding(path: Path) -> ClaimBinding:
+    """Read one bounded, strict claim binding supplied by the host."""
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("claim binding file must be a regular file")
+    if path.stat().st_size > 2 * 1024**2:
+        raise ValueError("claim binding file exceeds size limit")
+    payload = _read_cli_json(path)
+    if not isinstance(payload, dict):
+        raise ValueError("claim binding file must contain a JSON object")
+    return ClaimBinding.model_validate(payload, strict=True)
+
+
 def _index_for_cli(worktree: Path, index_path: Path) -> tuple[Path, dict]:
     """Resolve and validate the one index allowed for a CLI action."""
     root = worktree.resolve(strict=True)
@@ -706,6 +728,9 @@ def _require_action_args(action: str, values: argparse.Namespace) -> str | None:
         "confirm": ("root", "operation"),
         "retry": ("root",),
         "status": ("root",),
+        "bind-claim": ("root", "binding_file"),
+        "audit-claims": ("root",),
+        "release-claim": ("root", "issue", "expected_revision", "reason"),
     }
     missing = [name.replace("_", "-") for name in requirements[action] if getattr(values, name) is None]
     if missing:
@@ -722,6 +747,17 @@ def _reject_action_args(action: str, values: argparse.Namespace) -> str | None:
         "confirm": {"root", "operation", "pr", "dry_run"},
         "retry": {"root", "operation", "dry_run"},
         "status": {"root"},
+        "bind-claim": {"root", "binding_file", "dry_run"},
+        "audit-claims": {"root"},
+        "release-claim": {
+            "root",
+            "issue",
+            "expected_revision",
+            "reason",
+            "reviewed_orphan",
+            "owner_binding",
+            "dry_run",
+        },
     }
     provided = {
         name
@@ -776,6 +812,15 @@ def _plan_report(action: str, plan: ResolutionPlan, *, migration_warning: bool =
         report["warning"] = "--action was omitted; this invocation is read-only planning only."
         report["next_command"] = "parrot sdd closeout resolve-issues --action plan"
     return report
+
+
+def _claim_report(action: str, result: object) -> tuple[dict, int]:
+    """Normalize a claim mutation result into the shared action contract."""
+    data = result.model_dump(mode="json")
+    outcome = data["outcome"]
+    code = 0 if outcome in {"applied", "already_applied", "already_terminal"} else 3
+    status = "released" if outcome == "applied" else outcome
+    return {"action": action, "status": status, "result": data, **data}, code
 
 
 def _closure_store_for_cli(root: Path) -> tuple[object | None, Path]:
@@ -863,6 +908,55 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
 
     if action == "status":
         return _status_report(args.root)
+
+    if action == "bind-claim":
+        binding = _read_claim_binding(args.binding_file)
+        if args.dry_run:
+            return {"action": action, "status": "would-bind", "binding": binding.model_dump(mode="json")}, 0
+        from parrot.sdd.scripts.issue_claims import bind_claim
+
+        bound = asyncio.run(bind_claim(repo_root=args.root.resolve(strict=True), binding=binding))
+        return {"action": action, "status": "bound", "binding": bound.model_dump(mode="json")}, 0
+
+    if action == "audit-claims":
+        from parrot.sdd.scripts.issue_claims import audit_claims
+
+        audits = asyncio.run(audit_claims(repo_root=args.root.resolve(strict=True)))
+        rows = [audit.model_dump(mode="json") for audit in audits]
+        pending = sum(row["state"] in {"unknown", "handoff_pending", "closure_pending"} for row in rows)
+        return {
+            "action": action,
+            "status": "pending" if pending else "audited",
+            "audits": rows,
+        }, 4 if pending else 0
+
+    if action == "release-claim":
+        if args.reviewed_orphan and args.owner_binding:
+            return _invalid_cli_report(action, "--reviewed-orphan and --owner-binding are mutually exclusive")
+        owner_binding = _read_claim_binding(args.owner_binding) if args.owner_binding else None
+        if args.dry_run:
+            return {
+                "action": action,
+                "status": "would-release",
+                "issue": args.issue,
+                "expected_revision": args.expected_revision,
+                "reason": args.reason,
+                "reviewed_orphan": args.reviewed_orphan,
+                "owner_binding": owner_binding.model_dump(mode="json") if owner_binding else None,
+            }, 0
+        from parrot.sdd.scripts.issue_claims import release_claim
+
+        result = asyncio.run(
+            release_claim(
+                repo_root=args.root.resolve(strict=True),
+                issue_id=args.issue,
+                expected_revision=args.expected_revision,
+                reason=args.reason,
+                reviewed_orphan=args.reviewed_orphan,
+                owner_binding=owner_binding,
+            )
+        )
+        return _claim_report(action, result)
 
     if action == "plan":
         root = args.worktree.resolve(strict=True)
@@ -965,6 +1059,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--validation-file", type=Path, default=None)
     parser.add_argument("--operation", default=None)
     parser.add_argument("--pr", type=int, default=None)
+    parser.add_argument("--binding-file", type=Path, default=None)
+    parser.add_argument("--issue", default=None)
+    parser.add_argument("--expected-revision", default=None)
+    parser.add_argument("--reason", default=None)
+    parser.add_argument("--reviewed-orphan", action="store_true")
+    parser.add_argument("--owner-binding", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if args.action is not None and args.action not in _ACTIONS:
