@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,12 +14,20 @@ from scripts.sdd import install_hooks as install_hooks_mod
 from scripts.sdd.install_hooks import (
     HOOK_EVENTS,
     MARKER_BEGIN,
+    MARKER_END,
+    PRIVACY_MARKER_BEGIN,
+    PRIVACY_MARKER_END,
     install,
     main,
     primary_checkout,
     render_block,
+    render_privacy_block,
     uninstall,
 )
+
+_PRIVACY = {"begin": PRIVACY_MARKER_BEGIN, "end": PRIVACY_MARKER_END}
+_PACKAGE_SRC = Path(__file__).resolve().parents[2] / "packages" / "ai-parrot" / "src"
+_TERM = "Zorblax"
 
 _WIKI_BLOCK = (
     "# >>> parrot-wiki post-commit >>>\n"
@@ -223,3 +232,203 @@ def test_main_still_falls_back_on_expected_git_errors(
 
     assert main(["--repo-root", str(repo)]) == 0
     assert (repo / ".git" / "hooks" / "post-commit").exists()
+
+
+def test_privacy_block_coexists_with_other_blocks(hooks: Path, block: str) -> None:
+    """Installing twice and uninstalling preserves unrelated bytes."""
+    hook_path = hooks / "pre-commit"
+    original = f"#!/usr/bin/env bash\r\n{_WIKI_BLOCK}printf 'no trailing newline'".encode()
+    hook_path.write_bytes(original)
+    privacy_block = render_privacy_block(sys.executable)
+
+    for _ in range(2):
+        install(hooks, privacy_block, ("pre-commit",), **_PRIVACY)
+    installed = hook_path.read_bytes()
+
+    shebang, _, rest = original.partition(b"\n")
+    assert installed == shebang + b"\n" + privacy_block.encode() + rest
+
+    install(hooks, block, ("pre-commit",))
+    both = hook_path.read_text(encoding="utf-8")
+    for marker in (MARKER_BEGIN, MARKER_END, PRIVACY_MARKER_BEGIN, PRIVACY_MARKER_END):
+        assert both.count(marker) == 1
+
+    uninstall(hooks, ("pre-commit",))
+    assert PRIVACY_MARKER_BEGIN in hook_path.read_text(encoding="utf-8")
+    assert MARKER_BEGIN not in hook_path.read_text(encoding="utf-8")
+    uninstall(hooks, ("pre-commit",), **_PRIVACY)
+    # The prune block appended after unterminated text leaves the newline it needed.
+    assert hook_path.read_bytes() == original + b"\n"
+
+
+def test_privacy_uninstall_restores_exact_bytes(hooks: Path) -> None:
+    """The privacy block alone round-trips, including a missing final newline."""
+    hook_path = hooks / "pre-commit"
+    original = b"#!/bin/sh\r\necho keep"
+    hook_path.write_bytes(original)
+
+    install(hooks, render_privacy_block(sys.executable), ("pre-commit",), **_PRIVACY)
+    uninstall(hooks, ("pre-commit",), **_PRIVACY)
+
+    assert hook_path.read_bytes() == original
+
+
+def test_main_installs_and_removes_the_privacy_block(tmp_path: Path) -> None:
+    """main() wires the pre-commit block and leaves the prune events independent."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+
+    assert main(["--repo-root", str(repo)]) == 0
+    assert main(["--repo-root", str(repo)]) == 0
+    hooks_path = repo / ".git" / "hooks"
+    pre_commit = (hooks_path / "pre-commit").read_text(encoding="utf-8")
+    assert pre_commit.count(PRIVACY_MARKER_BEGIN) == 1
+    assert MARKER_BEGIN not in pre_commit
+    for event in HOOK_EVENTS:
+        assert PRIVACY_MARKER_BEGIN not in (hooks_path / event).read_text(encoding="utf-8")
+
+    assert main(["--repo-root", str(repo), "--uninstall"]) == 0
+    assert (hooks_path / "pre-commit").read_text(encoding="utf-8") == "#!/bin/sh\n"
+
+
+def _hook_env(**extra: str) -> dict[str, str]:
+    """Environment for a commit whose hook imports this checkout's ``parrot``."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "SDD_PRIVATE_TERMS"}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(_PACKAGE_SRC), env.get("PYTHONPATH", "")]))
+    env.update(extra)
+    return env
+
+
+def _stage(root: Path, relative: str, text: str) -> None:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    _git(["add", "-f", relative], root)
+
+
+def _commit(root: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "commit", "-m", "change"], cwd=root, capture_output=True, text=True, env=_hook_env(**env)
+    )
+
+
+def _unstage(root: Path, relative: str) -> None:
+    _git(["rm", "--cached", "-f", relative], root)
+    (root / relative).unlink()
+
+
+def _checkouts(tmp_path: Path, python: str = sys.executable) -> tuple[Path, Path]:
+    """A primary and a linked checkout sharing one installed privacy hook."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    linked = tmp_path / "linked"
+    _git(["worktree", "add", "-b", "wt", str(linked)], repo)
+    install(repo / ".git" / "hooks", render_privacy_block(python), ("pre-commit",), **_PRIVACY)
+    return repo, linked
+
+
+def test_missing_interpreter_blocks_protected_paths(tmp_path: Path) -> None:
+    """A missing interpreter blocks protected destinations only."""
+    for checkout in _checkouts(tmp_path, str(tmp_path / "gone dir" / "python")):
+        _stage(checkout, "sdd/note.md", "plain\n")
+        blocked = _commit(checkout)
+        assert blocked.returncode != 0
+        assert "parrot sdd hooks install" in blocked.stderr
+        _unstage(checkout, "sdd/note.md")
+
+        _stage(checkout, f"src/{checkout.name}.txt", "unrelated\n")
+        skipped = _commit(checkout)
+        assert skipped.returncode == 0, skipped.stderr
+
+
+def test_commit_with_private_term_is_blocked(tmp_path: Path) -> None:
+    """Both checkouts block a private term; warnings alone and unrelated changes pass."""
+    for checkout in _checkouts(tmp_path):
+        _stage(checkout, "sdd/specs/note.md", f"met with {_TERM} today\n")
+        blocked = _commit(checkout, SDD_PRIVATE_TERMS=_TERM)
+        assert blocked.returncode != 0
+        assert "kind=private-term" in blocked.stderr
+        assert _TERM not in blocked.stdout + blocked.stderr
+        _unstage(checkout, "sdd/specs/note.md")
+
+        _stage(checkout, f"sdd/ledger/{checkout.name}.jsonl", f"met with {_TERM} today\n")
+        warned = _commit(checkout, SDD_PRIVATE_TERMS=_TERM)
+        assert warned.returncode == 0, warned.stderr
+        assert "WARN" in warned.stderr
+
+
+def test_rename_into_protected_path_is_inspected(tmp_path: Path) -> None:
+    """A rename whose only protected side is its destination still starts the check."""
+    repo, _ = _checkouts(tmp_path)
+    _git(["mv", "seed.txt", ".parrot-seed"], repo)
+    (repo / "artifacts" / "private").mkdir(parents=True)
+    _git(["mv", ".parrot-seed", "artifacts/private/seed.txt"], repo)
+
+    blocked = _commit(repo)
+
+    assert blocked.returncode != 0
+    assert "kind=private-path" in blocked.stderr
+
+
+def test_privacy_block_runs_before_an_early_exit(tmp_path: Path) -> None:
+    """Existing content that exits early cannot skip the check; its own failure still counts."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    hook_path = repo / ".git" / "hooks" / "pre-commit"
+    hook_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    install(hook_path.parent, render_privacy_block(sys.executable), ("pre-commit",), **_PRIVACY)
+    _stage(repo, ".parrot/private-terms.txt", "synthetic\n")
+    assert _commit(repo).returncode != 0
+    _unstage(repo, ".parrot/private-terms.txt")
+
+    hook_path.write_text("#!/bin/sh\nfalse\n", encoding="utf-8")
+    install(hook_path.parent, render_privacy_block(sys.executable), ("pre-commit",), **_PRIVACY)
+    _stage(repo, "src/a.txt", "a\n")
+    assert _commit(repo).returncode != 0
+
+
+def test_git_and_inspection_failures_block(tmp_path: Path) -> None:
+    """A failing prefilter or an incomplete inspection never lets the commit through."""
+    repo, linked = _checkouts(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_git = bin_dir / "git"
+    fake_git.write_text("#!/bin/sh\nexit 128\n", encoding="utf-8")
+    fake_git.chmod(0o755)
+    # Run the hook directly: ``git commit`` puts its own exec path ahead of PATH.
+    broken = subprocess.run(
+        [str(repo / ".git" / "hooks" / "pre-commit")],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env=_hook_env(PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}"),
+    )
+    assert broken.returncode != 0
+    assert "Git could not list staged files" in broken.stderr
+
+    for checkout in (repo, linked):
+        _stage(checkout, "sdd/note.md", "plain\n")
+        incomplete = _commit(checkout, SDD_PRIVATE_TERMS="ab")
+        assert incomplete.returncode != 0
+        assert "invalid terms configuration" in incomplete.stderr
+
+
+@pytest.mark.parametrize("relative", [".parrot/private-terms.txt", "artifacts/private/run/scratch.txt"])
+def test_private_path_only_commit_is_blocked(tmp_path: Path, relative: str) -> None:
+    """Force-stage one synthetic private file; hook and direct check agree without echoing it."""
+    for checkout in _checkouts(tmp_path):
+        _stage(checkout, relative, f"{_TERM}\n")
+        hooked = _commit(checkout)
+        direct = subprocess.run(
+            [sys.executable, "-m", "parrot.sdd.scripts.check_sdd_privacy", "--staged"],
+            cwd=checkout,
+            capture_output=True,
+            text=True,
+            env=_hook_env(),
+        )
+        assert hooked.returncode != 0
+        assert direct.returncode == 1
+        for result in (hooked, direct):
+            assert f"path={relative}" in result.stderr
+            assert _TERM not in result.stdout + result.stderr
+        _unstage(checkout, relative)
