@@ -282,7 +282,7 @@ async def test_consult_runs_do_not_interfere(tmp_path: Path, feature_id: str | N
                 registry=FakeRegistry(json.dumps(FINDINGS)),
                 scopes=scopes,
             )
-            for root, body in zip(roots, ("alpha", "beta"))
+            for root, body in zip(roots, ("alpha", "beta"), strict=True)
         )
     )
     research = primary / ".parrot" / "research"

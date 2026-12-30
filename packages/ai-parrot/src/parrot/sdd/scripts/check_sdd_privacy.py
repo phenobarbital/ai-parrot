@@ -90,7 +90,7 @@ def _is_sdd_path(path: str) -> bool:
 
 def _is_generated_path(path: str) -> bool:
     """Return whether a path is an automatically generated SDD export."""
-    return path.startswith("sdd/ledger/") or path.startswith("sdd/experience/")
+    return path.startswith(("sdd/ledger/", "sdd/experience/"))
 
 
 def _is_word_character(character: str) -> bool:
