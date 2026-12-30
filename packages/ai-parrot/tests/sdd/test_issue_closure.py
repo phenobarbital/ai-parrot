@@ -289,6 +289,22 @@ class TestClosureCoordinator:
         assert result.issue_results[case.excluded] == prepared.issue_results[case.excluded]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["ancestry", "merge"])
+    async def test_later_base_changes_do_not_invalidate_ancestry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    ) -> None:
+        """The manifest is compared where the head was integrated, not at a moving tip."""
+        case = await _case(tmp_path, monkeypatch)
+        prepared = await case.prepare()
+        integration = case.merge(kind)
+        _write(case.repo, "fix.py", "VALUE = 2\n")
+        _git(case.repo, "commit", "-am", "later change")
+        case.publish()
+        result = await confirm_closure(repo_root=case.repo, operation_id=prepared.operation_id)
+        assert result.phase == "complete", result
+        assert result.integration_sha == integration
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "problem",
         ["repo", "base", "head", "mode", "blob", "deleted", "missing", "timeout", "fetch", "open", "unmerged"],

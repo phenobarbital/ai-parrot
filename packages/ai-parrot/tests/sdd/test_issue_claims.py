@@ -105,6 +105,7 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[_Serv
     """Install isolated service/store doubles rooted in pytest's temporary directory."""
     service = _Service(_expectation())
     store = _Store()
+    monkeypatch.setattr(issue_claims, "in_sandbox", lambda: False)
     monkeypatch.setattr(issue_claims, "_service_and_store", lambda _root: _async_pair(service, store))
     ledger_dir = tmp_path / "ledger"
     ledger_dir.mkdir()
@@ -162,6 +163,37 @@ async def test_dead_delegated_claim_can_be_released(fake_runtime: tuple[_Service
     result = await release_claim(repo_root=root, issue_id=ISSUE, expected_revision=REVISION, reason="worker is gone")
     assert result.outcome == "applied"
     assert service.calls[0]["action"] == "unclaim"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["running", "launch_pending"])
+async def test_possibly_live_owner_is_not_taken_over_by_a_phase_change(
+    fake_runtime: tuple[_Service, _Store, Path], monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    """A stranger cannot advance another owner's binding to a phase it can later release."""
+    _service, store, root = fake_runtime
+    store.binding = _binding(phase=phase)
+    monkeypatch.setattr(issue_claims, "_probe_process", lambda _binding: "active")
+    monkeypatch.setattr(issue_claims, "_supervisor_owns", lambda _binding: False)
+    with pytest.raises(ValueError, match="may be live"):
+        await bind_claim(repo_root=root, binding=_binding(phase="handed_off", pid=4321))
+    assert not store.writes
+
+
+@pytest.mark.asyncio
+async def test_sandbox_cannot_bind_or_release(
+    fake_runtime: tuple[_Service, _Store, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A private PID namespace must not be read as an inactive owner."""
+    service, store, root = fake_runtime
+    store.binding = _binding()
+    monkeypatch.setattr(issue_claims, "in_sandbox", lambda: True)
+    assert issue_claims._probe_binding(store.binding) == "unknown"
+    with pytest.raises(PermissionError):
+        await bind_claim(repo_root=root, binding=store.binding)
+    with pytest.raises(PermissionError):
+        await release_claim(repo_root=root, issue_id=ISSUE, expected_revision=REVISION, reason="x")
+    assert not service.calls
 
 
 class TestClaimRecovery:

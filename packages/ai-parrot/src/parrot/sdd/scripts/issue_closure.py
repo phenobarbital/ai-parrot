@@ -324,6 +324,14 @@ def _prove(root: Path, intent: ClosureIntent, number: int | None) -> tuple[str, 
             _LOGGER.warning("Could not remove temporary closure proof ref %s", observed)
 
 
+def _integrating_commit(root: Path, head: str, tip: str) -> str:
+    """Find the commit that brought head onto the base line, ignoring later base changes."""
+    path = _git(root, "rev-list", "--reverse", "--first-parent", "--ancestry-path", f"{head}..{tip}").split()
+    if not path or _commit(root, f"{path[0]}^1") == head:
+        return head
+    return path[0]
+
+
 def _verify_integration(root: Path, intent: ClosureIntent, origin: str, number: int | None, tip: str) -> str:
     """Check either ancestry or the exact identity of one merged pull request."""
     integration = tip
@@ -332,6 +340,7 @@ def _verify_integration(root: Path, intent: ClosureIntent, origin: str, number: 
             raise _ProofPending(
                 "The prepared head is absent from the intended base. Supply a merged PR number if needed."
             )
+        integration = _integrating_commit(root, intent.head_sha, tip)
     else:
         slug, pr = _pull_request(root, origin, number)
         try:
@@ -530,4 +539,14 @@ async def retry_closures(*, repo_root: Path, operation_id: str | None = None) ->
     root = await asyncio.to_thread(repo_root.resolve, strict=True)
     _, _, store = await asyncio.to_thread(_storage, root)
     pending = [operation_id] if operation_id is not None else await store.pending()
-    return [await confirm_closure(repo_root=root, operation_id=pending_id) for pending_id in pending]
+    receipts: list[ClosureReceipt] = []
+    failure: Exception | None = None
+    for pending_id in pending:
+        try:
+            receipts.append(await confirm_closure(repo_root=root, operation_id=pending_id))
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            _LOGGER.warning("Closure retry failed for %s", pending_id, exc_info=True)
+            failure = failure or exc
+    if failure is not None:
+        raise failure
+    return receipts

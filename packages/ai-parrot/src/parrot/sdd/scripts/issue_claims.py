@@ -15,6 +15,7 @@ from typing import Literal
 from parrot.knowledge.wiki.ledger.closure_store import ClosureStore
 from parrot.knowledge.wiki.ledger.resolution_models import ClaimAudit, ClaimBinding, GuardedMutationResult
 from parrot.knowledge.wiki.ledger.service import LedgerService
+from parrot.sdd.scripts.worktree_sync import in_sandbox
 
 _Probe = Literal["active", "inactive", "unknown"]
 _MAX_ANCESTORS = 32
@@ -130,6 +131,9 @@ def _probe_tmux(binding: ClaimBinding) -> _Probe | None:
 
 def _probe_binding(binding: ClaimBinding) -> _Probe:
     """Combine process and pane observations conservatively."""
+    # A sandbox has its own PID namespace, so a live host owner looks absent from inside it.
+    if in_sandbox():
+        return "unknown"
     process = _probe_process(binding)
     pane = _probe_tmux(binding)
     if process == "active" or pane == "active":
@@ -190,6 +194,8 @@ async def _pending_closure(store: ClosureStore, issue_id: str) -> list[str]:
 
 async def bind_claim(*, repo_root: Path, binding: ClaimBinding) -> ClaimBinding:
     """Verify ownership and execution identity before persisting a binding or handoff."""
+    if in_sandbox():
+        raise PermissionError("Claim binding requires the host.")
     binding = ClaimBinding.model_validate(binding.model_dump(), strict=True)
     if binding.phase not in {"launch_pending", "running", "handed_off", "finished"}:
         raise ValueError("unsupported claim binding phase")
@@ -221,6 +227,13 @@ async def bind_claim(*, repo_root: Path, binding: ClaimBinding) -> ClaimBinding:
                 raise ValueError("claim binding lifecycle transition is invalid")
             if binding.phase == previous.phase and binding.phase != "launch_pending" and binding != previous:
                 raise ValueError("claim binding cannot replace another owner in the same phase")
+            if binding != previous and not await asyncio.to_thread(_supervisor_owns, previous):
+                # A dead launcher may still have a live child, so launch_pending only yields to its owner.
+                if (
+                    previous.phase == "launch_pending"
+                    or await asyncio.to_thread(_probe_binding, previous) != "inactive"
+                ):
+                    raise ValueError("claim binding cannot replace another owner that may be live")
         data = _binding_bytes(binding)
         await asyncio.to_thread(store._write_binding, path, data, previous_hash)
     return binding
@@ -317,6 +330,8 @@ async def release_claim(
     owner_binding: ClaimBinding | None = None,
 ) -> GuardedMutationResult:
     """Re-probe under the binding lock, prefer closure recovery and release only the exact eligible claim."""
+    if in_sandbox():
+        raise PermissionError("Claim release requires the host.")
     reason = _validate_reason(reason)
     if reviewed_orphan and owner_binding is not None:
         raise ValueError("--reviewed-orphan and --owner-binding are mutually exclusive")

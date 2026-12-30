@@ -853,6 +853,8 @@ def _operation_ids(operations: Path) -> list[str]:
             raise ValueError(f"invalid closure operation entry: {name}")
         if path.is_symlink():
             raise ValueError(f"closure operation entry is a symlink: {name}")
+        if name != operation_id and not ((path / "manifest.json").exists() or (operations / operation_id).exists()):
+            continue  # A crash during staging published nothing.
         result.append(operation_id)
     return sorted(set(result))
 
