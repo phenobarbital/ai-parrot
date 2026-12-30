@@ -43,7 +43,7 @@
       "feature_id": "FEAT-1100",
       "feature": "crew-redis-persistence-fixes",
       "spec": "sdd/specs/crew-redis-persistence-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -60,8 +60,9 @@
       "parallelism_notes": "no dependency; owns packages/ai-parrot-server/src/parrot/handlers/crew/redis_persistence.py",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6927-crew-legacy-key-ownership.md"
+      "completed_at": "2026-12-30T16:35:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6927-crew-legacy-key-ownership.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6928",
@@ -70,7 +71,7 @@
       "feature_id": "FEAT-1100",
       "feature": "crew-redis-persistence-fixes",
       "spec": "sdd/specs/crew-redis-persistence-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -83,8 +84,9 @@
       "parallelism_notes": "no dependency; owns packages/ai-parrot-server/src/parrot/handlers/crew/handler.py",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6928-crew-name-rule.md"
+      "completed_at": "2026-12-30T16:35:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6928-crew-name-rule.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6929",
@@ -93,7 +95,7 @@
       "feature_id": "FEAT-1100",
       "feature": "crew-redis-persistence-fixes",
       "spec": "sdd/specs/crew-redis-persistence-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -107,8 +109,9 @@
       "parallelism_notes": "documents `_get_owned_legacy` from TASK-6927 and `_crew_name_error` from TASK-6928",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6929-crew-tenant-docs.md"
+      "completed_at": "2026-12-30T16:35:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6929-crew-tenant-docs.md",
+      "verification": "verified"
     }
   ]
 }

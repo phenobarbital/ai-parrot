@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1100 — Crew Redis Persistence Fixes
 **Spec**: `sdd/specs/crew-redis-persistence-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6927, TASK-6928
@@ -98,4 +98,6 @@ Covers: AC9
 
 ## Completion Note
 
-*(filled in when done)*
+Both pages updated; `parrot sdd techwiki check` reports ok.
+
+Verification: Validation Commands pass; `ruff check` and the shared lint pass are clean.
