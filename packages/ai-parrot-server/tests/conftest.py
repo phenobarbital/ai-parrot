@@ -314,3 +314,23 @@ def navigator_pdp(grants=NAVIGATOR_GRANTS):
 def host_method(bot, name, func):
     """Give ``bot`` a method declared by a host class, the kind a chat user may call by name."""
     bot.__class__ = type(f"Host{type(bot).__name__}", (type(bot),), {name: staticmethod(func)})
+
+
+@pytest.fixture
+def surface_authorization(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the lightweight surface request doubles a Navigator session and policy evaluator."""
+    from typing import Any
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+    from parrot.auth.permission import PermissionContext
+    from parrot.handlers.navigator_access import authorize_protected_action
+
+    async def authorize(request: Any, *, action: str, resource_name: str) -> PermissionContext:
+        """Apply the real policy check to the subject of the fake request."""
+        req = make_mocked_request("POST", "/", app=web.Application())
+        req.app["abac"] = request.app.get("abac", navigator_pdp())
+        if request.user:
+            identify(req, request.user.user_id)
+        return await authorize_protected_action(req, action=action, resource_name=resource_name)
+
+    monkeypatch.setattr("parrot.handlers.ui_surfaces.authorize_protected_action", authorize)

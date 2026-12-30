@@ -22,6 +22,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
+from ..conftest import navigator_pdp
 from parrot.handlers.models.ui_surfaces import (
     SurfaceVisibility,
     UISurfaceKind,
@@ -40,6 +42,9 @@ from parrot.tools.infographic_recipes.runner import RecipeRunException
 # ---------------------------------------------------------------------------
 # Fake request / handler construction (test_infographic_recipes.py idiom)
 # ---------------------------------------------------------------------------
+
+
+pytestmark = pytest.mark.usefixtures("surface_authorization")
 
 
 class _FakeRequest:
@@ -884,3 +889,28 @@ class TestPatchVisibility:
         resp = await _patch(h)
 
         assert resp.status == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refresh", [True, False])
+async def test_surface_policy_before_execution(fake_store: MagicMock, fake_runner: MagicMock, refresh: bool) -> None:
+    """A grant on another agent cannot run a recipe or persist a surface."""
+    app = _app(fake_store, runner=fake_runner)
+    app["abac"] = navigator_pdp([("agent:other", "agent:chat")])
+    fake_store.get.return_value = _make_record(recipe_name="daily-budget", user_id="other-owner")
+    fake_store.resolve_share.return_value = UISurfaceShare(
+        token="share", surface_id="surface-1", created_at=datetime.now(UTC)
+    )
+    handler = _handler(
+        app,
+        query={"share": "share"},
+        match_info={"surface_id": "surface-1"} if refresh else {},
+        path="/refresh" if refresh else "/surfaces",
+        json_body={"kind": "dashboard", "title": "Chart", "agent_id": "agent-1", "envelope": _sample_envelope()},
+    )
+    with pytest.raises(web.HTTPForbidden):
+        await _post(handler)
+    fake_runner.run.assert_not_awaited()
+    fake_store.save.assert_not_awaited()
+    fake_store.update_envelope.assert_not_awaited()
+    fake_store.claim_share.assert_not_awaited()

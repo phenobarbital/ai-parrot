@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -28,7 +29,9 @@ from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_auth.decorators import is_authenticated, user_session
 from navigator_session import get_session
 from parrot.auth.exceptions import AuthorizationRequired
-from parrot.auth.permission import build_principal_context
+from parrot.auth.permission import PermissionContext, build_principal_context
+from parrot.handlers.navigator_access import ToolGate, authorize_protected_action
+from parrot.tools.manager import protected_dispatch, protected_turn_denied
 from parrot.handlers.infographic_recipes import get_recipe_runner
 from parrot.handlers.models.ui_surfaces import (
     PgUISurfaceStore,
@@ -184,6 +187,7 @@ async def resolve_surface_access(
     token: str | None,
     *,
     scope: SurfaceScope | None = None,
+    authorize: Callable[[UISurfaceRecord], Awaitable[None]] | None = None,
 ) -> tuple[UISurfaceRecord | None, tuple[str, int] | None]:
     """Resolve owner-or-scope-or-share access to a surface.
 
@@ -209,18 +213,20 @@ async def resolve_surface_access(
     record = await store.get(surface_id)
     if record is None:
         return None, ("Surface not found", 404)
-    if record.user_id == user_id:
-        return record, None
-    if scope is not None and scope_grants(record, scope):
-        return record, None
-    if token:
+    needs_share = record.user_id != user_id and not (scope is not None and scope_grants(record, scope))
+    if needs_share:
+        if not token:
+            return None, ("Surface not found", 404)
         share = await store.resolve_share(token)
         if share is None or share.surface_id != surface_id:
             return None, ("Share link invalid or expired", 410)
-        if user_id:
-            await store.claim_share(token, user_id)
-        return record, None
-    return None, ("Surface not found", 404)
+
+    # Policy runs after visibility validation and before any persistent share claim.
+    if authorize is not None:
+        await authorize(record)
+    if needs_share and token and user_id:
+        await store.claim_share(token, user_id)
+    return record, None
 
 
 # ---------------------------------------------------------------------------
@@ -448,6 +454,8 @@ class UISurfacesHandler(BaseView):
         user_id: str | None,
         token: str | None,
         scope: SurfaceScope | None = None,
+        *,
+        authorize: Callable[[UISurfaceRecord], Awaitable[None]] | None = None,
     ) -> tuple[UISurfaceRecord | None, web.Response | None]:
         """Resolve owner-or-scope-or-share access to a surface.
 
@@ -459,7 +467,9 @@ class UISurfacesHandler(BaseView):
         Returns:
             ``(record, None)`` on success, or ``(None, error_response)``.
         """
-        record, error = await resolve_surface_access(self.store, surface_id, user_id, token, scope=scope)
+        record, error = await resolve_surface_access(
+            self.store, surface_id, user_id, token, scope=scope, authorize=authorize
+        )
         if error is None:
             return record, None
         message, status = error
@@ -520,6 +530,15 @@ class UISurfacesHandler(BaseView):
 
     # ── POST: pin/save ──────────────────────────────────────────────────
 
+    async def _surface_gate(self, agent_id: str | None, user_id: str | None) -> ToolGate:
+        """Authorize the caller independently of any share or recipe owner's data permissions."""
+        context = await authorize_protected_action(
+            self.request, action="agent:chat", resource_name=agent_id or "infographic_service"
+        )
+        if context.user_id != user_id:
+            raise web.HTTPForbidden(reason="Access denied")
+        return ToolGate(self.request, context)
+
     async def _pin_save(self) -> web.Response:
         user_id = await self._user_id()
         if not user_id:
@@ -548,7 +567,16 @@ class UISurfacesHandler(BaseView):
         if has_inline == has_artifact:
             return self._error("Exactly one of envelope or source_artifact_id is required", status=400)
 
-        if has_inline:
+        gate = await self._surface_gate(req.agent_id, user_id)
+        with protected_dispatch(gate.context, gate):
+            return await self._save_authorized_surface(req, scope, gate.context)
+
+    async def _save_authorized_surface(
+        self, req: PublishSurfaceRequest, scope: SurfaceScope, owner_pctx: PermissionContext
+    ) -> web.Response:
+        """Validate and persist a surface with the caller's server-resolved permissions."""
+        user_id = owner_pctx.user_id
+        if req.envelope is not None:
             envelope_dict = req.envelope
         else:
             artifact_store = self._artifact_store()
@@ -582,7 +610,6 @@ class UISurfacesHandler(BaseView):
                 status=400,
             )
 
-        owner_pctx = build_principal_context(user_id, channel="ui_surfaces")
         envelope_dump = envelope.model_dump(by_alias=True, mode="json")
         if has_data_sources(envelope):
             service = self._linked_service()
@@ -607,6 +634,8 @@ class UISurfacesHandler(BaseView):
                     {"status": "error", "message": "Data source unavailable", "code": exc.code}, status=exc.status
                 )
 
+        if protected_turn_denied():
+            raise web.HTTPForbidden(reason="Access denied")
         now = datetime.now(UTC)
         record = UISurfaceRecord(
             surface_id=str(uuid.uuid4()),
@@ -640,9 +669,20 @@ class UISurfacesHandler(BaseView):
         scope = await self._scope()
         qs = self.query_parameters(self.request)
         token = qs.get("share")
-        record, err = await self._resolve_surface_for_access(surface_id, user_id, token, scope)
+        gate: ToolGate | None = None
+
+        async def authorize_refresh(surface: UISurfaceRecord) -> None:
+            """Check the stored agent before claiming a share or running a refresh."""
+            nonlocal gate
+            gate = await self._surface_gate(surface.agent_id, user_id)
+
+        record, err = await self._resolve_surface_for_access(
+            surface_id, user_id, token, scope, authorize=authorize_refresh
+        )
         if err is not None:
             return err
+        if gate is None:
+            raise web.HTTPForbidden(reason="Access denied")
 
         if not record.refreshable:
             return self.json_response(
@@ -661,7 +701,18 @@ class UISurfacesHandler(BaseView):
         req = RefreshSurfaceRequest.model_validate(body if isinstance(body, dict) else {})
         # Share-bearer refresh runs with the OWNER's PermissionContext —
         # never the bearer's identity (spec Known Risk).
-        owner_pctx = build_principal_context(record.user_id, channel="ui_surfaces")
+        owner_pctx = (
+            gate.context
+            if record.user_id == user_id
+            else build_principal_context(record.user_id, channel="ui_surfaces", tenant_id=record.tenant)
+        )
+        with protected_dispatch(gate.context, gate):
+            return await self._refresh_authorized(surface_id, record, req, owner_pctx)
+
+    async def _refresh_authorized(
+        self, surface_id: str, record: UISurfaceRecord, req: RefreshSurfaceRequest, owner_pctx: PermissionContext
+    ) -> web.Response:
+        """Run refresh under caller dispatch policy and the surface owner's data permissions."""
         if record.recipe_name is None:
             return await self._refresh_linked(surface_id, record, req, owner_pctx)
 
@@ -697,6 +748,8 @@ class UISurfacesHandler(BaseView):
             self.logger.exception("UISurfaces refresh failed")
             return self.json_response({"status": "error", "message": str(exc)}, status=500)
 
+        if protected_turn_denied():
+            raise web.HTTPForbidden(reason="Access denied")
         envelope_dump = artifact.metadata.get("source_envelope")
         if envelope_dump is None:
             return self.json_response({"status": "error", "message": "Refresh did not produce an envelope"}, status=500)
@@ -730,6 +783,8 @@ class UISurfacesHandler(BaseView):
                 status=outcome.error_status,
             )
 
+        if protected_turn_denied():
+            raise web.HTTPForbidden(reason="Access denied")
         ok = await self.store.update_envelope(
             surface_id,
             outcome.envelope,

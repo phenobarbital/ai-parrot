@@ -45,7 +45,7 @@ from parrot.a2a.models import A2UI_MEDIA_TYPE
 from navigator_auth.decorators import is_authenticated, user_session
 from parrot.handlers.agent import AgentTalk
 from parrot.handlers.navigator_access import ToolGate, authorize_protected_action
-from parrot.handlers.models.ui_surfaces import PgUISurfaceStore
+from parrot.handlers.models.ui_surfaces import PgUISurfaceStore, UISurfaceRecord
 from parrot.handlers.ui_surfaces import (
     SurfaceNegotiationService,
     resolve_surface_access,
@@ -242,15 +242,15 @@ class A2UIHandler(AgentTalk):
         ``/capabilities`` and ``/surfaces/{surface_id}`` both return a plain
         ``web.Response``; only the default branch prepares an SSE stream.
         """
-        if self.request.path.rstrip("/").endswith("/capabilities"):
-            return await self._get_capabilities()
-        if "surface_id" in self.request.match_info:
-            return await self._get_surface()
         denied = await self._check_pbac_agent_access(
             agent_id=self.request.match_info.get("agent_id", ""), action="agent:chat"
         )
         if denied is not None:
             return denied
+        if self.request.path.rstrip("/").endswith("/capabilities"):
+            return await self._get_capabilities()
+        if "surface_id" in self.request.match_info:
+            return await self._get_surface()
         return await self._get_stream()
 
     async def _get_capabilities(self) -> web.Response:
@@ -310,7 +310,19 @@ class A2UIHandler(AgentTalk):
         token = qs.get("share")
         scope = await get_scope_resolver(self.request.app).resolve(self.request)
 
-        record, error = await resolve_surface_access(self._ui_surfaces_store(), surface_id, user_id, token, scope=scope)
+        async def authorize_surface(surface: UISurfaceRecord) -> None:
+            """A different agent in the URL cannot confer access to the stored agent."""
+            if surface.agent_id and surface.agent_id != self.request.match_info.get("agent_id"):
+                current = await authorize_protected_action(
+                    self.request, action="agent:chat", resource_name=surface.agent_id
+                )
+                admitted = self._turn_context
+                if (current.user_id, current.tenant_id) != (admitted.user_id, admitted.tenant_id):
+                    raise web.HTTPForbidden(reason="Access denied")
+
+        record, error = await resolve_surface_access(
+            self._ui_surfaces_store(), surface_id, user_id, token, scope=scope, authorize=authorize_surface
+        )
         if error is not None:
             message, status = error
             return self.json_response({"status": "error", "message": message}, status=status)
@@ -338,6 +350,15 @@ class A2UIHandler(AgentTalk):
             while True:
                 delivered_any = False
                 for record in await store.list_undelivered(session_id):
+                    try:
+                        current = await authorize_protected_action(
+                            self.request, action="agent:chat", resource_name=self.request.match_info["agent_id"]
+                        )
+                    except web.HTTPException:
+                        return response
+                    admitted = self._turn_context
+                    if (current.user_id, current.tenant_id) != (admitted.user_id, admitted.tenant_id):
+                        return response
                     envelope = serialize(
                         CallRendererFunction(
                             functionCallId=record.function_call_id,
