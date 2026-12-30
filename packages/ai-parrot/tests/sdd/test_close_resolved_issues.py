@@ -426,8 +426,12 @@ def test_confirm_and_retry_propagate_phase_exit_precedence(
     ],
 )
 def test_retry_exit_uses_every_row(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-    errors: list[str], complete: bool, expected: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    errors: list[str],
+    complete: bool,
+    expected: int,
 ) -> None:
     """Keep row errors visible even when the remaining results determine the exit."""
     rows = [{"operation_id": str(i) * 64, "phase": "error", "error": error} for i, error in enumerate(errors)]
@@ -453,8 +457,20 @@ def test_cli_claim_adopt_and_quarantine(
     binding_file = tmp_path / "binding.json"
     _, ledger_dir, store = issue_closure._storage(tmp_path)
     claim = [
-        "--action", "claim", "--root", str(tmp_path), "--issue", issue, "--actor", actor,
-        "--execution-key", "FEAT-900", "--supervisor-pid", str(os.getpid()), "--binding-file", str(binding_file),
+        "--action",
+        "claim",
+        "--root",
+        str(tmp_path),
+        "--issue",
+        issue,
+        "--actor",
+        actor,
+        "--execution-key",
+        "FEAT-900",
+        "--supervisor-pid",
+        str(os.getpid()),
+        "--binding-file",
+        str(binding_file),
     ]
 
     def run(*argv: str) -> tuple[int, dict]:
@@ -462,7 +478,7 @@ def test_cli_claim_adopt_and_quarantine(
         capsys.readouterr()
         code = main(list(argv))
         out = capsys.readouterr().out
-        return code, json.loads(out[out.index("{"):])
+        return code, json.loads(out[out.index("{") :])
 
     assert run(*claim, "--reason", "unexpected")[0] == 2
     assert run(*claim, "--dry-run")[0] == 0
@@ -492,8 +508,16 @@ def test_cli_claim_adopt_and_quarantine(
 
     monkeypatch.setattr(issue_claims, "_worker_binding", worker)
     adopt = [
-        "--action", "adopt-worker", "--root", str(tmp_path), "--issue", issue,
-        "--tmux-session", "worker", "--reason", "manually started",
+        "--action",
+        "adopt-worker",
+        "--root",
+        str(tmp_path),
+        "--issue",
+        issue,
+        "--tmux-session",
+        "worker",
+        "--reason",
+        "manually started",
     ]
     assert run(*adopt)[0] == 2
     adopt += ["--expected-revision", expectation.lifecycle_event_id]
@@ -548,9 +572,17 @@ def test_contradictory_verdict_and_empty_review_are_refused(
     """A failed runner requires its own baseline evidence and the review requires a summary."""
     head = "a" * 40
     runner = {
-        "runner": "pytest", "suite": "demo", "tests": 1 + failed + errors, "passed": 1,
-        "failed": failed, "errors": errors, "skipped": 0, "cached": 0, "duration_s": 0.1,
-        "exit_code": 1, "status": status,
+        "runner": "pytest",
+        "suite": "demo",
+        "tests": 1 + failed + errors,
+        "passed": 1,
+        "failed": failed,
+        "errors": errors,
+        "skipped": 0,
+        "cached": 0,
+        "duration_s": 0.1,
+        "exit_code": 1,
+        "status": status,
     }
     verdict = {"schema": 1, "status": "passed", "tier": "merge", "runners": [runner], "failures": []}
 
@@ -560,19 +592,28 @@ def test_contradictory_verdict_and_empty_review_are_refused(
         (tmp_path / name).write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
         return {
-            "artifact_id": digest, "sha256": digest, "relative_path": name,
-            "size_bytes": len(data), "media_type": media_type,
+            "artifact_id": digest,
+            "sha256": digest,
+            "relative_path": name,
+            "size_bytes": len(data),
+            "media_type": media_type,
         }
 
     def check(summary: str | int) -> None:
         """Verify the revision-bound review and verdict."""
         validation = ClosureValidation(
-            head_sha=head, checked_files={}, verdict=verdict, documentation_only=False,
+            head_sha=head,
+            checked_files={},
+            verdict=verdict,
+            documentation_only=False,
             review=artifact("review.json", {"head_sha": head, "summary": summary}, "application/json"),
-            artifacts=[artifact(
-                "verdict.json", {"schema_version": 1, "head_sha": head, "verdict": verdict},
-                closeout_cli._VERDICT_MEDIA_TYPE,
-            )],
+            artifacts=[
+                artifact(
+                    "verdict.json",
+                    {"schema_version": 1, "head_sha": head, "verdict": verdict},
+                    closeout_cli._VERDICT_MEDIA_TYPE,
+                )
+            ],
         )
         closeout_cli._verified_artifacts(tmp_path, validation)
 

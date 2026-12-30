@@ -787,7 +787,14 @@ def _exception_report(action: str, exc: BaseException) -> tuple[dict, int]:
     elif isinstance(exc, (TimeoutError, subprocess.TimeoutExpired, BlockingIOError)) or any(
         token in lowered
         for token in (
-            "pending", "transient", "network", "lock", "retry", "incomplete", "timed out", "temporarily unavailable"
+            "pending",
+            "transient",
+            "network",
+            "lock",
+            "retry",
+            "incomplete",
+            "timed out",
+            "temporarily unavailable",
         )
     ):
         status, code = "pending", 4
@@ -1003,7 +1010,10 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
         root = args.root.resolve(strict=True)
         if args.dry_run:
             return {
-                "action": action, "status": "would-adopt", "issue": args.issue, "tmux_session": args.tmux_session,
+                "action": action,
+                "status": "would-adopt",
+                "issue": args.issue,
+                "tmux_session": args.tmux_session,
             }, 0
         binding = asyncio.run(
             adopt_worker(

@@ -333,7 +333,7 @@ def test_unbound_claim_cannot_be_bound(
     def report() -> dict:
         """Decode the CLI report even when ledger initialization emitted a banner."""
         out = capsys.readouterr().out
-        return json.loads(out[out.index("{"):])
+        return json.loads(out[out.index("{") :])
 
     assert main(["--action", "audit-claims", "--root", str(tmp_path)]) == 4
     [audit] = report()["audits"]
@@ -342,8 +342,11 @@ def test_unbound_claim_cannot_be_bound(
     binding_file = tmp_path / "detached.json"
     payload = _binding().model_dump(mode="json")
     payload.update(
-        issue_id=issue, expectation=audit["expectation"], pid=os.getpid(),
-        host_id=audit["observations"]["host"], boot_id=issue_claims._local_boot_id(),
+        issue_id=issue,
+        expectation=audit["expectation"],
+        pid=os.getpid(),
+        host_id=audit["observations"]["host"],
+        boot_id=issue_claims._local_boot_id(),
         process_start=issue_claims._process_start(os.getpid()),
     )
     binding_file.write_text(json.dumps(payload))

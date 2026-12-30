@@ -96,13 +96,17 @@ def _new_claim(case: _Case, title: str, *, claim: bool = True) -> str:
     return asyncio.run(run())
 
 
-def _claim(
-    capsys: pytest.CaptureFixture[str], case: _Case, issue: str, key: str, path: Path
-) -> Path:
+def _claim(capsys: pytest.CaptureFixture[str], case: _Case, issue: str, key: str, path: Path) -> Path:
     """Claim the issue through the host CLI and keep its binding file for withdrawal."""
     code, report = _cli(
-        capsys, "claim", root=case.repo, issue=issue, actor=_ACTOR, execution_key=key,
-        supervisor_pid=os.getpid(), binding_file=path,
+        capsys,
+        "claim",
+        root=case.repo,
+        issue=issue,
+        actor=_ACTOR,
+        execution_key=key,
+        supervisor_pid=os.getpid(),
+        binding_file=path,
     )
     assert code == 0, report
     return path
