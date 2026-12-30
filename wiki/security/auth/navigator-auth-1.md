@@ -1,9 +1,9 @@
 ---
-title: Migración a navigator-auth 1.1.1
+title: Migración a navigator auth 1.1.1
 summary: Configuración, límites de acceso, comprobaciones y reversión de AI-Parrot.
 ---
 
-# Migración a navigator-auth 1.1.1
+# Migración a navigator auth 1.1.1
 
 ## Purpose
 
