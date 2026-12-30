@@ -94,7 +94,7 @@ def _request_user_id(request: web.Request) -> str | None:
     user = getattr(request, "user", None)
     if user is None:
         user = _value(request, "user")
-    for name in ("id", "user_id", "userid", "username"):
+    for name in ("user_id", "id", "userid", "username"):
         user_id = _text(_value(user, name))
         if user_id:
             return user_id
