@@ -310,9 +310,13 @@ message as a defect after a Claude Code update. A preamble without an `eval` wor
 from a hook or an MCP server command.
 
 Calls with an explicit `timeout` or `run_in_background`, and calls the test-scope guard changes, are still rewritten and
-refused once; the hook applies RTK to them, because the prefix cannot see into that wrapper. `sdd-worker.md` and
-`sdd-coder.md` say how to resend them. Live result:
-`sdd/state/BRIEF-native-sandbox-shell-prefix/prefix-qualification.md`.
+refused once. The hook applies RTK to them because the prefix cannot see into that wrapper. `sdd-worker.md` and
+`sdd-coder.md` say how to resend them.
+
+The live qualification used Claude Code 2.1.347 in interactive auto mode. Both baseline calls were refused.
+With the prefix enabled, zero of five ordinary calls were refused, including a heredoc and a pipe, and imports
+resolved to the sub-worktree. All three calls with an explicit `timeout` were refused once. Both attempted
+resends ran.
 
 An agent frontmatter `permissionMode` does not apply to a `claude --agent <name>` session: the session keeps the
 launcher's/account permission mode.  The launcher deliberately does not override it; frontmatter permission mode
@@ -388,8 +392,9 @@ Linux with Bubblewrap and socat on `PATH`, and — on Ubuntu 24.04-family hosts 
 Installing it is a root action performed by the operator outside this feature; the feature never
 mutates system security settings. Without it the strict sandbox refuses to start and no workload runs.
 
-Qualified configuration (copied from `sdd/state/FEAT-768/native-sandbox-qualification.md`; a CLI or SDK
-version change requires re-qualification):
+The strict native sandbox passed all eight live scenarios on both the interactive and SDK launch paths in
+the configuration below. The canaries were unchanged in every scenario. A CLI or SDK version change
+requires requalification.
 
 | Item | Value |
 |---|---|

@@ -16,8 +16,8 @@ vocabulary.
 **The phase gate is open for `cross-filter`.** `ENABLED_FEATURES` is `frozenset({"cross-filter", "filterbar-v2", "nested-grouping"})`
 (catalog version `1.5.0`; `1.3.0` when this paragraph was written): a fresh process offers `setFilter` and `clear`, the phase-1 events, the `interactions`
 property and `KPICard.aggregate`. TASK-5979 opened it after navigator-svelte FEAT-1075 (PR #2477, merge `48028ce6`)
-shipped the renderer interaction tests; the AC18 first-shot measurement was missed and waived by the maintainers on 5 Dec 2026
-(`sdd/state/FEAT-950/ac18-waiver.md`). Tests that pin the closed state set `ENABLED_FEATURES = frozenset()` explicitly.
+shipped the renderer interaction tests. The AC18 first-shot measurement was missed and waived by the maintainers
+on 5 Dec 2026. Tests that pin the closed state set `ENABLED_FEATURES = frozenset()` explicitly.
 
 ## Public API
 
@@ -183,7 +183,7 @@ before any hard shape check. The hard codes live in `catalog/base.py`:
 `dataModel.data.<k>` → `dataModel.<k>.rows`. An unresolvable source, empty rows, unknown lane columns and chart-only
 row sets never produce a hard finding. With the gate open `_validate_filter_params` also validates a
 `dateRange`'s `param {source, from, to}` against the declared, unlocked parameters (existing `FILTER_PARAM_*`
-codes, at most one issue per filter, `from` before `to`). See `sdd/state/FEAT-967/source-parity.md`.
+codes, at most one issue per filter, `from` before `to`).
 
 **Lowering and renderers.** `FilterBarComponent.lower` keeps the legacy `ChoicePicker` shape and adds internal
 metadata: `parrot_filter_control` and `parrot_filter_descriptor` on a v2 child and `parrot_filterbar_props` on the
@@ -573,4 +573,4 @@ scripts/a2ui/measure_first_shot.py --features cross-filter`; `--dry-run` exercis
 - [A2UI linked surfaces](a2ui-linked-surfaces.md) — the linked-canvas data model the aggregate exception refers to.
 - Spec `sdd/specs/a2ui-coverage-parity-catalog.spec.md` (FEAT-985) — the coverage / report / dashboard parity contract.
 - [Inline A2UI component routing](inline-a2ui-component-routing.md) — the inline authoring lane that hides interactions.
-- Spec `sdd/specs/a2ui-filterbar-catalog-gate.spec.md` (FEAT-967) and `sdd/state/FEAT-967/source-parity.md` — the FilterBar v2 contract and source-resolution parity cases.
+- Spec `sdd/specs/a2ui-filterbar-catalog-gate.spec.md` (FEAT-967) documents the FilterBar v2 contract and parity gate.

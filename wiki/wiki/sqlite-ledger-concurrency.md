@@ -124,8 +124,8 @@ three trials each, all complete, every invariant true, zero errors or BUSY outco
 
 Reproduce with `packages/ai-parrot/tests/knowledge/wiki/benchmarks/sqlite_ledger_hardening.py`
 (`--arm`, `--revision`, `--source-root`, `--processes`, `--workload`, `--lifecycle`, `--trials`,
-`--warmup`, `--operations`, `--seed`, `--output-dir`, `--run-timeout-s`). Full tables, per-cell hashes and
-the manifest are in the linked report and `manifest.json`.
+`--warmup`, `--operations`, `--seed`, `--output-dir`, `--run-timeout-s`). The benchmark writes its JSON
+report to the specified output directory.
 
 ## Persistent-connection follow-up
 Recorded disposition: **defer**. Keep connection-per-operation. Under claim-race contention `begin_wait` p50
@@ -147,7 +147,3 @@ the claim-race cells are not evidence of a reuse benefit.
 - Connections are not shared between processes or tasks; do not hold one across operations.
 - A cancelled append can delay cancellation by the duration of the fsync, by design.
 - No automatic retry is added: a busy writer surfaces as `WikiStoreBusy` or a stale read warning.
-
-## Related
-- [Measurement report](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/sdd/state/FEAT-902/benchmarks/report.md)
-- [Follow-up decision](https://github.com/phenobarbital/ai-parrot/blob/de3bcddd402222a2be49b1f2cd4c33cd1d44dc5e/sdd/state/FEAT-902/benchmarks/persistent-connections-followup.md)
