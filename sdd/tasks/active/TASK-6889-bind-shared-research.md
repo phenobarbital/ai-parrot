@@ -25,6 +25,7 @@ The Bubblewrap argument builder is widely called. Isolate its one change so ever
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot/src/parrot/sdd/scripts/worktree_environment.py` | MODIFY | Append one bind per validated directory in protected_argv |
+| `packages/ai-parrot/tests/flows/dev_loop/test_worktree_environment.py` | MODIFY | Add the research bind to the expected list (added at review, owner-approved) |
 
 ## Codebase Contract (Anti-Hallucination)
 

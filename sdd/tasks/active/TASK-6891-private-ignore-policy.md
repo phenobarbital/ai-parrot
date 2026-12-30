@@ -29,6 +29,7 @@ New installations must reserve private scratch without hiding other projects’ 
 | `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | Replace the staging comment and string in GITIGNORE_BLOCK |
 | `.gitignore` | MODIFY | Consolidate state exclusions and retain the current artifacts policy |
 | `packages/ai-parrot/tests/sdd/test_installer.py` | MODIFY | Exercise the managed block in a clean foreign repository |
+| `tests/sdd_scripts/test_prune_intake.py` | MODIFY | Replace the assertion on the removed intake rule (added at review, owner-approved) |
 
 ## Codebase Contract (Anti-Hallucination)
 
