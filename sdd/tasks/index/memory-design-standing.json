@@ -1,0 +1,884 @@
+{
+  "feature": "memory-design-standing",
+  "feature_id": "FEAT-1104",
+  "spec": "sdd/specs/memory-design-standing.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-31T19:30:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/memory/standing/test_store.py",
+          "packages/ai-parrot/tests/memory/standing/test_render.py",
+          "packages/ai-parrot/tests/memory/standing/test_lint.py",
+          "packages/ai-parrot/tests/memory/standing/test_cli.py",
+          "packages/ai-parrot/tests/sdd/test_conventions_packs.py",
+          "packages/ai-parrot/tests/sdd/test_conventions_detect.py",
+          "packages/ai-parrot/tests/sdd/test_conventions_render.py",
+          "packages/ai-parrot/tests/sdd/test_conventions_generate.py",
+          "packages/ai-parrot/tests/sdd/test_conventions_migration.py",
+          "packages/ai-parrot/tests/sdd/test_installer.py",
+          "packages/ai-parrot/tests/sdd/test_config.py",
+          "packages/ai-parrot/tests/sdd/test_acceptance_actions.py",
+          "packages/ai-parrot/tests/self_/test_doctor_sdd.py",
+          "packages/ai-parrot/tests/flows/test_conventions.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_rules_parity.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_prompt_builders_conventions.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_llm_code_dispatcher.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_fidelity.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_review_checkpoint.py",
+          "tests/sdd_scripts/test_check_asset_sync.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:319707e1bfc8ab7c8d9e66edf72788af0bb1acfa6ca99345d00ee135f6ed544e"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "b55e4e68b64e471b640eb4290496e37db58e3523856acd56d318529f946a4673",
+  "tasks": [
+    {
+      "id": "TASK-6955",
+      "slug": "standing-store",
+      "title": "Parse standing notes and read the store",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/memory/standing/models.py using the approved M1 contract.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6955-standing-store.md"
+    },
+    {
+      "id": "TASK-6956",
+      "slug": "standing-index",
+      "title": "Render the deterministic project note index",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6955"
+      ],
+      "acceptance_criteria": [
+        "AC3"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6955 supplies StandingNote from models.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6956-standing-index.md"
+    },
+    {
+      "id": "TASK-6957",
+      "slug": "standing-lint",
+      "title": "Lint the store and expose the standing API",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6955",
+        "TASK-6956"
+      ],
+      "acceptance_criteria": [
+        "AC4",
+        "AC5",
+        "AC6"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6955 supplies StandingStore.load and parse_note. TASK-6956 supplies render_index and estimate_index_tokens.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6957-standing-lint.md"
+    },
+    {
+      "id": "TASK-6958",
+      "slug": "conventions-detect",
+      "title": "Detect tracked stack signals and configured commands",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC9",
+        "AC10"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/sdd/conventions/detect.py using the approved M5 contract.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6958-conventions-detect.md"
+    },
+    {
+      "id": "TASK-6959",
+      "slug": "conventions-pack-data",
+      "title": "Author the four packaged language packs",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC7",
+        "AC41"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/sdd/conventions/packs/python.yaml using the approved M4 contract.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6959-conventions-pack-data.md"
+    },
+    {
+      "id": "TASK-6960",
+      "slug": "conventions-packs",
+      "title": "Load, validate and select packaged and user packs",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6957",
+        "TASK-6958",
+        "TASK-6959"
+      ],
+      "acceptance_criteria": [
+        "AC7",
+        "AC8",
+        "AC41"
+      ],
+      "parallel": false,
+      "parallelism_notes": "TASK-6957 supplies the exported StandingNote for pack validation. TASK-6958 supplies StackProfile for select_packs. TASK-6959 supplies the four YAML resources for load_packs. Changing packages/ai-parrot/pyproject.toml affects shared packaging metadata. Do not sync the shared environment.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6960-conventions-packs.md"
+    },
+    {
+      "id": "TASK-6961",
+      "slug": "conventions-render",
+      "title": "Render scoped conventions within the byte budget",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6957",
+        "TASK-6960",
+        "TASK-6958"
+      ],
+      "acceptance_criteria": [
+        "AC11",
+        "AC12",
+        "AC13",
+        "AC41"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6957 supplies the public StandingNote export for rendering. TASK-6960 supplies RulePack and validated templates. TASK-6958 supplies StackProfile.params.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6961-conventions-render.md"
+    },
+    {
+      "id": "TASK-6962",
+      "slug": "conventions-targets",
+      "title": "Validate extra conventions paths in SddConfig",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC26",
+        "AC36"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/sdd/config.py using the approved M10 contract.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6962-conventions-targets.md"
+    },
+    {
+      "id": "TASK-6963",
+      "slug": "conventions-config-tests",
+      "title": "Exercise the extra target configuration boundary",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6962"
+      ],
+      "acceptance_criteria": [
+        "AC26",
+        "AC36"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6962 supplies SddConfig.conventions_extra_targets.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6963-conventions-config-tests.md"
+    },
+    {
+      "id": "TASK-6964",
+      "slug": "conventions-scope",
+      "title": "Filter marked sections in the conventions loader",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC20",
+        "AC21",
+        "AC34"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/flows/conventions.py using the approved M8 contract.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6964-conventions-scope.md"
+    },
+    {
+      "id": "TASK-6965",
+      "slug": "conventions-brief-files",
+      "title": "Read declared task files from a confined brief",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC22"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/fidelity.py using the approved M8 contract.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6965-conventions-brief-files.md"
+    },
+    {
+      "id": "TASK-6966",
+      "slug": "conventions-prompts",
+      "title": "Scope all four coder prompts to their task files",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6964",
+        "TASK-6965"
+      ],
+      "acceptance_criteria": [
+        "AC22"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6964 supplies load_project_conventions(files=). TASK-6965 supplies task_files_for_brief.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6966-conventions-prompts.md"
+    },
+    {
+      "id": "TASK-6967",
+      "slug": "standing-cli",
+      "title": "Add standing index, lint and offline ADR lookup",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6957",
+        "TASK-6960",
+        "TASK-6958"
+      ],
+      "acceptance_criteria": [
+        "AC23",
+        "AC24",
+        "AC25",
+        "AC37"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6957 supplies lint_store and public standing exports. TASK-6960 supplies all available pack note ids. TASK-6958 supplies tracked_files.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6967-standing-cli.md"
+    },
+    {
+      "id": "TASK-6968",
+      "slug": "conventions-receipt",
+      "title": "Round-trip generated hashes and pack metadata",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC14",
+        "AC18",
+        "AC40"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/sdd/installer.py using the approved M7 contract.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6968-conventions-receipt.md"
+    },
+    {
+      "id": "TASK-6969",
+      "slug": "conventions-generation",
+      "title": "Plan and apply safe projection changes",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6967",
+        "TASK-6961",
+        "TASK-6962",
+        "TASK-6968"
+      ],
+      "acceptance_criteria": [
+        "AC13",
+        "AC14",
+        "AC15",
+        "AC16",
+        "AC17",
+        "AC18",
+        "AC31",
+        "AC36",
+        "AC37",
+        "AC38"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6967 supplies adr_status_resolver and the shared lint inputs. TASK-6961 supplies render_conventions and ConventionsTooLarge. TASK-6962 supplies validated SddConfig.conventions_extra_targets. TASK-6968 supplies schema-one generated and packs mappings.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6969-conventions-generation.md"
+    },
+    {
+      "id": "TASK-6970",
+      "slug": "conventions-generation-tests",
+      "title": "Test projection ownership, races and empty renders",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6969",
+        "TASK-6968"
+      ],
+      "acceptance_criteria": [
+        "AC13",
+        "AC14",
+        "AC15",
+        "AC16",
+        "AC17",
+        "AC18",
+        "AC31",
+        "AC38"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6969 supplies plan_conventions, generate_conventions and prefill_seed. TASK-6968 supplies load_receipt with both new keys.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6970-conventions-generation-tests.md"
+    },
+    {
+      "id": "TASK-6971",
+      "slug": "conventions-install-plan",
+      "title": "Add validated conventions actions to install previews",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6969",
+        "TASK-6968"
+      ],
+      "acceptance_criteria": [
+        "AC14",
+        "AC36",
+        "AC37",
+        "AC38"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6969 supplies _plan_conventions and GeneratedOutcome. TASK-6968 supplies receipt fields and earlier installer.py edit.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6971-conventions-install-plan.md"
+    },
+    {
+      "id": "TASK-6972",
+      "slug": "conventions-install-apply",
+      "title": "Apply the validated plan once before saving the receipt",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6971",
+        "TASK-6969"
+      ],
+      "acceptance_criteria": [
+        "AC14",
+        "AC15",
+        "AC16",
+        "AC17",
+        "AC18",
+        "AC31",
+        "AC34",
+        "AC36",
+        "AC37",
+        "AC38"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6971 supplies _plan_install returning steps and projection in installer.py. TASK-6969 supplies _apply_conventions and GeneratedOutcome.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6972-conventions-install-apply.md"
+    },
+    {
+      "id": "TASK-6973",
+      "slug": "conventions-stack-gap",
+      "title": "Report drift between selected and recorded packs",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6972",
+        "TASK-6960",
+        "TASK-6958"
+      ],
+      "acceptance_criteria": [
+        "AC19"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6972 supplies preceding installer.py edit and persisted pack selection. TASK-6960 supplies load_packs and select_packs. TASK-6958 supplies tracked_files and detect_stack.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6973-conventions-stack-gap.md"
+    },
+    {
+      "id": "TASK-6974",
+      "slug": "conventions-install-cli",
+      "title": "Wire regeneration and verify installer behavior",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6972",
+        "TASK-6973",
+        "TASK-6971"
+      ],
+      "acceptance_criteria": [
+        "AC14",
+        "AC15",
+        "AC16",
+        "AC17",
+        "AC18",
+        "AC19",
+        "AC31",
+        "AC34",
+        "AC36",
+        "AC37",
+        "AC38"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6972 supplies install_sdd_integration(regenerate_conventions=). TASK-6973 supplies updated project_conventions_gaps. TASK-6971 supplies plan_install preview.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6974-conventions-install-cli.md"
+    },
+    {
+      "id": "TASK-6975",
+      "slug": "standing-notes-stack",
+      "title": "Migrate project notes for stack and service boundaries",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6969",
+        "TASK-6967",
+        "TASK-6964"
+      ],
+      "acceptance_criteria": [
+        "AC29",
+        "AC30"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6969 supplies render_conventions inputs and the preview planner for the stack notes. TASK-6967 supplies standing lint and ADR resolution. TASK-6964 supplies marker filtering for the preview.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6975-standing-notes-stack.md"
+    },
+    {
+      "id": "TASK-6976",
+      "slug": "standing-notes-tooling",
+      "title": "Migrate project notes for tooling and retained prohibitions",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6969",
+        "TASK-6967",
+        "TASK-6964"
+      ],
+      "acceptance_criteria": [
+        "AC29",
+        "AC30"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6969 supplies render_conventions inputs and the preview planner for the tooling notes. TASK-6967 supplies standing lint and ADR resolution. TASK-6964 supplies marker filtering for the preview.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6976-standing-notes-tooling.md"
+    },
+    {
+      "id": "TASK-6977",
+      "slug": "standing-notes-reuse",
+      "title": "Migrate project notes for reuse and dependency selection",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6969",
+        "TASK-6967",
+        "TASK-6964"
+      ],
+      "acceptance_criteria": [
+        "AC29",
+        "AC30"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6969 supplies render_conventions inputs and the preview planner for the reuse notes. TASK-6967 supplies standing lint and ADR resolution. TASK-6964 supplies marker filtering for the preview.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6977-standing-notes-reuse.md"
+    },
+    {
+      "id": "TASK-6978",
+      "slug": "standing-notes-layout",
+      "title": "Migrate project notes for repository layout and language-specific policy",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6969",
+        "TASK-6967",
+        "TASK-6964"
+      ],
+      "acceptance_criteria": [
+        "AC29",
+        "AC30"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6969 supplies render_conventions inputs and the preview planner for the layout notes. TASK-6967 supplies standing lint and ADR resolution. TASK-6964 supplies marker filtering for the preview.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6978-standing-notes-layout.md"
+    },
+    {
+      "id": "TASK-6979",
+      "slug": "standing-migration",
+      "title": "Generate and commit the three conventions copies and receipt",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6975",
+        "TASK-6976",
+        "TASK-6977",
+        "TASK-6978",
+        "TASK-6974",
+        "TASK-6967",
+        "TASK-6964",
+        "TASK-6966"
+      ],
+      "acceptance_criteria": [
+        "AC28",
+        "AC29",
+        "AC30",
+        "AC40",
+        "AC42"
+      ],
+      "parallel": false,
+      "parallelism_notes": "TASK-6975 supplies the stack note files consumed by the index and migration. TASK-6976 supplies the tooling note files consumed by the index and migration. TASK-6977 supplies the reuse note files consumed by the index and migration. TASK-6978 supplies the layout note files consumed by the index and migration. TASK-6974 supplies --regenerate-conventions for the isolated migration. TASK-6967 supplies standing index and lint. TASK-6964 supplies marker removal and shared test_conventions.py. TASK-6966 supplies M8 prompt integration for the real migrated rules. The receipt, three rules and checkpoint inputs must move together. Run the isolated regeneration alone.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6979-standing-migration.md"
+    },
+    {
+      "id": "TASK-6980",
+      "slug": "standing-migration-tests",
+      "title": "Verify rule coverage and clean-checkout regeneration",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6979"
+      ],
+      "acceptance_criteria": [
+        "AC28",
+        "AC29",
+        "AC30",
+        "AC40",
+        "AC42"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6979 supplies the migrated receipt, notes and three generated copies.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6980-standing-migration-tests.md"
+    },
+    {
+      "id": "TASK-6981",
+      "slug": "standing-write-guard",
+      "title": "Block standing mutations before file tools run",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6979",
+        "TASK-6966"
+      ],
+      "acceptance_criteria": [
+        "AC39"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6979 supplies the completed sdd/standing/INDEX.md projection that the guard makes unwritable. TASK-6966 supplies earlier llm.py prompt change, serialized before patch validation.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6981-standing-write-guard.md"
+    },
+    {
+      "id": "TASK-6982",
+      "slug": "standing-fidelity",
+      "title": "Recognize standing paths in delivery fidelity",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6981",
+        "TASK-6965"
+      ],
+      "acceptance_criteria": [
+        "AC27",
+        "AC39"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6981 supplies STANDING_PREFIX in protected_paths.py. TASK-6965 supplies previous fidelity.py edit.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6982-standing-fidelity.md"
+    },
+    {
+      "id": "TASK-6983",
+      "slug": "standing-delivery",
+      "title": "Reject protected task packets, staging and rename delivery",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6982",
+        "TASK-6981"
+      ],
+      "acceptance_criteria": [
+        "AC27",
+        "AC39",
+        "AC33",
+        "AC35"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6982 supplies is_protected_sdd_path and PROTECTED_SDD_PREFIXES. TASK-6981 supplies STANDING_PREFIX for packet and staging checks.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6983-standing-delivery.md"
+    },
+    {
+      "id": "TASK-6984",
+      "slug": "standing-agent-rules",
+      "title": "Synchronize standing protection in coder instructions",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6982"
+      ],
+      "acceptance_criteria": [
+        "AC27"
+      ],
+      "parallel": false,
+      "parallelism_notes": "TASK-6982 supplies the protected prefix set enforced by is_protected_sdd_path. Host-only protected agent definitions and the shared _assets regeneration step require exclusive execution.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6984-standing-agent-rules.md"
+    },
+    {
+      "id": "TASK-6985",
+      "slug": "standing-documentation",
+      "title": "Documentation — standing memory and generated conventions",
+      "feature_id": "FEAT-1104",
+      "feature": "memory-design-standing",
+      "spec": "sdd/specs/memory-design-standing.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6955",
+        "TASK-6956",
+        "TASK-6957",
+        "TASK-6967",
+        "TASK-6960",
+        "TASK-6958",
+        "TASK-6961",
+        "TASK-6969",
+        "TASK-6962",
+        "TASK-6974",
+        "TASK-6973",
+        "TASK-6966",
+        "TASK-6983",
+        "TASK-6984",
+        "TASK-6965",
+        "TASK-6964",
+        "TASK-6972",
+        "TASK-6971",
+        "TASK-6981",
+        "TASK-6982",
+        "TASK-6968",
+        "TASK-6979"
+      ],
+      "acceptance_criteria": [
+        "AC32"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6955 supplies StandingNote and StandingStore. TASK-6956 supplies render_index. TASK-6957 supplies StandingLintReport. TASK-6967 supplies standing index and lint. TASK-6960 supplies RulePack and load_packs. TASK-6958 supplies StackProfile and detect_stack. TASK-6961 supplies render_conventions. TASK-6969 supplies generate_conventions and GeneratedOutcome. TASK-6962 supplies conventions_extra_targets. TASK-6974 supplies --regenerate-conventions. TASK-6973 supplies project_conventions_gaps. TASK-6966 supplies file-scoped dispatcher behavior. TASK-6983 supplies staging, packet and rename checks. TASK-6984 supplies the host-applied coder policy. TASK-6965 supplies task_files_for_brief fallback. TASK-6964 supplies loader marker filtering. TASK-6972 supplies receipt application behavior. TASK-6971 supplies dry-run actions. TASK-6981 supplies write refusal for standing paths. TASK-6982 supplies protected standing prefix. TASK-6968 supplies generated and packs receipt entries. TASK-6979 supplies the tracked receipt and package fallback used in the documentation examples.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6985-standing-documentation.md"
+    }
+  ]
+}
