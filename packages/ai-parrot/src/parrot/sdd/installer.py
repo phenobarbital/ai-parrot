@@ -36,6 +36,7 @@ from parrot.sdd.audit import EXTERNAL_TOOL_RE, missing_tools, scan_paths  # TASK
 
 if TYPE_CHECKING:  # pragma: no cover
     from parrot.sdd.config import SddConfig
+    from parrot.sdd.conventions.generate import _ProjectionPlan
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +144,8 @@ _GUARD_MARKERS = ("worktree guard --hook", "worktree_environment")
 FileState = Literal["missing", "current", "outdated", "edited", "foreign"]
 #: Plan vocabulary (C5). install: write | upgrade | overwrite | skip-current | skip-edited | skip-foreign |
 #: seed | skip-seed | gitignore | gitattributes | ledger-hooks | ledger-seed | config-seed | base-branch | dangerous-guard |
-#: experience-hooks | experience-namespace | toolkits | procedure-index. uninstall: remove |
+#: experience-hooks | experience-namespace | toolkits | procedure-index | generate | skip-generated | skip-empty |
+#: skip-too-large | retire-generated | refresh-index. uninstall: remove |
 #: keep-edited | keep-foreign | skip-missing | keep-shared | gitignore-remove | gitattributes-remove |
 #: keep-gitattributes | ledger-hooks-remove | keep-ledger-hooks | toolkits-remove | receipt-remove.
 #: stale: stale-remove | keep-stale | skip-symlink.   [rev 0.5 C23 / D5]
@@ -186,6 +188,12 @@ PlanAction = Literal[
     "stale-remove",
     "keep-stale",
     "skip-symlink",
+    "generate",
+    "skip-generated",
+    "skip-empty",
+    "skip-too-large",
+    "retire-generated",
+    "refresh-index",
 ]
 
 
@@ -1158,8 +1166,43 @@ def plan_install(
     dangerous_guard: bool = True,
     sdd_coder: bool = True,
     agy_permissions: bool = True,
+    regenerate_conventions: bool = False,
 ) -> list[PlannedAction]:
-    """Pure: the ordered plan for ``install`` (assets, seeds, gitignore, ledger, config). No I/O writes."""
+    """Pure: the ordered plan for ``install`` (assets, seeds, conventions, gitignore, ledger, config). No I/O writes.
+
+    Raises:
+        ValueError: unknown host or blocking standing-store lint findings; ``SddConfigError`` (a ``ValueError``)
+            for a malformed ``sdd/config.json`` or invalid conventions destinations.
+    """
+    plan, _ = _plan_install(
+        root,
+        hosts,
+        keep_edits=keep_edits,
+        hook=hook,
+        base_branch=base_branch,
+        dangerous_guard=dangerous_guard,
+        sdd_coder=sdd_coder,
+        agy_permissions=agy_permissions,
+        regenerate_conventions=regenerate_conventions,
+    )
+    return plan
+
+
+def _plan_install(
+    root: Path,
+    hosts: Sequence[str],
+    *,
+    keep_edits: bool = False,
+    hook: str = GUARD_HOOK_LINE,
+    base_branch: str | None = None,
+    dangerous_guard: bool = True,
+    sdd_coder: bool = True,
+    agy_permissions: bool = True,
+    regenerate_conventions: bool = False,
+) -> tuple[list[PlannedAction], _ProjectionPlan]:
+    """Return all preview steps plus the validated conventions snapshot used by application. No I/O writes."""
+    from parrot.sdd.conventions.generate import _plan_conventions
+
     receipt = load_receipt(root)
     plan: list[PlannedAction] = []
     for entry in _selected(load_manifest(), _validate_hosts(hosts)):
@@ -1183,6 +1226,8 @@ def plan_install(
             plan.append(PlannedAction(action="skip-foreign", target=target, note="not recorded in the receipt"))
         else:
             plan.append(PlannedAction(action="overwrite", target=target, note="not recorded in the receipt"))
+    projection = _plan_conventions(root, hosts, receipt, regenerate=regenerate_conventions)
+    plan.extend(PlannedAction(**outcome.model_dump()) for outcome in projection.outcomes)
     plan.append(PlannedAction(action="gitignore", target=".gitignore"))
     plan.append(PlannedAction(action="gitattributes", target=".gitattributes"))  # rev 0.5 C23, any host
     plan.append(PlannedAction(action="ledger-hooks", target=".git/hooks"))  # rev 0.5 C23, any host
@@ -1206,7 +1251,7 @@ def plan_install(
     if sdd_coder:
         plan.append(PlannedAction(action="toolkits", target=", ".join(SDD_TOOLKITS)))  # C34
     plan.append(PlannedAction(action="procedure-index", target=".parrot/procedure/procedures.json"))  # FEAT-891
-    return plan
+    return plan, projection
 
 
 # --------------------------------------------------------------------------
