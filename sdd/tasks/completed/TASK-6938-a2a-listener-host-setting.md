@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1102 — A2A caller isolation and terminal task integrity
 **Spec**: `sdd/specs/transport-lifecycle.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -217,8 +217,11 @@ See `TestA2AAgentConfigHost` in the blueprint.
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-31
+**Notes**: host field (last, loopback default) validated in from_dict; 19 tests pass.
+Reuse Assessment | listener host | existing class | in-place change
+Decision | R6 | the existing model | edit in place
+Close | omitted: none | unverified: none | residual: none
 
 **Deviations from spec**: none
