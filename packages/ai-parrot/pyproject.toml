@@ -1034,6 +1034,7 @@ parrot = ["py.typed", "templates/*.tpl", "**/*.pyx", "**/*.pxd"]
 # Explicit per-subdir patterns (one per _assets/ subtree); test_check_asset_sync asserts they cover
 # every manifest entry, so a new subtree fails CI instead of silently missing from the wheel.
 "parrot.sdd" = [
+    "conventions/packs/*.yaml",
     "_assets/manifest.json",
     "_assets/claude/commands/*.md",
     "_assets/claude/agents/*.md",
