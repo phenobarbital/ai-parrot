@@ -227,7 +227,8 @@ def _classify_index(
             f"warning: {INDEX_TARGET} — {note}",
         )
     state = _digest(dest)
-    if state is None and not any(note.status == "active" for note in notes):
+    # Same condition as lint_store's drift check: an existing notes directory needs an index.
+    if state is None and not (root / STANDING_DIR / "notes").exists():
         return None, None, None
     if state is not None and state == _hash_bytes(desired):
         return None, None, None
