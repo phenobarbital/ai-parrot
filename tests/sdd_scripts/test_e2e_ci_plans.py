@@ -100,10 +100,7 @@ def test_working_memory_machine_plan() -> None:
     """Check all attributes of the optional working-memory scenario."""
     plan = _load_deterministic_plan()
     matches = [item for item in plan.scenarios if item.id == "mcp-http-working-memory-machine"]
-    expected = (
-        "packages/ai-parrot-server/tests/e2e/test_mcp_http_stateful.py"
-        "::test_working_memory_machine_over_http"
-    )
+    expected = "packages/ai-parrot-server/tests/e2e/test_mcp_http_stateful.py" "::test_working_memory_machine_over_http"
     assert len(matches) == 1
     scenario = matches[0]
     assert scenario.node_ids == [expected]
