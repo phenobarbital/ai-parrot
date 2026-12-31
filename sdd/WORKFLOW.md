@@ -460,6 +460,7 @@ The SDD workflow is unified across all three developer platforms:
 | `/sdd-codereview <task>` | `sdd-codereview` | Code review a completed task with adversarial cross-checks |
 | `/sdd-explain <target>` | `sdd-explain` | Code-grounded architectural map or deep implementation trace |
 | `/sdd-status` | `sdd-status` | Show task index status board across all per-spec indexes |
+| `/sdd-supervision` | `sdd-supervision` | Arm, inspect or cancel host suspension after all SDD workers are quiet |
 | `/sdd-next` | `sdd-next` | Suggest next unblocked tasks to assign |
 | `/sdd-fix [issue-id]` | `sdd-fix` | Drain the work ledger: plan-fix, claim, route to the Fast or SDD lane and hand each group to a detached `sdd-worker` (`parrot sdd launch worker … --tmux --detach`, capped by `fix_max_workers`); `lint`-only Fast-lane groups and `--inline` runs are built in the session; `/sdd-done` closes handed-off issues |
 | `/sdd-fromjira` | `sdd-fromjira` | Bootstrap an SDD brainstorm from a Jira ticket |
