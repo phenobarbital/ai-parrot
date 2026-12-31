@@ -202,7 +202,7 @@
       "feature_id": "FEAT-1103",
       "feature": "stateful-test-hypothesis",
       "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -216,8 +216,9 @@
       "parallelism_notes": "Extends TASK-6949 tests/stateful_working_memory.py and tests/test_stateful_working_memory.py, consuming WorkingMemoryDriver and the shared MISSING sentinel.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6951-working-memory-http-driver.md"
+      "completed_at": "2026-12-31T20:04:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6951-working-memory-http-driver.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6952",
