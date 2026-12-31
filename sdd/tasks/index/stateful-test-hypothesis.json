@@ -123,7 +123,7 @@
       "feature_id": "FEAT-1103",
       "feature": "stateful-test-hypothesis",
       "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -139,8 +139,9 @@
       "parallelism_notes": "Consumes TASK-6946 machine_settings through stateful_support. Each registry gets a private directory under tmp_path.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6948-agent-registry-machine.md"
+      "completed_at": "2026-12-31T20:09:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6948-agent-registry-machine.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6949",
