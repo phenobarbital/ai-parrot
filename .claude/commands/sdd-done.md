@@ -820,14 +820,17 @@ If `unowned_claims` is present, keep the worktree and report each excluded issue
 
 - `prepared` without an `error_code` is durable, including exit 3 with `unowned_claims`. Compare the dry run's
   eligible IDs with the exclusions in `issue_results`. If any remain, push the branch and confirm the operation
-  after opening the PR or pushing the merge. If all were excluded, skip confirmation and report that nothing
-  will close. Confirming or retrying an empty operation returns `blocked` with `no_eligible_issues`.
-- A rerun can return an existing receipt, including `pending_merge` at exit 4 or exit 3 with `unowned_claims`.
-  Resume confirmation with the same operation and PR if applicable.
+  after opening the PR or pushing the merge. If all were excluded, skip confirmation, keep the worktree (brief and
+  inline runs too) and report that nothing will close. Confirming or retrying an empty operation returns `blocked` with `no_eligible_issues`.
+- Keep the operation ID. After integration, use `confirm` or `--action retry` with it (`--action status` lists the saved IDs); do not run
+  `prepare` again. An earlier rerun can already have returned an existing receipt, including `pending_merge` at exit 4
+  or exit 3 with `unowned_claims`: resume with that operation and PR.
   For `confirmed`, `applied` or `pending_delivery`, use `--action retry --operation <operation_id> --root <root>`.
   Report `complete` from the receipt. Never reopen a `blocked` or `superseded` operation.
 - On a blocked or superseded receipt, failed preparation or missing receipt, keep the worktree and report
-  the error, details and any applicable retry command.
+  the error, details and any applicable retry command. A blocked receipt may include issues that did close: read
+  `issue_results` and `event_ids` before reporting. An unreadable record is reported to the owner;
+  `--action quarantine` is the owner's decision.
 
 #### 8.2. Push
 
@@ -1070,7 +1073,7 @@ event and runs the close-only Jira sync (advisory: a Jira failure does not undo 
 | 4, `pending_merge` | Expected for a PR-only finish: nothing is closed yet. Print the `confirm` command; the Step 1.1 retry also picks it up |
 | 0, `complete` | Closed and delivered |
 | 4, `pending_delivery` | Closed locally, delivery pending: handle as Step 9.1 |
-| 3, `blocked` or conflict | No automatic close. Keep the evidence and report `error_code` and `detail` |
+| 3, `blocked` or conflict | No further automatic close. Some issues may already have closed: read `issue_results` and `event_ids`, keep the evidence and report `error_code` and `detail` |
 
 **Account for every claim not scheduled for closure.** Each excluded claimed issue is reported as exactly one of:
 an active handoff (a filed task or live worker still owns it), an explicit release, or an unresolved blocker.
@@ -1083,6 +1086,7 @@ parrot sdd closeout resolve-issues --action release-claim --root "$MAIN_ROOT" --
 
 Never add `--reviewed-orphan` automatically, never fall back to `ledger unclaim` or `--force`, and never release a
 claim whose closure is pending or whose handoff is live. On refusal keep the claim and report the blocker.
+A worker started by hand after a failed launch is recorded by the owner with `--action adopt-worker`.
 If the sandbox leaves the ledger unwritable, report `(NOT closed: shared ledger is read-only)` and leave the claim.
 
 ### 9.5. Hotfix → Sync-down (FEAT-187, only with `--sync-down`)
@@ -1198,7 +1202,7 @@ fi
 ### 11. Cleanup the Worktree
 
 A PR-only finish may reap a clean, pushed, idle worktree only when every closure it owes is durably prepared
-or there is none. Keep the worktree for failed preparation, blocked or superseded receipts, or any `unowned_claims`.
+or there is none. Keep the worktree for failed preparation, blocked or superseded receipts, any `unowned_claims`, or an operation whose issues were all excluded.
 
 First run one more delivery pass to capture closures recorded after Step 9.1, including post-merge closures:
 ```bash

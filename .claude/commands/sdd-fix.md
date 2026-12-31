@@ -63,20 +63,25 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
      members together; the per-issue claims of step 3 still decide what this session owns.
 3. **Claim** — first mint this session's actor ONCE: `ACTOR=agent:sdd-fix:<8 hex>` from
    `od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`, and reuse that literal string for every claim, binding and release
-   below (a constant `agent:sdd-fix` cannot tell this session's claims from a parallel session's). Then one
-   `wikitoolkit ledger claim <issue-id> --actor <ACTOR>` per issue in the group, immediately before
-   executing. The plan is a snapshot; the claim is authoritative: a non-zero exit DROPS that issue and continues. Never close an
-   issue merely because an earlier plan listed it. Skip groups with no successful claims; preserve the planned lane for remaining issues.
-   **Bind each claim immediately (FEAT-1031)** with the binding recipe of `/sdd-brief` step 4, keeping the binding file:
+   below (a constant `agent:sdd-fix` cannot tell this session's claims from a parallel session's). Then, immediately
+   before executing, use the atomic claim action once per issue:
    ```bash
-   parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <binding.json>
+   parrot sdd closeout resolve-issues --action claim --root <root> --issue <issue-id> --actor <ACTOR> \
+       --execution-key <execution-key> --supervisor-pid <supervisor-pid> --binding-file <binding.json>
    ```
-   The execution key is `inline:<run_id>` for a Fast-lane group built in this session (choose the fresh UUID
-   `<run_id>` before binding) and `BRIEF-<issue-short-id>` for a delegated brief. For an SDD-lane group bind with
-   `<ACTOR>` right after the claim, then run the same recipe again with `FEAT-<NNN>` (same supervisor, phase
-   `running`) as soon as that id is reserved or the reused parent's `feature_id` is known; keep the newest binding
-   file, which is the one `--owner-binding` accepts. Closeout takes a claimed issue only from the execution its
-   binding names. If binding fails, report that claim as unbound.
+   The action claims only an open issue and writes its first binding at the same lifecycle revision.
+   The claim is authoritative: a non-zero exit DROPS that issue and continues.
+   `<supervisor-pid>` is this agent session's own long-lived process (`$PPID` in a tool-run shell; check with
+   `ps -o pid,comm -p $PPID`). Give every issue its own new binding file, such as `binding-<issue-short-id>.json`:
+   the action refuses a file that already exists.
+   The execution key is `inline:<run_id>` for a Fast-lane group built in this session
+   (choose the fresh UUID `<run_id>` first) and `BRIEF-<issue-short-id>` for a delegated brief. For later transitions,
+   edit the phase in the saved binding and use `--action bind-claim`; never use it to create a first binding. For an
+   SDD-lane group, use `<ACTOR>` as the execution key until the reserved or reused feature ID is known. Then edit
+   `execution_key` to that `FEAT-<NNN>` in the saved `running` binding, run `--action bind-claim` with the same
+   supervisor, and keep the newest binding file for `--owner-binding`. If the first binding fails,
+   report that claim as unbound. Never close an issue merely because an earlier plan listed it. Skip groups with no
+   successful claims; preserve the planned lane for remaining issues.
    **Scope is fixed at claim time**: the issues this session claimed are its whole scope. Never widen it afterwards (a group
    sibling, a QA follow-up, "fix the whole group?") — and never offer to — without first claiming each added issue with the
    same actor; one whose claim fails belongs to another session and is dropped, never fixed or closed here.
@@ -112,8 +117,9 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
      tests on the final post-lint HEAD, then record, validate and prepare the closures (step 6) **before**
      `git -C <wt> push -u origin fix-<issue-short-id>-<suggested_slug>` (the tree has no
      upstream by design), then `gh pr create --base <base_branch> --title … --body …`.
-     ALWAYS a PR — there is no direct-push path. Once step 6 has durably prepared the group's closures (or there
-     are none to prepare), reap the tree: `/remove-worktree` for `fix-<issue-short-id>-<suggested_slug>`
+     ALWAYS a PR — there is no direct-push path. If step 6 excluded every issue, keep the worktree and report why.
+     Otherwise, once step 6 has durably prepared the group's closures, reap the tree with
+     `/remove-worktree` for `fix-<issue-short-id>-<suggested_slug>`
      — never `--force`, never `--delete-branch` (the PR needs the remote branch). A refusal
      means something is uncommitted or unpushed: keep the tree and report it.
    - **SDD lane** (`lane == "sdd"`): if any `group.parents[].open` is true, reuse that parent spec (`/sdd-task <spec> --from-issue …` per issue);
@@ -152,10 +158,11 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
           --index sdd/state/.brief/<run_id>/closure.index.json --base origin/<base_branch> \
           --validation-file <validation.json>
       ```
-   4. After `gh pr create`, record the PR on the operation:
+   4. If `prepare` excluded every issue, skip confirmation and keep the worktree. Otherwise, after `gh pr create`,
+      record the PR on the operation:
       `parrot sdd closeout resolve-issues --action confirm --root <root> --operation <operation> --pr <number>`.
-      It reports `pending_merge` (exit 4) until the PR merges. An opened PR never closes an issue; a later
-      `--action retry --root <root>` (run on every `/sdd-done` entry) finishes it.
+      It reports `pending_merge` (exit 4) until the PR merges. An opened PR never closes an issue.
+      Keep the operation ID for recovery after integration.
 7. **Release** — only the verified running supervisor may withdraw, and only before delegation:
    ```bash
    parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <issue-id> \
@@ -178,14 +185,25 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
    on any other launch failure keep the brief (or the filed tasks) and the claim, print the exact
    `parrot sdd launch worker … --tmux --detach` command for the owner to run, and report `launch pending`. Never
    retry the launch in a loop and never start a second worker for the same key.
-   Only the original launching session can change `launch_pending` to `handed_off`. A worker started from the
-   owner's shell can keep running after that session ends. The audit still shows `handoff_pending` and cannot
-   see the manual worker. Check `tmux ls` on the launch host before starting a worker or considering
+   The original launching session records its own hand-off with `bind-claim`. If the owner starts a worker by hand
+   after a failed launch, record the hand-off with:
+   `parrot sdd closeout resolve-issues --action adopt-worker --root "<root>" --issue <issue-id> \
+       --expected-revision <lifecycle_event_id> --tmux-session <session> --reason "<why>"`.
+   Adoption must prove the live worker belongs to the binding's execution; a refusal leaves the claim in place.
+   A worker started from the owner's shell can keep running after that session ends. Until adoption succeeds,
+   the audit can still show `handoff_pending`. Check `tmux ls` on the launch host before starting a worker or considering
    `--reviewed-orphan`. Keep the claim if the worker is running or you cannot verify that it has stopped.
    **Fast-lane failure**: when tests, commit, push or `gh pr create` fails, KEEP the worktree,
    report its path, and withdraw every claim of that group (a prepared closure makes the withdrawal refuse:
    keep that claim and report it). Never reap a tree whose work is not on origin, and never force-push to rescue a
    rejected push.
+
+### Closure recovery guidance (FEAT-1101)
+
+- After integration, use `--action retry --root <root> --operation <operation>` or find the saved operation ID in
+  `--action status --root <root>` output. Do not run `prepare` again.
+- A blocked receipt may include issues that did close: read `issue_results` and `event_ids` before reporting.
+- An unreadable record is reported to the owner; `quarantine` is the owner's decision.
 
 ## Output
 Per group processed:
