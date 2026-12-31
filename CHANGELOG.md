@@ -9,6 +9,35 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [3.1.5] — 2026-12-31 — A2A caller isolation, navigator-auth 1.0, tenant checks
+
+### Security
+- **A2A: verified caller, caller-scoped tasks and final cancellation** (FEAT-1102, GHSA-chw9-6998-pjgr;
+  `ai-parrot`, `ai-parrot-server`, `ai-parrot-integrations`). Every A2A operation now requires a verified caller;
+  anonymous clients receive `401` and need their own credentials. Tasks, push configuration and conversations are
+  bound to the caller that created them, terminal task states are final, a mount with unusable authentication is
+  not registered, and a dedicated listener binds `127.0.0.1` unless a host is configured. Upgrade the three
+  packages together. See `wiki/architecture/02-a2a.md`.
+
+### Changed
+- **navigator-auth 1.0** (FEAT-1089): AI-Parrot is adapted to navigator-auth 1.0; AgentTalk turns, A2UI tool
+  dispatch and direct method calls now require the matching permission.
+- **Scheduler** (FEAT-1099): the scheduler API rejects foreign tenants and resolves crews per tenant; report
+  variables work without an explicit `chatbot_id`.
+- **Crews** (FEAT-1098, FEAT-1100): crew access is denied when the job is unknown, a legacy Redis key is used only
+  for the default tenant's own crew, and new crew names may not contain `:`.
+- **A2UI `parrot-catalog`** (FEAT-1095): section cards, head icon and note, ledger share total and split click.
+
+### Fixed
+- MCP: session changes and listings are bound to the admitted Navigator identity, and chat can no longer change
+  MCP servers through `method_name`; MCP sessions persist in Redis.
+- Navigator tenant resolver: crew tenancy goes through the installed scope resolver, and the broader superuser
+  rule is limited to Studio.
+- SDD: ledger issue closure and claim recovery are more reliable (FEAT-1031, FEAT-1101), and research artifacts
+  stay private (FEAT-1096).
+
+---
+
 ## [3.1.4] — 2026-12-30 — Chrome tab inspection, Loop questions, A2UI catalog 1.9.0
 
 ### Added
