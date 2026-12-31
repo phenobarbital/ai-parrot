@@ -924,7 +924,9 @@ class A2AServer:
             self.logger.warning(
                 "A2AServer.resume_from_oauth_callback: stale or unbound interaction_id=%s", interaction_id
             )
-            await self._suspended_store.delete(interaction_id)
+            # Without a binding here, another process may own the record: deny, but leave it to expire.
+            if owner is not None:
+                await self._suspended_store.delete(interaction_id)
             return
 
         self.logger.info("A2AServer.resume_from_oauth_callback: resuming interaction_id=%s", interaction_id)
@@ -1953,7 +1955,7 @@ class A2AServer:
             )
         # Accept either the bare config or a `{pushNotificationConfig: {...}}` wrap.
         payload = body.get("pushNotificationConfig", body)
-        if any(payload.get(key) not in (None, task_id) for key in ("taskId", "task_id")):
+        if any(source.get(key) not in (None, task_id) for source in (body, payload) for key in ("taskId", "task_id")):
             return web.json_response({"error": {"code": -32602, "message": "Conflicting task id"}}, status=400)
         payload["taskId"] = task_id
         try:

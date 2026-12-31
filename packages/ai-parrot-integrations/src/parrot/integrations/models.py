@@ -1,6 +1,7 @@
 """
 Shared configuration models for Bot Integrations.
 """
+import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, Any, Union
 from .telegram.models import TelegramAgentConfig
@@ -66,7 +67,11 @@ class IntegrationBotConfig:
             elif kind == 'msagentsdk':
                 agents[name] = MSAgentSDKConfig.from_dict(name, agent_data)
             elif kind == 'a2a' and A2AAgentConfig is not None:
-                agents[name] = A2AAgentConfig.from_dict(name, agent_data)
+                try:
+                    agents[name] = A2AAgentConfig.from_dict(name, agent_data)
+                except ValueError as exc:
+                    # One bad A2A entry must not stop the other integrations.
+                    logging.getLogger(__name__).error("Skipping A2A integration: %s", exc)
             elif kind == 'msagent' and MSAgentIntegrationConfig is not None:
                 agents[name] = MSAgentIntegrationConfig.from_dict(name, agent_data)
         return cls(agents=agents)

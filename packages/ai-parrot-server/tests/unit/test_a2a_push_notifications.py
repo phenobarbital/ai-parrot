@@ -189,6 +189,9 @@ async def test_push_owner_before_store(aiohttp_client, mock_agent):
     conflicting = {**hook, "taskId": "other"}
     assert (await client.post(base, headers=AUTH, json=conflicting)).status == 400
     assert (await client.post(base, headers=_BOB, json=conflicting)).status == 404
+    wrapped = {"taskId": "other", "pushNotificationConfig": hook}
+    assert (await client.post(base, headers=AUTH, json=wrapped)).status == 400
+    spies[0].assert_not_called()
 
     async def rpc(method, params, headers):
         body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}

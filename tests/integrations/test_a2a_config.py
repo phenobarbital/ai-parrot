@@ -123,3 +123,18 @@ class TestA2AAgentConfigHost:
 
     def test_host_is_last_field(self) -> None:
         assert dataclasses.fields(A2AAgentConfig)[-1].name == "host"
+
+
+def test_invalid_host_skips_only_that_entry() -> None:
+    """A bad A2A bind address does not stop the other integrations."""
+    from parrot.integrations.models import IntegrationBotConfig
+
+    config = IntegrationBotConfig.from_dict(
+        {
+            "agents": {
+                "bad": {"kind": "a2a", "chatbot_id": "bot", "host": "localhost"},
+                "good": {"kind": "a2a", "chatbot_id": "bot"},
+            }
+        }
+    )
+    assert list(config.agents) == ["good"]

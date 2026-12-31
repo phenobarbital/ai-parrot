@@ -270,4 +270,4 @@ class TestResumeBinding:
         await server.resume_from_oauth_callback("orphan")
 
         server.agent.resume.assert_not_awaited()
-        assert not store.has("orphan")
+        assert store.has("orphan")  # left for the process that may own it
