@@ -433,12 +433,12 @@ The owner decided to write **two specs** from this proposal (§5). The split bel
 | C15 | No in-flight branch overlaps; the installer is the main collision risk | F016, F019 | medium | unpushed work in other worktrees was not checked |
 | C16 | A standing layer survives the expert builder clone | F006, F022 | high | `ExpertAgent.configure` calls `super().configure(app)` first and only then replaces the builder with `install_layers`, which clones it and removes only `knowledge` |
 | C17 | The current file splits into four language packs plus five project sections | F011 | medium | section list confirmed; losslessness is spike S0 |
-| C18 | No test source enforces byte parity between `.agent/rules/` and `.claude/rules/` today | F020, F022 | medium | FEAT-553 requires parity; only stale bytecode of `tests/flows/dev_loop/test_rules_parity.py` remains, and `test_conventions.py` does not compare the copies. A differently named test may exist |
+| C18 | A tracked test enforces byte parity of the three conventions copies | F020 | high | `tests/flows/dev_loop/test_rules_parity.py` pins `.claude/rules` == `.agent/rules` == the package copy, and an 8,000-byte budget. An earlier revision of this proposal wrongly said no such test existed |
 
-Distribution: **11** high, **7** medium, **0** low.
+Distribution: **12** high, **6** medium, **0** low.
 
 C11 should be exercised once in the spec (one append from a sandboxed worker session). C18 means
-Spec 1 adds a parity test for the generated copies.
+Spec 1 must keep the existing parity test green.
 
 ---
 
