@@ -430,6 +430,12 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         "check": ("lint_scope", ("check",), "Report diff-scoped lint without writes."),
         "apply": ("lint_scope", ("apply",), "Apply and commit only verified owned lint edits."),
     },
+    "supervision": {
+        "arm": ("supervision", ("arm",), "Arm the worker supervisor: suspend the host once every worker is quiet."),
+        "status": ("supervision", ("status",), "Show whether the supervisor is armed and each worker's activity."),
+        "cancel": ("supervision", ("cancel",), "Disarm the worker supervisor."),
+        "watch": ("supervision", ("watch",), "Run the internal watcher for an owned arm launch."),
+    },
     "coder": {
         "preflight": (
             "coder_preflight",
