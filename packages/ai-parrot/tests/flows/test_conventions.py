@@ -145,3 +145,15 @@ def test_glob_match_double_star_and_single_star(tmp_path: Path) -> None:
     assert not _glob_match("x/a.py", "*.py")
     assert _glob_match("a.py", "*.py")
     assert not _glob_match("x/a.pyx", "**/*.py")
+
+
+def test_conventions_marker_without_heading_keeps_following_section(rules_worktree: Path) -> None:
+    """A headingless marked block ends at the next heading, which is unmarked and kept."""
+    rule = rules_worktree / ".agent" / "rules" / "codebase-conventions.md"
+    rule.write_text(
+        '<!-- standing:section applies_to="**/*.pyx" -->\nCython only text\n## General\nGeneral rules\n',
+        encoding="utf-8",
+    )
+    result = load_project_conventions(rules_worktree, files=["a.py"])
+    assert "Cython only text" not in result
+    assert "General rules" in result

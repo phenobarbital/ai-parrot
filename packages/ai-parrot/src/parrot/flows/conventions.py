@@ -94,6 +94,9 @@ def _scope_sections(text: str, files: Sequence[str]) -> str:
                 awaiting_heading = False
             else:
                 keep = True
+        elif line.strip():
+            # A marker followed by text has no heading of its own: the next heading ends its section.
+            awaiting_heading = False
         if keep:
             output.append(line)
     return "".join(output)
