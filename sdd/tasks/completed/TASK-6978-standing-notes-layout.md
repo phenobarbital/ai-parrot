@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6969, TASK-6967, TASK-6964
@@ -228,4 +228,14 @@ Read each new path through StandingStore, check id and status and run wikitoolki
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6978
+- Feature: memory-design-standing
+- Implementation SHA: d691a027bfa5b94f76f4da63a8a9588a19a3a101
+- Closed at (UTC): 2026-12-31T20:58:44+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 181s · Tokens: n/a |
