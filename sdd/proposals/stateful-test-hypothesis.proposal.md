@@ -4,14 +4,14 @@ title: Model-based stateful testing with Hypothesis state machines (one model, t
 slug: stateful-test-hypothesis
 type: feature
 mode: enrichment
-status: discussion
+status: review
 source:
   kind: file
   jira_key: null
   jira_url: null
   fetched_at: 2026-12-31
   summary_oneline: Hypothesis state machines for registries and stores — one model, an in-process driver and an mcp-toolkit wire driver
-overall_confidence: medium
+overall_confidence: high
 base_branch: dev
 projects: [ai-parrot, ai-parrot-server]
 tags: [testing, property-based, hypothesis, stateful, e2e]
@@ -23,7 +23,7 @@ updated: 2026-12-31
 # FEAT-1103 — Model-based stateful testing with Hypothesis state machines
 
 > **Mode**: enrichment
-> **Confidence**: medium
+> **Confidence**: high
 > **Source**: `file` (a local brainstorm document plus an inline operator note)
 > **Audit**: `.parrot/research/FEAT-1103/` (optional local audit)
 
@@ -61,14 +61,15 @@ The request is to add sequence-generating, model-checked tests for four stateful
 `ToolManager`, `AgentRegistry`, `WorkingMemoryToolkit` and the E2E run-state store — and to run
 the working-memory machine a second time over HTTP against the `mcp-toolkit` target. Research
 on `dev` confirms the components and the E2E plan model as the source describes them, and a
-runtime probe showed two machines passing against the real `ToolManager` and
-`WorkingMemoryToolkit` under gate settings in under one second each. It also corrects the
+runtime probe showed all five machines passing on real code under gate settings: four
+in-process in about 6.5 s together, and the working-memory machine over HTTP in about 9.4 s
+including target boot and stop. It also corrects the
 source in ways that change the design: `ToolManager.register` is insert-if-absent while
 `add_tool` overwrites; the two working-memory drivers disagree on a missing key (exception
 in-process, error result over MCP); `AgentRegistry()` writes to disk and has a process-global
 instance; the nightly CI gate reads a different plan file than the one the source names. The
-recommendation is to proceed to `/sdd-spec` with the wire path and the two unexecuted machines
-as measured spike gates.
+recommendation is to proceed to `/sdd-spec`; the measurements the source asked for are
+done and recorded below.
 
 ---
 
@@ -129,14 +130,17 @@ as measured spike gates.
   *Evidence*: F004, F018
 - **The wire surface is MCP-shaped and JSON-only.** Results arrive as `isError` plus a text
   rendering of the tool's dict; arguments cross JSON.
-  *Implication*: the shared strategies generate JSON-representable values only, and the wire
-  driver parses the text payload. The exact serialisation was not read.
-  *Evidence*: F006
+  The first content block is indented JSON of the tool's dict; a second block carries
+  metadata with a timestamp; a missing key gives `isError: true` with an error string.
+  *Implication*: the shared strategies generate JSON-representable values only; the wire
+  driver parses the first block and ignores the second.
+  *Evidence*: F006, F019
 - **One child process serves a whole run, with no reset tool.** The toolkit exposes 13 tools,
   `wm_list_stored` among them, none of which clears the catalog.
   *Implication*: per-example isolation is a key namespace plus teardown drops; the "listing
-  equals model keys" invariant must filter by that namespace.
-  *Evidence*: F006, F018
+  equals model keys" invariant must filter by that namespace. Probed: 100 examples left no
+  entries behind.
+  *Evidence*: F006, F018, F019
 - **The supervisor fixture is async and function-scoped.**
   *Implication*: a wire machine runs inside one `async def` test through the thread bridge;
   one test is one boot serving every example.
@@ -144,20 +148,21 @@ as measured spike gates.
 - **`AgentRegistry()` has side effects and a global twin.** The constructor creates the agents
   directory, an `__init__.py` and `agents.yaml`; `parrot/registry/__init__.py:7` holds a
   module-level instance. `register` also mirrors to roost and collects policies, which
-  `unregister` does not revert.
+  `unregister` does not revert: `has_policy(name)` stays true and the capability index keeps
+  the agent's entries (it is cleared only on `register(..., replace=True)`). Read, not executed.
   *Implication*: each example builds a fresh registry on a temporary directory and never
   touches the global one; factories come from a fixed pool of real `AbstractBot` subclasses.
-  *Evidence*: F003
+  The leftover state is a candidate defect the machine should reproduce.
+  *Evidence*: F003, F019
 - **The state store is synchronous and durable.** Each write is temp file + `fsync` +
   `os.replace`; `read_state` on a missing id raises `E2EConfigError(state_missing)`;
   `delete_state` is idempotent; run ids must match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`.
-  *Implication*: no async bridge; per-step cost is real disk I/O and must be measured before
-  the example budget is fixed.
-  *Evidence*: F005
+  *Implication*: no async bridge; it is the slowest in-process machine (4.1 s for 2,728 steps).
+  *Evidence*: F005, F019
 - **A plan node must be one stable pytest node.** Codified tiers need explicit node ids, each
   id belongs to exactly one scenario across a plan, and `timeout_s` defaults to 60.
   *Implication*: expose each wire machine as a plain `async def test_…` wrapper, and give its
-  scenario an explicit `timeout_s`.
+  scenario an explicit `timeout_s` (120 chosen; measured run is about 9.4 s).
   *Evidence*: F008
 - **CI runs the lock version on Python 3.12.** Derandomised output is stable per Hypothesis
   version, not across versions; E2E evidence identity includes installed distribution versions
@@ -213,7 +218,10 @@ open work competes with this feature; an unmerged dependabot branch proposes 6.1
   stay covered by single hand-written paths.
 - **`AgentRegistryMachine`** (in-process) — `register` with and without `replace`,
   `unregister`, `has`, `get_metadata`, `list_agents`, on a fresh registry per example over a
-  temporary directory. *If not built*: same gap for the agent registry.
+  temporary directory. Its factory pool includes agents with policy rules and roost
+  capabilities, with an invariant that `unregister` leaves no policy or capability entry; that
+  invariant is marked as an expected failure until the fix is decided. *If not built*: same gap
+  for the agent registry, and the leftover-state defect stays unreproduced.
 - **`WorkingMemoryMachine` with a driver protocol** — one set of rules and one model; an
   in-process driver and an `mcp-toolkit` HTTP driver that both return normalised outcomes;
   the wire driver namespaces keys per example and drops what it created. *If not built*: the
@@ -225,13 +233,15 @@ open work competes with this feature; an unmerged dependabot branch proposes 6.1
 - **One wire scenario in the nightly plan** — a `tier: deterministic` scenario with
   `required: false` and an explicit `timeout_s`, pointing at the wire machine's node id.
   *If not built*: the wire machine exists but no gate ever runs it.
-- **A ledger issue for `_categories`** — records the no-writer finding so the delete-or-
-  implement decision is made on its own. *If not built*: the finding lives only in this
-  document.
+- **Two ledger issues** — one for `_categories` (no writer; delete or implement), one for the
+  state `AgentRegistry.unregister` leaves behind. *If not built*: both findings live only in
+  this document.
 
 ### What Changes
 
 - **`conftest.py` (repo root)** — one guarded load of the support helper.  *Evidence*: F007
+- **`requirements/requirements-dev.txt`** — `hypothesis` pin aligned with the lock, 6.170.15,
+  the version all five probes ran on.  *Evidence*: F001, F018, F019
 - **`packages/ai-parrot-server/tests/e2e/plans/deterministic.md`** — one added scenario.
   *Evidence*: F008
 - **`packages/ai-parrot/tests/`, `packages/ai-parrot-server/tests/unit/e2e/`,
@@ -278,26 +288,27 @@ open work competes with this feature; an unmerged dependabot branch proposes 6.1
 
 ### Integration Risks
 
-- **Wire path never executed.** Step latency, text-payload parsing and shrinking time across a
-  process boundary are unknown; the 60 s default scenario timeout leaves no headroom.
-  Mitigation: a measured spike is the first wire task; the scenario starts optional with its
-  own timeout.  *Evidence*: F006, F008
+- **Wire path measured locally only.** A passing run took about 9.4 s; shrinking time after a
+  real failure and CI-runner latency are unknown, and the bridge ran under `asyncio.run`, not
+  under pytest with the supervisor fixture. Mitigation: the scenario starts optional with
+  `timeout_s: 120`.  *Evidence*: F006, F008, F019
 - **Shared catalog across examples.** A leaked key from one example breaks the next one's
   listing invariant and makes shrinking flaky. Mitigation: namespace filter plus teardown; a
   Hypothesis `Flaky` report is treated as a finding about the target.  *Evidence*: F006
-- **`AgentRegistry` side effects.** Roost mirroring and policy collection run on every
-  `register`; their cost and their behaviour with dummy bot classes were not read.
-  Mitigation: measure in the first registry task; narrow the rule set if needed.
-  *Evidence*: F003, F010
+- **`AgentRegistry` policy and roost rules.** The probe used plain dummy bot classes; agents
+  with policy rules load them into the policy decision point, whose per-example isolation was
+  not examined. Mitigation: settle isolation in the first registry task; keep the plain rule
+  set if it cannot be isolated.  *Evidence*: F003, F010, F019
 - **Moving target.** `manager.py` took 21 commits in 45 days; cited line numbers will drift
   again before `/sdd-task`. Mitigation: re-verify signatures at task time.  *Evidence*: F009
-- **Version sensitivity.** Three Hypothesis versions are stated; a bump changes generated
-  programs and E2E evidence identity. Mitigation: decide the pin before the first gate run.
+- **Version sensitivity.** A Hypothesis bump changes generated programs and E2E evidence
+  identity. Mitigation: 6.170.15 is the reference; later bumps are deliberate changes.
   *Evidence*: F001, F014
 - **Root conftest fragility.** It is long and import-order sensitive. Mitigation: guarded,
   side-effect-free load; no profile is made the global default.  *Evidence*: F007
-- **`fsync` per step in the state-store machine.** Mitigation: measure, then size examples.
-  *Evidence*: F005
+- **`fsync` per step in the state-store machine.** Measured at 4.1 s locally; a slow CI disk
+  could multiply it. Mitigation: it is the first machine to shrink if the default run grows.
+  *Evidence*: F005, F019
 
 ---
 
@@ -306,24 +317,26 @@ open work competes with this feature; an unmerged dependabot branch proposes 6.1
 | ID | Claim | Evidence | Confidence | Reasoning |
 |----|-------|----------|------------|-----------|
 | C1 | The repo has no state machine and no settings profile today | F001 | high | grep over packages, tests, scripts and conftest returned nothing |
-| C2 | Machines run against the real `ToolManager` and `WorkingMemoryToolkit` under gate settings in under 1 s each | F018 | high | executed: 2,804 and 2,789 steps, both passing |
+| C2 | The four in-process machines run on real classes under gate settings in about 6.5 s together | F018, F019 | high | executed: 2,804 / 2,789 / 3,005 / 2,728 steps, all passing |
 | C3 | `register` is insert-if-absent and `add_tool` is upsert | F002 | high | direct read of both bodies |
 | C4 | `_categories` has no writer in any source tree and never had one in `manager.py` | F002, F018 | high | static grep, pickaxe history and a runtime invariant agree; test trees and other modules' history were not searched |
-| C5 | In-process and wire drivers differ on a missing key | F004, F018 | medium | exception observed in-process; the wire side is read from code, not executed |
-| C6 | `wm_list_stored` is served by `mcp-toolkit` and no reset tool exists | F006, F018 | medium | the target applies no tool filter and the toolkit lists 13 tools; no test calls it over the wire |
+| C5 | In-process and wire drivers differ on a missing key | F004, F018, F019 | high | `KeyError` in-process and `isError: true` over HTTP, both observed |
+| C6 | `wm_list_stored` is served by `mcp-toolkit` and no reset tool exists | F006, F019 | high | `tools/list` over HTTP returned 13 tools |
 | C7 | Wire machines need no plan schema change | F008 | high | `ScenarioSpec` fields read directly |
 | C8 | The nightly gate reads `tests/e2e/plans/deterministic.md` | F008 | high | workflow command read directly |
-| C9 | A wire machine fits in a 60 s scenario | — | low | never measured |
-| C10 | `AgentRegistry` can be driven per example on a temporary directory at acceptable cost | F003 | medium | constructor read; `_mirror_roost` and policy collection not read, nothing executed |
+| C9 | A wire machine fits in a 60 s scenario | F019 | high | 9.4 s including boot and stop, 6,360 calls, measured locally |
+| C10 | `AgentRegistry` can be driven per example on a temporary directory at acceptable cost | F003, F019 | high | executed with plain bot classes: 3,005 steps in 0.93 s |
+| C15 | `AgentRegistry.unregister` leaves policy and capability state behind | F003, F019 | medium | read in three places; not executed |
 | C11 | The state-store machine needs no bridge and accepts a `tmp_path` worktree | F005, F018 | high | functions are synchronous; `_resolve_worktree` only requires an existing directory |
 | C12 | The by-path helper loader is a workable home for profiles and bridges | F007 | medium | precedent exists for other helpers; not tried with Hypothesis |
 | C13 | Derandomised gate runs are repeatable on CI | F001, F008 | medium | shown on a toy system with a different Hypothesis and Python version than CI uses |
 | C14 | No competing work exists on this topic | F014 | high | remote branches and log searched |
 
-Distribution: **8** high, **5** medium, **1** low.
+Distribution: **12** high, **3** medium, **0** low.
 
-The low claim (C9) and two of the medium ones (C5, C6) all sit on the wire half of the
-design, which is why overall confidence is medium rather than high.
+The medium claims are the helper loader with Hypothesis (C12), repeatability on the CI
+runner (C13) and the `unregister` leftover (C15). None of them decides whether the design
+works; all runtime evidence is from one local machine.
 
 ---
 
@@ -344,44 +357,48 @@ design, which is why overall confidence is medium rather than high.
   (`required: false`) with its own `timeout_s`; promotion is a later one-line change.
   *Resolves claims*: C9
 - [x] **Can sync rules drive real async parrot objects under `asyncio_mode = auto`?** —
-  *Resolved*: yes for the machine-owned loop, on real classes (C2). The thread bridge is
-  proven on the toy system only.
+  *Resolved*: yes, on real code for both bridges: the machine-owned loop (C2) and the
+  thread bridge against the HTTP target (C9), the latter outside pytest.
 - [x] **Construction cost per example** — *Resolved*: `ToolManager()` 0.25 ms,
   `WorkingMemoryToolkit()` 0.009 ms; one-off import 1.8 s.
 
+- [x] **Which Hypothesis version is the reference?** — *Resolved*: 6.170.15, the lock
+  version; `requirements-dev.txt` is aligned to it.
+  *Resolves claims*: C13
+- [x] **Wire spike gate** — *Resolved*: boot 1.9 s, machine 7.2 s (2,999 steps, 6,360 calls,
+  0.77 ms per call), stop 0.3 s; payload is JSON in the first content block.
+  *Resolves claims*: C5, C6, C9
+- [x] **In-process spike gate (proposal ≤ 20 s)** — *Resolved*: about 6.5 s for the four
+  machines.
+  *Resolves claims*: C2, C10
+- [x] **State left behind by `AgentRegistry.unregister`** — *Resolved*: treated as a candidate
+  defect: ledger issue plus a machine rule with an expected-failure invariant.
+  *Resolves claims*: C15
+- [x] **Gate budgets** — *Resolved*: 100 examples × 30 steps for all five machines; the wire
+  scenario declares `timeout_s: 120`.
+
 ### Unresolved (defer to spec / implementation)
 
-- [ ] **Which Hypothesis version is the reference?** — *Owner*: Jesus
+- [ ] **Can agents with policy rules be isolated per example?** — *Owner*: implementer (first
+  registry task)
+  *Blocks claims*: C15
+- [ ] **Does the thread bridge behave the same under pytest with the supervisor fixture, and
+  on the CI runner?** — *Owner*: implementer (first wire task)
   *Blocks claims*: C13
-  *Plausible answers*: a) align `requirements-dev.txt` with the lock (6.170.15) and keep it ·
-  b) take the pending 6.170.24 bump first · c) leave the three statements as they are
-- [ ] **Wire spike gate: step latency, payload parsing and total time against `mcp-toolkit`** —
-  *Owner*: implementer (first wire task)
-  *Blocks claims*: C5, C6, C9
-- [ ] **In-process spike gate: `AgentRegistryMachine` and `E2EStateStoreMachine` cost; total
-  added time for the four machines (proposal ≤ 20 s)** — *Owner*: implementer
-  *Blocks claims*: C10
-- [ ] **Is state left behind by `AgentRegistry.unregister` (policy bookkeeping, roost mirror)
-  intended?** — *Owner*: tbd
-  *Blocks claims*: C10
-  *Plausible answers*: a) intended; the machine ignores it · b) defect; ledger issue and an
-  invariant once fixed
-- [ ] **Gate budgets per machine** (`max_examples`, `stateful_step_count`) — *Owner*: Jesus,
-  after the two spike gates. Starting point: 100 × 30 in-process, as probed.
+- [ ] **Sizes for the `nightly` profile** — *Owner*: Jesus, once the gate profile has run in
+  CI.
 
 ---
 
 ## 6. Recommended Next Step
 
 **`/sdd-spec FEAT-1103`** — *Rationale*: the architectural choice is made, localisation is
-verified on `dev`, and half of the in-process design already ran on real classes; what remains
-uncertain is measurable and belongs in the spec as gated first tasks.
+verified on `dev`, and all five machines already ran on real code within budget.
 
 ### Alternatives
 
-- **`/sdd-brainstorm FEAT-1103`** — only if the wire spike shows the HTTP driver cannot meet a
-  usable budget and the two-driver design has to be reopened.
-- **Manual review** — if the Hypothesis version question should be settled before any spec.
+- **`/sdd-brainstorm FEAT-1103`** — only to open the deferred tool-loop fuzzing idea now
+  instead of after the first machines land.
 
 ---
 
@@ -392,7 +409,7 @@ uncertain is measurable and belongs in the spec as gated first tasks.
 | State checkpoints (optional local audit) | `.parrot/research/FEAT-1103/state.json` |
 | Source (optional local audit) | `.parrot/research/FEAT-1103/source.md` |
 | Research plan (optional local audit) | `.parrot/research/FEAT-1103/research_plan.json` |
-| Findings (optional local audit) | `.parrot/research/FEAT-1103/findings/F001-*.md` … `F018-*.md` |
+| Findings (optional local audit) | `.parrot/research/FEAT-1103/findings/F001-*.md` … `F019-*.md` |
 | Synthesis (optional local audit) | `.parrot/research/FEAT-1103/synthesis.json` |
 
 **Budget consumed** (default profile, three parallel lanes):
@@ -405,7 +422,8 @@ uncertain is measurable and belongs in the spec as gated first tasks.
 **Deviations from the procedure**: the plan gate was shown but not blocked on; citations were
 spot-checked inline with one batch of line-number lookups instead of probe agents; the
 optional expert consultation was skipped; a runtime probe (F018) was added by the parent
-outside the lanes; 23 lane findings merged into 17 canonical ones plus F018.
+outside the lanes, and a second one (F019) after the question round; 23 lane findings merged
+into 17 canonical ones plus F018 and F019.
 
 **Mode determination**: `auto` → resolved to `enrichment` (additive request with a chosen
 option).
