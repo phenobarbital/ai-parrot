@@ -446,6 +446,10 @@ def _seed_numbered_feature(clone: Path) -> None:
 
 
 SCENARIOS: dict[str, Scenario] = {
+    "supervision": Scenario(
+        env={"PARROT_SDD_SANDBOX_MODE": "required", "XDG_STATE_HOME": ""},
+        expect_exit=_ANY_CLEAN,
+    ),
     "backfill_taxonomy": Scenario(prepare=_seed_feature),
     "brief_meta": Scenario(
         prepare=_seed_brief,
