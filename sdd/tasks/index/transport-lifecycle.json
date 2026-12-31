@@ -146,7 +146,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -162,8 +162,9 @@
       "parallelism_notes": "Reads A2AAgentConfig.host from TASK-6938 (integrations/a2a/models.py); relies on the guarded A2AServer.setup contract from TASK-6939 (a2a/server.py) so a mounted agent always has security wired.",
       "assigned_to": null,
       "started_at": "2026-12-31T16:25:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6940-a2a-mount-validation.md"
+      "completed_at": "2026-12-31T16:32:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6940-a2a-mount-validation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6941",

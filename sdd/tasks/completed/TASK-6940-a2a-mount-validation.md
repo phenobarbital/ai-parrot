@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1102 — A2A caller isolation and terminal task integrity
 **Spec**: `sdd/specs/transport-lifecycle.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6938, TASK-6939
@@ -304,8 +304,17 @@ See the blueprint. Credentials are generated at runtime (`secrets.token_urlsafe`
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-31
+**Notes**: Invalid mounts register nothing; companion is skipped alone; dedicated listeners bind `config.host`.
+46 tests in the three integration files pass.
+Reuse Assessment | mount validation | SecurityPolicy, _wire_a2a_security | shared app state, companion
+Decision | R7 | no validator existed | new private predicate
+Close | omitted: none | unverified: real TLS/mTLS listener | residual: mTLS on the shared app is accepted on config
+alone, whether the host serves TLS with client certificates is not checked.
 
-**Deviations from spec**: none
+**Deviations from spec**: stricter than the task blueprint, following spec §3 Module 2 ("verify the configured
+provider can actually resolve its principal"): basic-only mounts are rejected (basic credentials are never
+registered with the provider), HMAC/mTLS require the policy to allow their scheme, mTLS is rejected for a
+dedicated port (plain TCP), and any set-but-blank secret rejects the mount. One existing scoping test now calls the
+second agent with its own API key; one test asserting an open mount was removed.
