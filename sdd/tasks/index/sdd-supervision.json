@@ -169,7 +169,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -184,8 +184,9 @@
       "parallelism_notes": "TASK-6919 supplies supervision.main, required by the mount test and lazy verb dispatch.",
       "assigned_to": null,
       "started_at": "2026-12-30T15:12:17+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6920-supervision-cli.md"
+      "completed_at": "2026-12-31T02:09:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6920-supervision-cli.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6921",

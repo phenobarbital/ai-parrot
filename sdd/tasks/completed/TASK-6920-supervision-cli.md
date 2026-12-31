@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
 **Spec**: `sdd/specs/sdd-supervision.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6919
@@ -162,4 +162,14 @@ Invoke `parrot sdd supervision` with each of `arm`, `status`, `cancel` and `watc
 
 ## Completion Note
 
-Reserved for the SDD finalizer.
+- Task: TASK-6920
+- Feature: sdd-supervision
+- Implementation SHA: d28905ba01077e05a87e9a2578a2e9a265073f9c
+- Closed at (UTC): 2026-12-31T02:09:46+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 114s · Tokens: unknown |
