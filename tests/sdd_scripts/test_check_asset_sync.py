@@ -169,8 +169,8 @@ def test_no_rulebook_and_no_dot_rules_ship() -> None:
     assert "sdd/CONVENTIONS.md" in targets  # C10
     assert not any("sdd-insight" in t for t in targets)  # rev 0.5 C22
     assert (
-        len(targets) == 96
-    )  # FEAT-1092 plan.md template + FEAT-1038 sdd-reuse-first command + Codex/Google skill adapter (+2) + FEAT-891 sdd/procedures/sdd-workflow.yaml + FEAT-847 docs/sdd/AGY.md (packaged-only) + rev 0.5 C22 + code-reviewer, qa-runner, CODEX.md (packaged-only) + FEAT-764 sdd_hooks.example.toml + TASK-5134 remove-worktree (x3) + FEAT-801 techwiki-page.md template + FEAT-847 AGY sdd-coder, code-reviewer, qa-runner agents (x3)
+        len(targets) == 99
+    )  # FEAT-1092 plan.md template + FEAT-1038 sdd-reuse-first command + Codex/Google skill adapter (+2) + FEAT-891 sdd/procedures/sdd-workflow.yaml + FEAT-847 docs/sdd/AGY.md (packaged-only) + rev 0.5 C22 + code-reviewer, qa-runner, CODEX.md (packaged-only) + FEAT-764 sdd_hooks.example.toml + TASK-5134 remove-worktree (x3) + FEAT-801 techwiki-page.md template + FEAT-847 AGY sdd-coder, code-reviewer, qa-runner agents (x3) + FEAT-1097 sdd-supervision command, workflow and skill (+3)
 
 
 def test_assets_have_no_publication_findings() -> None:

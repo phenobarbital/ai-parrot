@@ -93,6 +93,13 @@
       ]
     },
     {
+      "source": "agent/workflows/sdd-supervision.md",
+      "target": ".agent/workflows/sdd-supervision.md",
+      "hosts": [
+        "google"
+      ]
+    },
+    {
       "source": "agent/workflows/sdd-task.md",
       "target": ".agent/workflows/sdd-task.md",
       "hosts": [
@@ -297,6 +304,14 @@
     {
       "source": "agents/skills/sdd-status/SKILL.md",
       "target": ".agents/skills/sdd-status/SKILL.md",
+      "hosts": [
+        "codex",
+        "google"
+      ]
+    },
+    {
+      "source": "agents/skills/sdd-supervision/SKILL.md",
+      "target": ".agents/skills/sdd-supervision/SKILL.md",
       "hosts": [
         "codex",
         "google"
@@ -508,6 +523,15 @@
     {
       "source": "claude/commands/sdd-status.md",
       "target": ".claude/commands/sdd-status.md",
+      "hosts": [
+        "claude",
+        "codex",
+        "google"
+      ]
+    },
+    {
+      "source": "claude/commands/sdd-supervision.md",
+      "target": ".claude/commands/sdd-supervision.md",
       "hosts": [
         "claude",
         "codex",
