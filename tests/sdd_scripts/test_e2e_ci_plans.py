@@ -96,6 +96,21 @@ def test_deterministic_plan_required_scenarios_cover_exactly_the_frozen_node_ids
     assert required_node_ids == _FROZEN_REQUIRED_NODE_IDS
 
 
+def test_working_memory_machine_plan() -> None:
+    """Check all attributes of the optional working-memory scenario."""
+    plan = _load_deterministic_plan()
+    matches = [item for item in plan.scenarios if item.id == "mcp-http-working-memory-machine"]
+    expected = "packages/ai-parrot-server/tests/e2e/test_mcp_http_stateful.py" "::test_working_memory_machine_over_http"
+    assert len(matches) == 1
+    scenario = matches[0]
+    assert scenario.node_ids == [expected]
+    assert scenario.tier == "deterministic"
+    assert scenario.target_ids == []
+    assert scenario.required is False
+    assert scenario.timeout_s == 120
+    assert (_REPO_ROOT / expected.split("::", 1)[0]).is_file()
+
+
 def test_deterministic_plan_browser_scenario_is_present_but_not_required() -> None:
     """Spec §3 M9: browser lane 'may be separately selected; it is not silently
     skipped as green' -- present, selected every run, but never gates policy."""
