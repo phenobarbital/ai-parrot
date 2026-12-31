@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1103 — Model-Based Stateful Testing with Hypothesis State Machines
 **Spec**: `sdd/specs/stateful-test-hypothesis.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -168,4 +168,15 @@ Use the FEAT-1103 implementation worktree and check prerequisites in `sdd/tasks/
 
 ## Completion Note
 
-Pending implementation and verification through `parrot sdd task finalize`.
+- Task: TASK-6945
+- Feature: stateful-test-hypothesis
+- Implementation SHA: b4c7409ffa9e6fad77b135d6ab5a7e574010c843
+- Closed at (UTC): 2026-12-31T19:40:30+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | uv lock --check (online) :: command=uv lock --check :: prerequisite=network access to pypi.org |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 180s · Tokens: n/a |

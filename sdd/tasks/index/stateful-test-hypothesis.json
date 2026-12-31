@@ -45,7 +45,7 @@
       "feature_id": "FEAT-1103",
       "feature": "stateful-test-hypothesis",
       "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -58,8 +58,9 @@
       "parallelism_notes": "Exclusive because pyproject.toml and uv.lock control the shared workspace resolver and CI environment.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6945-pin-hypothesis-dev.md"
+      "completed_at": "2026-12-31T19:40:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6945-pin-hypothesis-dev.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6946",
