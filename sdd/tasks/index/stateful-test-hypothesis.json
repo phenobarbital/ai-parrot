@@ -257,7 +257,7 @@
       "feature_id": "FEAT-1103",
       "feature": "stateful-test-hypothesis",
       "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -271,8 +271,9 @@
       "parallelism_notes": "The CI plan regression checks the real test_mcp_http_stateful.py node created by TASK-6952.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6953-nightly-memory-scenario.md"
+      "completed_at": "2026-12-31T20:17:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6953-nightly-memory-scenario.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6954",
