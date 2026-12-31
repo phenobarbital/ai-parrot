@@ -251,3 +251,9 @@ Update the existing token and parity tests; add no new test file.
 **Notes**:
 
 **Deviations from spec**:
+
+**Blocked (2026-12-31, execution 58113cf4-55f5-427b-80a3-90ca6ee59f50) — not done.**
+- Cause: codex coders reported `.agents/` read-only (Errno 30). After attempts 1-5 the only retry ended `standard_seat_unavailable`; the next plan offered a codex seat again. No native seat was offered.
+- Salvaged, not merged: branch `feat-FEAT-1101-scripts-issue-claims-fixes--TASK-6934-a5-58113cf455f5427b80a390ca6ee59f50` (commit 26f502ed8b): the sdd-fix copies outside `.agents/` and the three test files. Task validation on it still had 5 failures.
+- Remaining: sdd-done and sdd-brief copies, `.agents/skills/sdd-fix/SKILL.md` and its packaged copy.
+- Host-applied afterwards: `.claude/commands/sdd-done.md`, `sdd-fix.md`, `sdd-brief.md`.
