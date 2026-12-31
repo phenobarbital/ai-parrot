@@ -1,6 +1,7 @@
 {
   "claim_id": "84d9900a3f503efa67b38fb1",
   "identity": "transport-lifecycle",
+  "key": "NAV-11116",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
