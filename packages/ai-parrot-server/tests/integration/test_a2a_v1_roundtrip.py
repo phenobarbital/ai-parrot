@@ -4,13 +4,16 @@ Exercises the full v1.0 stack over the wire (aiohttp test client → A2AServer):
 version negotiation, REST routes, JSON-RPC, SSE streaming, push-notification
 CRUD, error codes, and v0.3 backward compatibility.
 """
+import asyncio
+import json
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 from aiohttp import web
 
 from parrot.a2a.security import CallerIdentity
 from parrot.a2a.server import A2AServer
-from parrot.a2a.models import AgentCapabilities
+from parrot.a2a.models import AgentCapabilities, Message, Task
 
 
 TEST_CALLER_HEADER = "X-Test-Caller"
@@ -175,3 +178,72 @@ class TestErrorCodes:
         resp = await client.post("/a2a/rpc", json={
             "jsonrpc": "2.0", "id": 1, "method": "GetExtendedAgentCard", "params": {}}, headers=AUTH)
         assert (await resp.json())["error"]["code"] == -32007
+
+
+class TestLifecycleOrderings:
+    """A cancelled task stays cancelled, whenever the cancel arrives."""
+
+    @staticmethod
+    def _server(mock_agent):
+        app = web.Application(middlewares=[_test_identity_middleware])
+        server = A2AServer(mock_agent, capabilities=AgentCapabilities(streaming=True))
+        server.setup(app)
+        return app, server
+
+    @staticmethod
+    def _owned_task(server) -> Task:
+        token = server._caller_var.set(
+            CallerIdentity(agent_name="alice", principal_subject="alice", principal_issuer="test-issuer")
+        )
+        try:
+            task = Task.create()
+            server._register_owned_task(task)
+        finally:
+            server._caller_var.reset(token)
+        return task
+
+    async def _state(self, client, task_id) -> str:
+        resp = await client.get(f"/a2a/tasks/{task_id}", headers=AUTH)
+        return (await resp.json())["status"]["state"]
+
+    async def test_cancel_before_worker_starts(self, aiohttp_client, mock_agent):
+        app, server = self._server(mock_agent)
+        client = await aiohttp_client(app)
+        task = self._owned_task(server)
+        worker = server._spawn_background(server.process_message(Message.user("hi"), task=Task.create()))
+        worker.cancel()
+        server._track_worker(task, worker)
+
+        resp = await client.post(f"/a2a/tasks/{task.id}/cancel", headers=AUTH)
+
+        assert resp.status == 200
+        await asyncio.gather(worker, return_exceptions=True)
+        mock_agent.ask.assert_not_called()
+        assert await self._state(client, task.id) in ("canceled", "cancelled")
+
+    async def test_cancel_after_consent_suspension(self, aiohttp_client, mock_agent):
+        app, server = self._server(mock_agent)
+        client = await aiohttp_client(app)
+        task = self._owned_task(server)
+        await server._on_missing_credential("t", "jira", "a2a", "u@e.com", task, auth_url="https://auth")
+
+        resp = await client.post(f"/a2a/tasks/{task.id}/cancel", headers=AUTH)
+        assert resp.status == 200
+        artifacts = list(task.artifacts)
+        await server._on_missing_credential("t", "jira", "a2a", "u@e.com", task, auth_url="https://auth")
+        task.complete("late")
+
+        assert task.artifacts == artifacts
+        assert await self._state(client, task.id) in ("canceled", "cancelled")
+
+    async def test_stream_final_event_matches_later_read(self, aiohttp_client, a2a_app):
+        client = await aiohttp_client(a2a_app)
+        resp = await client.post("/a2a/message:stream", headers={**AUTH, "A2A-Version": "1.0"}, json=_v1_msg())
+        frames = [json.loads(line[6:]) for line in (await resp.text()).splitlines() if line.startswith("data: ")]
+        final = [f["statusUpdate"] for f in frames if f.get("statusUpdate", {}).get("final")]
+        assert len(final) == 1
+        task_id = final[0]["taskId"]
+        cancel = await client.post(f"/a2a/tasks/{task_id}:cancel", headers={**AUTH, "A2A-Version": "1.0"})
+        assert cancel.status == 400
+        got = await client.get(f"/a2a/tasks/{task_id}", headers={**AUTH, "A2A-Version": "1.0"})
+        assert (await got.json())["status"]["state"] == final[0]["status"]["state"]

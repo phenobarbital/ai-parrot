@@ -1,5 +1,6 @@
 """Unit tests for A2A v1.0 server routes & version negotiation (FEAT-272)."""
 import asyncio
+import json
 import secrets
 import pytest
 from unittest.mock import AsyncMock, MagicMock
@@ -7,7 +8,7 @@ from aiohttp import web
 
 from parrot.a2a.security import A2ASecurityMiddleware, CallerIdentity, JWTAuthenticator, SecurityPolicy
 from parrot.a2a.server import A2AServer
-from parrot.a2a.models import AgentCapabilities, Message
+from parrot.a2a.models import AgentCapabilities, Message, TaskState
 
 
 TEST_CALLER_HEADER = "X-Test-Caller"
@@ -369,3 +370,151 @@ class TestTaskOwnership:
 
         assert (await client.get(f"/a2a/tasks/{task.id}", headers=ALICE)).status == 404
         assert (await (await client.get("/a2a/tasks", headers=ALICE)).json())["tasks"] == []
+
+
+def _cancel_app(mock_agent):
+    app = web.Application(middlewares=[_test_identity_middleware])
+    server = A2AServer(mock_agent, capabilities=AgentCapabilities(streaming=True))
+    server.setup(app)
+    return app, server
+
+
+def _held_agent(mock_agent, *, fail: bool = False):
+    """Make ``ask`` wait on an event; it ignores cancellation when released, like a stubborn provider."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def ask(question, **kwargs):
+        started.set()
+        await release.wait()
+        if fail:
+            raise RuntimeError("provider failed")
+        return "late result"
+
+    mock_agent.ask.side_effect = ask
+    return started, release
+
+
+async def _send_deferred(client) -> str:
+    body = {"message": {"messageId": "m1", "role": "user", "parts": [{"text": "hi"}]}}
+    body["configuration"] = {"returnImmediately": True}
+    resp = await client.post("/a2a/message/send", headers=AUTH, json=body)
+    return (await resp.json())["id"]
+
+
+class TestCancelWinsAgainstLateResult:
+    """Cancellation is final."""
+
+    @pytest.mark.parametrize("late", ["success", "failure"])
+    async def test_cancel_wins_against_late_result(self, aiohttp_client, mock_agent, late):
+        app, server = _cancel_app(mock_agent)
+        started, release = _held_agent(mock_agent, fail=late == "failure")
+        client = await aiohttp_client(app)
+        task_id = await _send_deferred(client)
+        await started.wait()
+        worker = server._task_workers[task_id]
+
+        resp = await client.post(f"/a2a/tasks/{task_id}/cancel", headers=AUTH)
+        assert resp.status == 200
+        release.set()
+        await asyncio.gather(worker, return_exceptions=True)
+
+        task = await (await client.get(f"/a2a/tasks/{task_id}", headers=AUTH)).json()
+        assert task["status"]["state"] in ("canceled", "cancelled")
+        assert not task.get("artifacts") and len(task["history"]) == 1
+        assert task_id not in server._task_workers
+
+    async def test_provider_ignoring_cancellation_is_discarded(self, aiohttp_client, mock_agent):
+        app, server = _cancel_app(mock_agent)
+        started = asyncio.Event()
+
+        async def stubborn(question, **kwargs):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return "late result"
+
+        mock_agent.ask.side_effect = stubborn
+        client = await aiohttp_client(app)
+        task_id = await _send_deferred(client)
+        await started.wait()
+        worker = server._task_workers[task_id]
+        await client.post(f"/a2a/tasks/{task_id}/cancel", headers=AUTH)
+        await asyncio.gather(worker, return_exceptions=True)
+
+        task = server._tasks[task_id]
+        assert task.status.state == TaskState.CANCELED and task.artifacts == []
+
+    async def test_completion_first_then_cancel(self, aiohttp_client, a2a_app):
+        client = await aiohttp_client(a2a_app)
+        task_id = await _create(client, AUTH)
+        before = await (await client.get(f"/a2a/tasks/{task_id}", headers=AUTH)).json()
+
+        resp = await client.post(f"/a2a/tasks/{task_id}/cancel", headers=AUTH)
+        assert resp.status == 400
+        body = {"jsonrpc": "2.0", "id": 1, "method": "CancelTask", "params": {"id": task_id}}
+        data = await (await client.post("/a2a/rpc", headers=AUTH, json=body)).json()
+        assert data["error"]["code"] == -32002
+        after = await (await client.get(f"/a2a/tasks/{task_id}", headers=AUTH)).json()
+        assert after == before and after["artifacts"]
+
+    async def test_cancel_does_not_touch_other_worker(self, aiohttp_client, mock_agent):
+        app, server = _cancel_app(mock_agent)
+        _started, release = _held_agent(mock_agent)
+        client = await aiohttp_client(app)
+        first, second = await _send_deferred(client), await _send_deferred(client)
+        other = server._task_workers[second]
+
+        await client.post(f"/a2a/tasks/{first}/cancel", headers=AUTH)
+        release.set()
+        await other
+
+        assert server._tasks[first].status.state == TaskState.CANCELED
+        assert server._tasks[second].status.state == TaskState.COMPLETED
+
+    async def test_blocking_request_is_not_cancelled(self, aiohttp_client, mock_agent):
+        app, server = _cancel_app(mock_agent)
+        started, release = _held_agent(mock_agent)
+        client = await aiohttp_client(app)
+        body = {"message": {"messageId": "m1", "role": "user", "parts": [{"text": "hi"}]}}
+        pending = asyncio.ensure_future(client.post("/a2a/message/send", headers=AUTH, json=body))
+        await started.wait()
+        assert server._task_workers == {}
+        (task_id,) = server._tasks
+        await client.post(f"/a2a/tasks/{task_id}/cancel", headers=AUTH)
+        release.set()
+
+        resp = await pending
+        assert resp.status == 200
+        assert (await resp.json())["status"]["state"] in ("canceled", "cancelled")
+
+    @pytest.mark.parametrize("ending", ["chunks", "error"])
+    async def test_stream_emits_one_final_status(self, aiohttp_client, mock_agent, ending):
+        release = asyncio.Event()
+
+        async def ask_stream(question, **kwargs):
+            yield "first chunk long enough to flush"
+            await release.wait()
+            if ending == "error":
+                raise RuntimeError("provider failed")
+            yield "second chunk long enough to flush"
+
+        mock_agent.ask_stream = ask_stream
+        app, server = _cancel_app(mock_agent)
+        client = await aiohttp_client(app)
+        body = {"message": {"messageId": "m1", "role": "user", "parts": [{"text": "hi"}]}}
+        resp = await client.post("/a2a/message/stream", headers=AUTH, json=body)
+        received = ""
+        while "artifactUpdate" not in received:
+            received += (await resp.content.readline()).decode()
+        (task_id,) = server._tasks
+
+        await client.post(f"/a2a/tasks/{task_id}/cancel", headers=AUTH)
+        release.set()
+        rest = (await resp.content.read()).decode()
+
+        assert "second chunk" not in rest and "artifactUpdate" not in rest and "failed" not in rest
+        frames = [json.loads(line[6:]) for line in (received + rest).splitlines() if line.startswith("data: ")]
+        finals = [f["statusUpdate"] for f in frames if f.get("statusUpdate", {}).get("final")]
+        assert len(finals) == 1 and finals[0]["status"]["state"] in ("canceled", "cancelled")
+        assert server._tasks[task_id].artifacts == []

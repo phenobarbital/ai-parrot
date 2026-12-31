@@ -71,6 +71,10 @@ if TYPE_CHECKING:
     from parrot.a2a.push_notifications import PushNotificationStore
 
 
+# A task in one of these states never changes again.
+_TERMINAL_STATES = frozenset({TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED, TaskState.REJECTED})
+
+
 class _A2ARpcError(Exception):
     """Internal signal for an A2A error inside a JSON-RPC dispatch.
 
@@ -191,6 +195,8 @@ class A2AServer:
         self._tasks: Dict[str, Task] = {}
         # FEAT-1102 — task id → owner key. Kept beside the registry, outside every wire model.
         self._task_owners: Dict[str, tuple] = {}
+        # FEAT-1102 — task id → background processing handle (returnImmediately only).
+        self._task_workers: Dict[str, "asyncio.Task"] = {}
         self._app: Optional[web.Application] = None
         self._url: Optional[str] = None
         self._agent_card: Optional[AgentCard] = None
@@ -625,8 +631,6 @@ class A2AServer:
 
         task = Task.create(context_id=session_id)
         task.history.append(message)
-        task.status = TaskStatus(state=TaskState.COMPLETED)
-
         parts = [
             Part(data=env, metadata={"mimeType": A2UI_MEDIA_TYPE, "extensionUri": A2UI_EXTENSION_URI})
             for env in result.messages
@@ -638,8 +642,8 @@ class A2AServer:
         # SAME PendingCallRegistry entry is never delivered twice.
         parts.extend(await self._drain_queued_renderer_calls(store, scoped_session))
 
-        if parts:
-            task.artifacts.append(Artifact(artifact_id=str(uuid.uuid4()), name="a2ui-response", parts=parts))
+        artifact = Artifact(artifact_id=str(uuid.uuid4()), name="a2ui-response", parts=parts) if parts else None
+        task._transition_terminal(TaskStatus(state=TaskState.COMPLETED), artifact)
         return task
 
     async def _drain_queued_renderer_calls(self, store: ConversationMemorySurfaceStore, session_id: str) -> list[Part]:
@@ -854,6 +858,8 @@ class A2AServer:
         consent_text = (
             f"To use {tool_name!r} you need to authorise {provider!r}.\n" f"Please visit this link: {consent_url}"
         )
+        if task.status.state in _TERMINAL_STATES:
+            return task
         task.status = TaskStatus(state=TaskState.INPUT_REQUIRED)
         task.artifacts.append(
             Artifact(
@@ -1035,6 +1041,8 @@ class A2AServer:
             user_id: Optional[str] = self._network_user(message)
 
             task.working(f"Processing with {self.agent.name}...")
+            if task.status.state in _TERMINAL_STATES:
+                return task
 
             # Extract the question/input from message
             question = strip_format_characters(message.get_text())
@@ -1066,6 +1074,9 @@ class A2AServer:
                 response = await self._ask_agent(question, message, user_id=user_id)
                 task.complete(response)
 
+        except asyncio.CancelledError:
+            # Cancellation won: the task is already CANCELED. Do not record a failure.
+            raise
         except Exception as e:
             self.logger.error("Error processing message: %s", e, exc_info=True)
             task.fail(str(e))
@@ -1146,6 +1157,9 @@ class A2AServer:
                     f"No credential resolver for provider={provider!r}. "
                     "Cannot run a per-user tool without a resolver."
                 )
+                return False
+
+            if task.status.state in _TERMINAL_STATES:
                 return False
 
             if isinstance(result, NeedsAuth):
@@ -1403,6 +1417,29 @@ class A2AServer:
         task.add_done_callback(self._background_tasks.discard)
         return task
 
+    def _track_worker(self, task: Task, worker: "asyncio.Task") -> None:
+        """Record the processing handle of ``task`` and release it when the worker exits."""
+        self._task_workers[task.id] = worker
+        worker.add_done_callback(lambda _w, tid=task.id: self._task_workers.pop(tid, None))
+
+    def _cancel_owned_task(self, task_id: Optional[str]) -> Task:
+        """Authorize, then cancel. Distinguish an unavailable task from an owned terminal task.
+
+        Raises:
+            LookupError: The task is missing, foreign or unowned.
+            RuntimeError: The task is owned but already terminal.
+        """
+        task = self._owned_task(task_id)
+        if task is None:
+            raise LookupError("task not found")
+        # Mark before signalling: a result racing the signal is already refused.
+        if not task._transition_terminal(TaskStatus(state=TaskState.CANCELED)):
+            raise RuntimeError("task not cancelable")
+        worker = self._task_workers.get(task.id)
+        if worker is not None and not worker.done():
+            worker.cancel()
+        return task
+
     # ─────────────────────────────────────────────────────────────
     # HTTP Handlers
     # ─────────────────────────────────────────────────────────────
@@ -1442,7 +1479,7 @@ class A2AServer:
                 task = Task.create(context_id=message.context_id)
                 task.history.append(message)
                 self._register_owned_task(task)
-                self._spawn_background(self.process_message(message, task=task))
+                self._track_worker(task, self._spawn_background(self.process_message(message, task=task)))
             else:
                 task = await self.process_message(message)
 
@@ -1532,16 +1569,19 @@ class A2AServer:
                 },
             )
 
+        await self._send_final_status(response, task, version)
+
+    async def _send_final_status(self, response: web.StreamResponse, task: Task, version: str) -> None:
+        """Send the one final ``statusUpdate``, taken from the stored task state."""
+        status: Dict[str, Any] = {"state": serialize_task_state(task.status.state, version)}
+        if task.status.state == TaskState.FAILED and task.status.message is not None:
+            status["message"] = {
+                "role": serialize_role(Role.AGENT, version),
+                "parts": [{"text": task.status.message.get_text()}],
+            }
         await self._send_sse(
             response,
-            {
-                "statusUpdate": {
-                    "taskId": task.id,
-                    "contextId": task.context_id,
-                    "status": {"state": serialize_task_state(TaskState.COMPLETED, version)},
-                    "final": True,
-                }
-            },
+            {"statusUpdate": {"taskId": task.id, "contextId": task.context_id, "status": status, "final": True}},
         )
 
     async def _emit_message_stream(
@@ -1577,6 +1617,9 @@ class A2AServer:
 
         # Send working status
         task.working(f"Processing with {self.agent.name}...")
+        if task.status.state in _TERMINAL_STATES:
+            await self._send_final_status(response, task, version)
+            return
         await self._send_sse(
             response,
             {
@@ -1588,6 +1631,9 @@ class A2AServer:
                 }
             },
         )
+        if task.status.state in _TERMINAL_STATES:
+            await self._send_final_status(response, task, version)
+            return
 
         # Process with streaming
         try:
@@ -1602,21 +1648,8 @@ class A2AServer:
 
         except Exception as e:
             self.logger.error("Error in streaming: %s", e, exc_info=True)
-            task.fail(str(e))
-            await self._send_sse(
-                response,
-                {
-                    "statusUpdate": {
-                        "taskId": task.id,
-                        "contextId": task.context_id,
-                        "status": {
-                            "state": serialize_task_state(TaskState.FAILED, version),
-                            "message": {"role": serialize_role(Role.AGENT, version), "parts": [{"text": str(e)}]},
-                        },
-                        "final": True,
-                    }
-                },
-            )
+            task.fail(str(e))  # ignored when the task is already terminal
+            await self._send_final_status(response, task, version)
 
     async def _stream_with_ask_stream(
         self,
@@ -1649,6 +1682,9 @@ class A2AServer:
 
         async def flush_buffer():
             nonlocal buffer, buffer_size, last_flush
+            if task.status.state in _TERMINAL_STATES:
+                buffer, buffer_size = [], 0  # nothing buffered survives a terminal state
+                return
             if buffer:
                 chunk_text = "".join(buffer)
                 collected_text.append(chunk_text)
@@ -1677,6 +1713,8 @@ class A2AServer:
         try:
             with self._unverified_caller(kwargs.get("user_id")):
                 async for chunk in self.agent.ask_stream(question, **kwargs):
+                    if task.status.state in _TERMINAL_STATES:
+                        break
                     chunk_text = self._extract_chunk_text(chunk)
 
                     if chunk_text:
@@ -1700,7 +1738,9 @@ class A2AServer:
             if self._output_mode == OutputMode.TEXT:
                 full_text = markdown_to_plain(full_text)
             artifact = Artifact(artifact_id=artifact_id, name="response", parts=[Part.from_text(full_text)])
-            task.artifacts.append(artifact)
+            if not task._transition_terminal(TaskStatus(state=TaskState.COMPLETED), artifact):
+                await self._send_final_status(response, task, version)
+                return
 
             await self._send_sse(
                 response,
@@ -1715,18 +1755,7 @@ class A2AServer:
                 },
             )
 
-            task.status = TaskStatus(state=TaskState.COMPLETED)
-            await self._send_sse(
-                response,
-                {
-                    "statusUpdate": {
-                        "taskId": task.id,
-                        "contextId": task.context_id,
-                        "status": {"state": serialize_task_state(TaskState.COMPLETED, version)},
-                        "final": True,
-                    }
-                },
-            )
+            await self._send_final_status(response, task, version)
 
         except Exception as e:
             self.logger.error("Streaming error: %s", e, exc_info=True)
@@ -1744,9 +1773,10 @@ class A2AServer:
         user_id = self._network_user(message) if self._current_caller() is not None else None
         result = await self._ask_agent(question, message, user_id=user_id)
 
-        # Send artifact
         artifact = Artifact.from_response(result)
-        task.artifacts.append(artifact)
+        if not task._transition_terminal(TaskStatus(state=TaskState.COMPLETED), artifact):
+            await self._send_final_status(response, task, version)
+            return
         await self._send_sse(
             response,
             {
@@ -1758,20 +1788,7 @@ class A2AServer:
                 }
             },
         )
-
-        # Send completed
-        task.status = TaskStatus(state=TaskState.COMPLETED)
-        await self._send_sse(
-            response,
-            {
-                "statusUpdate": {
-                    "taskId": task.id,
-                    "contextId": task.context_id,
-                    "status": {"state": serialize_task_state(TaskState.COMPLETED, version)},
-                    "final": True,
-                }
-            },
-        )
+        await self._send_final_status(response, task, version)
 
     @staticmethod
     def _coerce_output_mode(value: Union[OutputMode, str, None]) -> OutputMode:
@@ -1888,16 +1905,12 @@ class A2AServer:
         """POST /a2a/tasks/{task_id}:cancel (v1.0) or /a2a/tasks/{task_id}/cancel (v0.3)."""
         version = self._get_request_version(request)
         task_id = request.match_info["task_id"]
-        task = self._owned_task(task_id)
-
-        if not task:
+        try:
+            task = self._cancel_owned_task(task_id)
+        except LookupError:
             return self._a2a_http_error("TaskNotFoundError")
-
-        terminal_states = {TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED}
-        if task.status.state in terminal_states:
+        except RuntimeError:
             return self._a2a_http_error("TaskNotCancelableError")
-
-        task.status = TaskStatus(state=TaskState.CANCELED)
         return self._versioned_response(task.to_dict(version), version)
 
     async def _handle_subscribe(self, request: web.Request) -> web.StreamResponse:
@@ -2128,7 +2141,7 @@ class A2AServer:
             task = Task.create(context_id=message.context_id)
             task.history.append(message)
             self._register_owned_task(task)
-            self._spawn_background(self.process_message(message, task=task))
+            self._track_worker(task, self._spawn_background(self.process_message(message, task=task)))
         else:
             task = await self.process_message(message)
         result = task.to_dict(version)
@@ -2161,13 +2174,12 @@ class A2AServer:
         }
 
     async def _rpc_cancel_task(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
-        task = self._owned_task(params.get("id"))
-        if task is None:
-            raise _A2ARpcError("TaskNotFoundError")
-        terminal = {TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED}
-        if task.status.state in terminal:
-            raise _A2ARpcError("TaskNotCancelableError")
-        task.status = TaskStatus(state=TaskState.CANCELED)
+        try:
+            task = self._cancel_owned_task(params.get("id"))
+        except LookupError as exc:
+            raise _A2ARpcError("TaskNotFoundError") from exc
+        except RuntimeError as exc:
+            raise _A2ARpcError("TaskNotCancelableError") from exc
         return task.to_dict(version)
 
     async def _rpc_subscribe_task(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
