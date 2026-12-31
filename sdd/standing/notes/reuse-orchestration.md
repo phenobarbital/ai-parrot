@@ -3,6 +3,5 @@ id: reuse-orchestration
 section: "Reuse first — check these before writing new code"
 source: "human"
 applies_to: []
-rule: "Use AgentCrew for multi-agent orchestration."
+rule: "Multi-agent orchestration: `AgentCrew` (`parrot/bots/flows/crew/crew.py`)."
 ---
-Multi-agent orchestration: `AgentCrew` (`parrot/bots/flows/crew/crew.py`).
