@@ -92,10 +92,7 @@ def test_codex_prompt_scopes_conventions_by_task_files(
     )
     task_file = tmp_path / "TASK.md"
     task_file.write_text(
-        "## Files to Create / Modify\n\n"
-        "| File | Action |\n"
-        "| --- | --- |\n"
-        "| `src/App.svelte` | MODIFY |\n",
+        "## Files to Create / Modify\n\n" "| File | Action |\n" "| --- | --- |\n" "| `src/App.svelte` | MODIFY |\n",
         encoding="utf-8",
     )
     brief = _brief().model_copy(update={"task_file": task_file.name})
