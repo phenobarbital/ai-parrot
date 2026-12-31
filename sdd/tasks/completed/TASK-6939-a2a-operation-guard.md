@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1102 — A2A caller isolation and terminal task integrity
 **Spec**: `sdd/specs/transport-lifecycle.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6936
@@ -345,8 +345,16 @@ See the blueprint. No remote model, no real tool, no sleeps.
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-31
+**Notes**: All 15 operation routes are guarded; agent-card routes stay public. The six migrated test files pass.
 
-**Deviations from spec**: none
+**Outside the task's file list (not edited, per the task instruction)**:
+`packages/ai-parrot-server/tests/integration/test_a2ui_e2e.py::TestE2E::test_e2e_a2a_round_trip` now fails with
+401 because it calls `message:send` anonymously. It needs an identity middleware and header in its fixture.
+
+Reuse Assessment | operation authentication | get_request_identity, A2ASecurityMiddleware | every route
+Decision | R7 | no route-level guard existed | new private guard
+Close | omitted: none | unverified: none | residual: the e2e test above
+
+**Deviations from spec**: the push-config routes were added to the 401 matrix and two extra policy tests were written.

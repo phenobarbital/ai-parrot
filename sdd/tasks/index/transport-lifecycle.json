@@ -119,7 +119,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -135,8 +135,9 @@
       "parallelism_notes": "Needs CallerIdentity.principal_subject / principal_issuer from TASK-6936 (a2a/security.py) for the bound caller snapshot and the test identity helper.",
       "assigned_to": null,
       "started_at": "2026-12-31T16:25:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6939-a2a-operation-guard.md"
+      "completed_at": "2026-12-31T16:30:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6939-a2a-operation-guard.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6940",
