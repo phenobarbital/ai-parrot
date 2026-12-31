@@ -138,3 +138,14 @@ def test_standing_note_is_wiki_relevant(tmp_path: Path) -> None:
     relative = "sdd/standing/notes/example.md"
     assert is_wiki_relevant(relative)
     assert relative in discover_repo_files(tmp_path)
+
+
+def test_adr_status_resolver_finds_declared_frontmatter_id(tmp_path: Path) -> None:
+    """An id that is not a parser alias still resolves by its frontmatter value."""
+    decisions = tmp_path / "docs" / "decisions"
+    decisions.mkdir(parents=True)
+    (decisions / "http-stack.md").write_text(
+        "---\nid: ADR-SEED-0004\nstatus: accepted\n---\n\n## Decision\n\nUse aiohttp.\n", encoding="utf-8"
+    )
+
+    assert adr_status_resolver(tmp_path)("ADR-SEED-0004") == "accepted"

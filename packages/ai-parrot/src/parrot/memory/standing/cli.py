@@ -90,17 +90,22 @@ def lint_cmd(path_: str, as_json: bool) -> None:
 def adr_status_resolver(root: Path) -> Callable[[str], str | None]:
     """Read configured ADR Markdown files once and return a status lookup."""
     from parrot.knowledge.wiki.decisions.models import DecisionConfig
-    from parrot.knowledge.wiki.decisions.parser import parse_adr
+    from parrot.knowledge.wiki.decisions.parser import parse_adr, parse_frontmatter
 
     statuses: dict[str, str] = {}
     paths = {path for pattern in DecisionConfig().adr_globs for path in root.glob(pattern) if path.is_file()}
     for path in sorted(paths):
         try:
-            record, _ = parse_adr(path.relative_to(root).as_posix(), path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+            record, _ = parse_adr(path.relative_to(root).as_posix(), text)
         except (OSError, UnicodeError):
             continue
         if record is not None:
             statuses[record.decision_id] = record.source_status
             if record.external_id:
                 statuses[record.external_id] = record.source_status
+            # Ids such as ADR-SEED-0003 are not parser aliases: key them by the declared frontmatter id too.
+            declared = parse_frontmatter(text.splitlines())[0].get("id")
+            if declared:
+                statuses[declared] = record.source_status
     return statuses.get
