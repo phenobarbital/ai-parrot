@@ -283,15 +283,24 @@ def _sha256(data: bytes) -> str:
 
 
 def _empty_receipt() -> dict[str, Any]:
-    return {"schema_version": RECEIPT_SCHEMA_VERSION, "version": None, "files": {}, "blocks": {}, "ledger_hooks": []}
+    return {
+        "schema_version": RECEIPT_SCHEMA_VERSION,
+        "version": None,
+        "files": {},
+        "blocks": {},
+        "ledger_hooks": [],
+        "generated": {},
+        "packs": {},
+    }
 
 
 def load_receipt(root: Path) -> dict[str, Any]:
     """Return ``<root>/sdd/.sdd-installed.json`` or an empty receipt when absent.
 
     Shape: ``{"schema_version": 1, "version": "<ai-parrot that wrote it>" | None, "files": {target: sha256},
-    "blocks": {".gitattributes": sha256}, "ledger_hooks": [event, ...]}`` — missing ``blocks`` / ``ledger_hooks``
-    keys default to ``{}`` / ``[]``. An unreadable or wrong-schema receipt is treated as empty and logged at
+    "blocks": {".gitattributes": sha256}, "ledger_hooks": [event, ...], "generated": {target: sha256},
+    "packs": {name: metadata}}`` — missing ``blocks`` / ``ledger_hooks`` / ``generated`` / ``packs`` keys default to
+    ``{}`` / ``[]`` / ``{}`` / ``{}``; a non-mapping ``generated`` or ``packs`` value also becomes ``{}``. An unreadable or wrong-schema receipt is treated as empty and logged at
     WARNING (never raises).
     """
     path = root / RECEIPT_PATH
@@ -323,6 +332,9 @@ def load_receipt(root: Path) -> dict[str, Any]:
     toolkits = data.get("toolkits")
     if isinstance(toolkits, list):
         receipt["toolkits"] = [t for t in toolkits if isinstance(t, str)]  # C34
+    for key in ("generated", "packs"):
+        value = data.get(key)
+        receipt[key] = dict(value) if isinstance(value, dict) else {}
     return receipt
 
 
