@@ -443,7 +443,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -464,8 +464,9 @@
       "parallelism_notes": "TASK-6969 supplies plan_conventions, generate_conventions and prefill_seed. TASK-6968 supplies load_receipt with both new keys.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6970-conventions-generation-tests.md"
+      "completed_at": "2026-12-31T20:39:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6970-conventions-generation-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6971",
