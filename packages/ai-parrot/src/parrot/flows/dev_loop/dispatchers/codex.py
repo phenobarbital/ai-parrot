@@ -648,8 +648,10 @@ class CodexCodeDispatcher:
         *,
         cwd: str = "",
     ) -> str:
+        from parrot.flows.dev_loop.sdd_coder.fidelity import task_files_for_brief
+
         body = load_subagent_definition(profile.subagent)
-        conventions = load_project_conventions(cwd or None)
+        conventions = load_project_conventions(cwd or None, files=task_files_for_brief(brief, cwd))
         output_prompt = self._build_prompt(brief, output_model)
         return (
             f"You are the `{profile.subagent}` dev-loop subagent.\n\n"
