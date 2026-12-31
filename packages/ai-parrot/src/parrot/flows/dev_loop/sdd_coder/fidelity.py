@@ -6,6 +6,7 @@ import json
 import os
 import posixpath
 import re
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
@@ -229,6 +230,31 @@ def parse_task_files(task_md: str) -> List[str]:
             seen.add(path)
             paths.append(path)
     return paths
+
+
+def task_files_for_brief(brief: BaseModel, cwd: str) -> list[str]:
+    """Return the paths declared by the task file of `brief`, read from inside `cwd`.
+
+    Args:
+        brief: A coder brief; only its optional `task_file` attribute is read.
+        cwd: The checkout that `task_file` is relative to.
+
+    Returns:
+        `parse_task_files` over `<cwd>/<brief.task_file>`, or ``[]`` when `brief` has no `task_file`, `cwd`
+        is empty, the resolved path (symlinks followed) leaves `cwd`, or the file cannot be read.
+    """
+    task_file = getattr(brief, "task_file", "")
+    if not task_file or not cwd:
+        return []
+    try:
+        root = Path(cwd).resolve()
+        path = (root / task_file).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            return []
+        text = path.read_text(encoding="utf-8")
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: symlink loop before Python 3.13
+        return []
+    return parse_task_files(text)
 
 
 def check_fidelity(expected: List[str], changed: List[str]) -> FidelityReport:
