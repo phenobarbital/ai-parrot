@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1102 — A2A caller isolation and terminal task integrity
 **Spec**: `sdd/specs/transport-lifecycle.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6937, TASK-6942
@@ -328,8 +328,17 @@ See the blueprint. Deterministic barriers (`asyncio.Event`) only; no timing slee
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-31
+**Notes**: Cancel marks the task first, then signals only its background worker; server writes are guarded; streams
+emit one final status taken from the stored state. The only remaining `task.status =` is the guarded
+INPUT_REQUIRED write.
+Reuse Assessment | terminal writes | Task._transition_terminal, _spawn_background | all writers and streams
+Decision | R7 | no worker registry or cancel helper existed | private helpers
+Close | omitted: none | unverified: real providers | residual: see below
 
-**Deviations from spec**: none
+**Residual** (cooperative cancellation, spec §7): a connected stream whose provider yields nothing after the cancel
+stays open until the next chunk or the generator ends. Blocking requests have no worker handle; their late result is
+discarded by the guard. A tool already running is not interrupted on blocking requests.
+
+**Deviations from spec**: the A2UI stream now reports the stored task state (it always reported `completed`).
