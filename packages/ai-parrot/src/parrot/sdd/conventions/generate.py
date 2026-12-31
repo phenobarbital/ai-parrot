@@ -171,9 +171,7 @@ def conventions_targets(root: Path, hosts: Sequence[str]) -> list[str]:
             )
         resolved = (root / extra).resolve()
         if resolved in by_resolved:
-            raise SddConfigError(
-                f"conventions_extra_targets entry {extra!r} is an alias of {by_resolved[resolved]}"
-            )
+            raise SddConfigError(f"conventions_extra_targets entry {extra!r} is an alias of {by_resolved[resolved]}")
         if _under(resolved, standing) or _under(resolved, git_dir):
             raise SddConfigError(f"conventions_extra_targets entry {extra!r} is inside sdd/standing or Git metadata")
         if resolved in seen:
@@ -216,12 +214,18 @@ def _classify_rule(
     return GeneratedOutcome(target=target, action="skip-generated", note=note), None, f"warning: {target} — {note}"
 
 
-def _classify_index(root: Path, notes: Sequence[Any], desired: bytes) -> tuple[GeneratedOutcome | None, _Step | None, str | None]:
+def _classify_index(
+    root: Path, notes: Sequence[Any], desired: bytes
+) -> tuple[GeneratedOutcome | None, _Step | None, str | None]:
     """Plan repair of the standing index from the validated notes."""
     dest = _safe_dest(root, INDEX_TARGET)
     if dest is None or (dest.exists() and not dest.is_file()):
         note = "unsafe index path; not written"
-        return GeneratedOutcome(target=INDEX_TARGET, action="skip-generated", note=note), None, f"warning: {INDEX_TARGET} — {note}"
+        return (
+            GeneratedOutcome(target=INDEX_TARGET, action="skip-generated", note=note),
+            None,
+            f"warning: {INDEX_TARGET} — {note}",
+        )
     state = _digest(dest)
     if state is None and not any(note.status == "active" for note in notes):
         return None, None, None
@@ -319,9 +323,7 @@ def _plan_conventions(
     if blocking:
         raise ValueError("standing store failed validation: " + "; ".join(_finding_text(item) for item in blocking))
     warnings.extend(
-        f"warning: {STANDING_DIR} — {_finding_text(item)}"
-        for item in report.findings
-        if item.severity == "warning"
+        f"warning: {STANDING_DIR} — {_finding_text(item)}" for item in report.findings if item.severity == "warning"
     )
     notes, _ = store.load()
 
@@ -349,9 +351,7 @@ def _plan_conventions(
         if warning is not None:
             warnings.append(warning)
 
-    index_outcome, index_step, index_warning = _classify_index(
-        root, notes, render_index(notes).encode("utf-8")
-    )
+    index_outcome, index_step, index_warning = _classify_index(root, notes, render_index(notes).encode("utf-8"))
     if index_outcome is not None:
         outcomes.append(index_outcome)
     if index_step is not None:
