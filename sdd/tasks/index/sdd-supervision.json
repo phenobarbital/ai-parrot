@@ -195,7 +195,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -209,8 +209,9 @@
       "parallelism_notes": "TASK-6920 registers parrot sdd supervision arm, status and cancel used by both command bodies.",
       "assigned_to": null,
       "started_at": "2026-12-30T15:12:17+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6921-supervision-commands.md"
+      "completed_at": "2026-12-31T02:12:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6921-supervision-commands.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6922",

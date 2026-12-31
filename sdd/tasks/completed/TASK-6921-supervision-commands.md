@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
 **Spec**: `sdd/specs/sdd-supervision.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6920
@@ -163,4 +163,14 @@ Inspect the two frontmatter blocks and all command examples. Check that the quie
 
 ## Completion Note
 
-Reserved for the SDD finalizer.
+- Task: TASK-6921
+- Feature: sdd-supervision
+- Implementation SHA: 01941e929e0de2e3bbb0675702f3328fc7f38955
+- Closed at (UTC): 2026-12-31T02:12:49+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 39s · Tokens: 67253 · Host command commit 400e977e19 verified identical to the task reference |
