@@ -62,7 +62,9 @@ async def test_message_send_normalizes_text(
                 "role": "user",
                 "parts": [{"kind": "text", "text": "Hel\u200blo\U000e0041 world"}],
             }
-        }, headers=AUTH)
+        },
+        headers=AUTH,
+    )
     assert resp.status == 200
     assert mock_agent.ask.call_args.args[0] == "Hello world"
 
