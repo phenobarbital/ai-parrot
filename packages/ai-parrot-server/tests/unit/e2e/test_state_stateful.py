@@ -16,7 +16,6 @@ from parrot.e2e import state
 from parrot.e2e.errors import E2EConfigError
 from parrot.e2e.models import ProcessIdentity, RunState
 
-
 RUN_IDS: Final = ("a", "A", "a.b", "r-1", "r_2")
 
 
