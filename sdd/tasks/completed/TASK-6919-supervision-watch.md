@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
 **Spec**: `sdd/specs/sdd-supervision.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6918
@@ -306,4 +306,14 @@ Related ledger issues: issue:48331d46c0c9 (major), issue:b93f0985a823 (minor).
 
 ## Completion Note
 
-Reserved for the SDD finalizer.
+- Task: TASK-6919
+- Feature: sdd-supervision
+- Implementation SHA: 2226858a7f292c8fb3faeacf3ca0c71f0b3aff75
+- Closed at (UTC): 2026-12-31T02:00:10+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet (step 6; earlier rounds gpt-6.2-sol) · Backend: native · Model: sonnet · Attempts: 1 · Duration: 124s · Tokens: 151757 |

@@ -126,7 +126,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -158,8 +158,9 @@
       "parallelism_notes": "TASK-6918 provides the locked launch, claim, status, revocation and ownership checks in supervision.py and the control tests. Both files are shared writers.",
       "assigned_to": null,
       "started_at": "2026-12-30T15:12:17+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6919-supervision-watch.md"
+      "completed_at": "2026-12-31T02:00:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6919-supervision-watch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6920",
