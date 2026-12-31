@@ -282,7 +282,7 @@
       "feature_id": "FEAT-1103",
       "feature": "stateful-test-hypothesis",
       "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -305,8 +305,9 @@
       "parallelism_notes": "Takes settings and bridges from TASK-6946, ToolManager from TASK-6947, registry regressions from TASK-6948, the model from TASK-6949, state-store example from TASK-6950, HTTP outcomes from TASK-6951, node from TASK-6952 and nightly scenario from TASK-6953.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6954-stateful-testing-guide.md"
+      "completed_at": "2026-12-31T20:22:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6954-stateful-testing-guide.md",
+      "verification": "verified"
     }
   ]
 }
