@@ -53,7 +53,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -64,8 +64,9 @@
       "parallelism_notes": "No dependency: edits only security.py and test_a2a_identity.py, which no earlier task touches.",
       "assigned_to": null,
       "started_at": "2026-12-31T16:25:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6936-a2a-verified-subject-issuer.md"
+      "completed_at": "2026-12-31T16:26:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6936-a2a-verified-subject-issuer.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6937",

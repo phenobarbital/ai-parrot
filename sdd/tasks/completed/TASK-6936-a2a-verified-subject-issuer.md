@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1102 — A2A caller isolation and terminal task integrity
 **Spec**: `sdd/specs/transport-lifecycle.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -241,8 +241,13 @@ See the blueprint's `TestVerifiedSubject`. No network, no real credentials: gene
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback, parrot-sdd-coder not configured)
+**Date**: 2026-12-31
+**Notes**: Added `principal_subject` / `principal_issuer`; blank or non-string `sub` is rejected. 16 tests in
+test_a2a_identity.py pass.
+Reuse Assessment | verified subject | CallerIdentity, validate_token | additive optional fields
+Decision | R6 | existing model and validator | edit in place
+Close | omitted: none | unverified: none | residual: non-JWT providers set no subject (by scope)
 
-**Deviations from spec**: none
+**Deviations from spec**: none. Contract correction: `create_token` always sets `sub = agent_name`, so it cannot mint
+"same name, different subject"; those tests sign with PyJWT directly.
