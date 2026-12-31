@@ -77,9 +77,7 @@ def sdd() -> None:
 @_path_option
 @_host_option
 @_keep_edits_option
-@click.option(
-    "--regenerate-conventions", is_flag=True, help="Replace safe edited rules with a valid non-empty render."
-)
+@click.option("--regenerate-conventions", is_flag=True, help="Replace safe edited rules with a valid non-empty render.")
 @click.option("--force", is_flag=True, hidden=True, help="Deprecated no-op: overwriting is now the default.")
 @click.option(
     "--portable/--no-portable",
