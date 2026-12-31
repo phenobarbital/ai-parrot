@@ -129,3 +129,5 @@ Use the existing foreign repository test. Check collected prefixes and inspect t
 | fix_commits | 0 |
 | host_deferred | test_wheel_only_foreign_repo.py (test_install_then_every_documented_helper_invocation, test_installed_hook_denies_shared_environment_write) :: command=pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py -q :: prerequisite=host execution outside the worker sandbox |
 | seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 484s · Tokens: unknown |
+
+**Host verification (2026-12-31)**: the owner ran `pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py -q` outside the sandbox from this worktree: 8 passed. This clears the deferred check above.
