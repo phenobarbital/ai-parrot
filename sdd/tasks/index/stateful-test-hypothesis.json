@@ -1,0 +1,303 @@
+{
+  "feature": "stateful-test-hypothesis",
+  "feature_id": "FEAT-1103",
+  "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-31T19:26:32+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/test_stateful_support.py",
+          "tests/test_stateful_working_memory.py",
+          "packages/ai-parrot/tests/tools/test_toolmanager_stateful.py",
+          "packages/ai-parrot/tests/registry/test_agent_registry_stateful.py",
+          "packages/ai-parrot/tests/tools/working_memory/test_working_memory_stateful.py",
+          "packages/ai-parrot-server/tests/unit/e2e/test_state_stateful.py",
+          "packages/ai-parrot-server/tests/e2e/test_mcp_http_stateful.py::test_working_memory_machine_over_http",
+          "tests/sdd_scripts/test_e2e_ci_plans.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:640d16a043e36cc314f99e6920307bc1f65c018f28e27fafe7f629a1be71f545"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "0b02fecc68b4c48eff1c78a34d772df8a6f6660897ea1bd0fc6666b9adcb35a5",
+  "tasks": [
+    {
+      "id": "TASK-6945",
+      "slug": "pin-hypothesis-dev",
+      "title": "Pin Hypothesis for workspace and CI tests",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC4",
+        "AC15",
+        "AC16"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Exclusive because pyproject.toml and uv.lock control the shared workspace resolver and CI environment.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6945-pin-hypothesis-dev.md"
+    },
+    {
+      "id": "TASK-6946",
+      "slug": "stateful-support",
+      "title": "Share machine settings and async runners across pytest roots",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6945"
+      ],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC14"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Consumes the workspace Hypothesis pin from TASK-6945. Exclusive because all three conftest.py files are loaded by other suites.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6946-stateful-support.md"
+    },
+    {
+      "id": "TASK-6947",
+      "slug": "toolmanager-machine",
+      "title": "Model ToolManager registration and removal",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6946"
+      ],
+      "acceptance_criteria": [
+        "AC1",
+        "AC5",
+        "AC6",
+        "AC14"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses the stateful_support fixture and machine_settings from TASK-6946 in a new core tool test.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6947-toolmanager-machine.md"
+    },
+    {
+      "id": "TASK-6948",
+      "slug": "agent-registry-machine",
+      "title": "Model AgentRegistry and isolate two unregister leaks",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6946"
+      ],
+      "acceptance_criteria": [
+        "AC1",
+        "AC7",
+        "AC8",
+        "AC14"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes TASK-6946 machine_settings through stateful_support. Each registry gets a private directory under tmp_path.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6948-agent-registry-machine.md"
+    },
+    {
+      "id": "TASK-6949",
+      "slug": "working-memory-machine",
+      "title": "Share the working-memory model and test the in-process driver",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6946"
+      ],
+      "acceptance_criteria": [
+        "AC1",
+        "AC9",
+        "AC10",
+        "AC14"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Extends TASK-6946 tests/stateful_support.py and its fixture bindings. Exclusive because other tests load the three modified conftest.py files.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6949-working-memory-machine.md"
+    },
+    {
+      "id": "TASK-6950",
+      "slug": "run-state-machine",
+      "title": "Exercise E2E run-state persistence in temporary worktrees",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6946"
+      ],
+      "acceptance_criteria": [
+        "AC1",
+        "AC13",
+        "AC14"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses TASK-6946 stateful_support.machine_settings in the server unit suite. All run files stay in tmp_path.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6950-run-state-machine.md"
+    },
+    {
+      "id": "TASK-6951",
+      "slug": "working-memory-http-driver",
+      "title": "Validate MCP working-memory responses offline",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6949"
+      ],
+      "acceptance_criteria": [
+        "AC9",
+        "AC11"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Extends TASK-6949 tests/stateful_working_memory.py and tests/test_stateful_working_memory.py, consuming WorkingMemoryDriver and the shared MISSING sentinel.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6951-working-memory-http-driver.md"
+    },
+    {
+      "id": "TASK-6952",
+      "slug": "working-memory-wire-node",
+      "title": "Run the shared machine on one supervised MCP child",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6946",
+        "TASK-6949",
+        "TASK-6951"
+      ],
+      "acceptance_criteria": [
+        "AC1",
+        "AC4",
+        "AC11",
+        "AC14"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses thread_runner from TASK-6946, make_working_memory_machine and the session fixture from TASK-6949, and HttpDriver from TASK-6951.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6952-working-memory-wire-node.md"
+    },
+    {
+      "id": "TASK-6953",
+      "slug": "nightly-memory-scenario",
+      "title": "Register and verify the optional nightly scenario",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6952"
+      ],
+      "acceptance_criteria": [
+        "AC4",
+        "AC12"
+      ],
+      "parallel": true,
+      "parallelism_notes": "The CI plan regression checks the real test_mcp_http_stateful.py node created by TASK-6952.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6953-nightly-memory-scenario.md"
+    },
+    {
+      "id": "TASK-6954",
+      "slug": "stateful-testing-guide",
+      "title": "Documentation — wiki/bots/testing/stateful-testing.md",
+      "feature_id": "FEAT-1103",
+      "feature": "stateful-test-hypothesis",
+      "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6946",
+        "TASK-6947",
+        "TASK-6948",
+        "TASK-6949",
+        "TASK-6950",
+        "TASK-6951",
+        "TASK-6952",
+        "TASK-6953"
+      ],
+      "acceptance_criteria": [
+        "AC4",
+        "AC14",
+        "AC15",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Takes settings and bridges from TASK-6946, ToolManager from TASK-6947, registry regressions from TASK-6948, the model from TASK-6949, state-store example from TASK-6950, HTTP outcomes from TASK-6951, node from TASK-6952 and nightly scenario from TASK-6953.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6954-stateful-testing-guide.md"
+    }
+  ]
+}
