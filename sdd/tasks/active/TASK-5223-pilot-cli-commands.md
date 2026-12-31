@@ -20,8 +20,8 @@ Implements spec §3 M2 (W1); covers AC2, AC3, AC4.
 
 - `cli.py`: click group `contracts` → subgroup `pilot` with `run-case`, `record`, `signoff`.
 - `run-case --matrix <yaml> --case <id> --dsn <dsn> --tenant <id> [--schema contracts] [--out <json>]`: builds `PostgresContractCatalog` from explicit `--dsn` (or `GRAPHINDEX_PG_DSN`; never a default), runs `catalog.search(case.question)`, prints/writes the hit list as citation refs (`contract_id` + rank) — never card text bodies (AC2, AC10).
-- `record --case <id> --disposition <v> --reviewer <name> [--citation ref ...] [--answer-id] [--feedback]`: appends a `CaseDisposition` to a dispositions JSON file (default `sdd/state/FEAT-815/pilot-dispositions.json`), replacing an earlier entry for the same case (AC3).
-- `signoff --reviewer <name> --matrix <yaml> [--sign]`: writes `PilotSignoff` to `sdd/state/FEAT-815/pilot-signoff.json`; `--sign` sets `signed_off_at` and is **refused** unless every matrix case has a disposition (AC4).
+- `record --case <id> --disposition <v> --reviewer <name> [--citation ref ...] [--answer-id] [--feedback]`: appends a `CaseDisposition` to a dispositions JSON file (default `.parrot/research/FEAT-815/pilot-dispositions.json`), replacing an earlier entry for the same case (AC3).
+- `signoff --reviewer <name> --matrix <yaml> [--sign]`: writes `PilotSignoff` to `.parrot/research/FEAT-815/pilot-signoff.json`; `--sign` sets `signed_off_at` and is **refused** unless every matrix case has a disposition (AC4).
 - Register `"contracts": "parrot.knowledge.contracts.cli"` in `cli._lazy_commands`.
 - Round-trip tests using click's `CliRunner` and a fake catalog (no Postgres).
 
@@ -126,7 +126,10 @@ import click
 from parrot.knowledge.contracts.pilot import CaseDisposition, CaseMatrix, PilotSignoff
 
 logger = logging.getLogger(__name__)
-STATE_DIR = Path("sdd/state/FEAT-815")
+# Private outputs live under the PRIMARY checkout, resolved from the Git common directory.
+from parrot.sdd.scripts.worktree_environment import research_root
+
+STATE_DIR = research_root(Path.cwd()) / "FEAT-815"
 DISPOSITIONS = STATE_DIR / "pilot-dispositions.json"
 SIGNOFF = STATE_DIR / "pilot-signoff.json"
 

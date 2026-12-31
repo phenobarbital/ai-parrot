@@ -19,6 +19,7 @@ GATES_1_8_0 = frozenset(
 )
 ALL_OPEN = GATES_1_8_0 | {ix.MAP_PARITY, ix.REPORT_PARITY, ix.DASHBOARD_PARITY}
 RELEASE_1_9_0 = ALL_OPEN | {"thermometer-targets", "category-tiles"}
+RELEASE_1_10_0 = RELEASE_1_9_0 | {"section-cards", "head-icon", "head-meta", "ledger-share-total", "split-click"}
 
 
 @pytest.fixture
@@ -69,7 +70,7 @@ def test_closed_artifact_is_byte_identical(gates):
     from pathlib import Path
 
     spec_dir = Path(ix.__file__).resolve().parent / "spec"
-    gates(*RELEASE_1_9_0)  # the committed 1.9.0 artifact is the all-open render
+    gates(*RELEASE_1_10_0)  # the committed 1.10.0 artifact is the all-open render
     artifact, lock = export.render_artifact()
     assert artifact == (spec_dir / "parrot_catalog.json").read_text(encoding="utf-8")
     assert lock == (spec_dir / "version.lock").read_text(encoding="utf-8")

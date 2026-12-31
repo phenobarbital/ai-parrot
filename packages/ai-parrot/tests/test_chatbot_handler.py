@@ -7,10 +7,18 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_auth.abac.policies.abstract import PolicyEffect
+from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+from navigator_auth.conf import AUTH_MECHANISM_KEY, AUTH_SESSION_OBJECT
+from navigator_session.conf import SESSION_OBJECT
 
 # ---------------------------------------------------------------------------
 # Fix aiohttp's read-only ``request`` property so that
@@ -193,6 +201,31 @@ class FakeBotManager:
 # ---------------------------------------------------------------------------
 
 
+def _authorized_request(match_info: dict, manager: FakeBotManager):
+    """A validated Navigator session and a real PDP granting ``agent:list`` on every agent."""
+    app = web.Application()
+    app["bot_manager"] = manager
+    evaluator = PolicyEvaluator()
+    evaluator.load_policies(
+        [
+            ResourcePolicy(
+                name="allow_staff_listing",
+                effect=PolicyEffect.ALLOW,
+                resources=["agent:*"],
+                actions=["agent:list"],
+                subjects={"groups": ["staff"]},
+            )
+        ]
+    )
+    app["abac"] = SimpleNamespace(evaluator=evaluator)
+    request = make_mocked_request("GET", "/api/v1/bots", app=app, match_info=match_info)
+    request["authenticated"] = True
+    request[AUTH_MECHANISM_KEY] = "cookie"
+    userinfo = {"user_id": "u1", "username": "u1", "programs": ["acme"], "groups": ["staff"]}
+    request[SESSION_OBJECT] = {"user_id": "u1", AUTH_SESSION_OBJECT: userinfo}
+    return request
+
+
 def _make_handler(
     *,
     match_info: dict | None = None,
@@ -205,10 +238,7 @@ def _make_handler(
 
     mgr = manager or FakeBotManager()
 
-    request = MagicMock()
-    request.match_info = match_info or {}
-    request.app = {"bot_manager": mgr}
-    request.method = "GET"
+    request = _authorized_request(match_info or {}, mgr)
 
     # query_parameters used by BaseView
     handler = ChatbotHandler.__new__(ChatbotHandler)

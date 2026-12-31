@@ -6,14 +6,13 @@ title: "Fully offline local agent with LanceDB (FEAT 542)"
 
 ## What "offline" means here
 
-**Storage locality is not offline.** A local LanceDB directory needs no
-network at all for connect/ingest/vector/FTS/hybrid — this was proven
-directly against the real SDK in `sdd/state/FEAT-542/lancedb-sdk-contract.md`
-(TASK-3057's gate) and re-proven at the store level in
-`test_offline_storage_path_denies_sockets`
-(`packages/ai-parrot-embeddings/tests/test_lancedb_sdk_contract.py`). But a
-local directory alone would still dial out for embeddings and for LLM
-completions if either pointed at a remote provider.
+**Offline storage.** TASK-3057's real SDK probe used a local directory with
+`lancedb==0.38.0` and the project's `pyarrow>=25.0` constraint. With outbound
+socket connections denied, the probe connected, created a table, ingested a row,
+built an FTS index, and returned results from vector, FTS, and hybrid queries.
+The tracked `test_offline_storage_path_denies_sockets` probe lives in
+`packages/ai-parrot-embeddings/tests/test_lancedb_sdk_contract.py`.
+A remote embedding or LLM provider still needs network access even with local storage.
 
 This profile (`examples/lancedb_local_agent.py`) is offline because **both
 the embedding model and the LLM are local and provisioned in advance** —

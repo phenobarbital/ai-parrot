@@ -302,17 +302,24 @@ class TestFixTwins:
             assert "--lane" in content, path
 
     def test_all_twins_require_resolved_by_on_close(self):
+        """FEAT-1031: closure is asserted, prepared and confirmed; an opened PR never closes."""
         for path in self.ALL:
             content = read_workflow_file(path)
-            assert "ledger close" in content, path
-            assert "--resolved-by" in content, path
-            assert "two keys" in content, path
+            for action in ("record-resolution", "plan", "prepare", "confirm"):
+                assert f"--action {action}" in content, (path, action)
+            assert "resolved_by" in content, path
+            assert "An opened PR never closes an issue" in content, path
+            assert "ledger close" not in content, path
 
     def test_all_twins_release_unfixed_issues(self):
         for path in self.ALL:
             content = read_workflow_file(path)
-            assert "ledger unclaim" in content, path
-            assert "ledger claim" in content, path
+            assert "--action release-claim" in content, path
+            assert "--owner-binding" in content, path
+            assert "--action claim" in content, path
+            assert "--action bind-claim" in content, path
+            assert "adopt-worker" in content, path
+            assert "wikitoolkit ledger unclaim" not in content, path
 
     def test_all_twins_require_a_pr_on_the_fast_lane(self):
         for path in self.ALL:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from typing import Any, AsyncIterator, List
 
 import pytest
@@ -16,6 +15,8 @@ from parrot.handlers.stream import StreamHandler
 from parrot.models.basic import CompletionUsage
 from parrot.models.responses import AIMessage
 from parrot.tools.abstract import AbstractTool, ToolResult
+
+from ..conftest import navigator_middleware, navigator_pdp
 
 pytestmark = pytest.mark.asyncio
 
@@ -93,13 +94,6 @@ class _BotManager:
         return None
 
 
-@web.middleware
-async def _identity_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
-    """Attach the authenticated caller expected by stream request preparation."""
-    request.user = SimpleNamespace(id="tool-test-user")
-    return await handler(request)
-
-
 def _parse_frames(body: str) -> List[Any]:
     """Return the decoded `data:` payloads in order ('[DONE]' kept as a string)."""
     out: List[Any] = []
@@ -112,7 +106,8 @@ def _parse_frames(body: str) -> List[Any]:
 
 @pytest.fixture
 async def client():
-    app = web.Application(middlewares=[_identity_middleware])
+    app = web.Application(middlewares=[navigator_middleware("tool-test-user")])
+    app["abac"] = navigator_pdp()
     app["bot_manager"] = _BotManager(
         {
             "a": _FakeBot("a"),

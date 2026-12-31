@@ -18,6 +18,7 @@ from ..scheduler.base import (
     TargetMissingError,
 )
 from ..scheduler.sanitize import SchedulerConfigError
+from .crew._tenancy import resolve_session_tenant
 
 _POST_REQUIRED = frozenset({"target_kind", "target_name", "schedule_type", "schedule_config"})
 _POST_OPTIONAL = (
@@ -115,6 +116,11 @@ class SchedulerJobsHandler(_SchedulerErrorMixin, BaseView):
             raise RuntimeError("scheduler_manager is not configured in app")
         return manager
 
+    async def _check_tenant(self, tenant: str | None) -> None:
+        """Raise ``web.HTTPBadRequest``/``web.HTTPForbidden`` unless ``tenant`` is unset or the caller's own."""
+        if tenant:
+            await resolve_session_tenant(self.request, declared=tenant)
+
     async def get(self) -> web.Response:
         schedule_id = self.request.match_info.get("schedule_id")
         try:
@@ -138,6 +144,7 @@ class SchedulerJobsHandler(_SchedulerErrorMixin, BaseView):
             unknown = sorted(set(data) - _POST_FIELDS)
             if unknown:
                 return self._error_response(f"unknown field: {unknown[0]}", status=400)
+            await self._check_tenant(data.get("tenant"))
             schedule = await self.manager.add_schedule(
                 data["target_kind"],
                 data["target_name"],
@@ -149,6 +156,8 @@ class SchedulerJobsHandler(_SchedulerErrorMixin, BaseView):
                 {"status": "success", "schedule": self.manager._serialize_job(schedule, source=schedule.backend)},
                 status=201,
             )  # pylint: disable=protected-access
+        except web.HTTPException:
+            raise
         except KeyError as exc:
             return self._error_response(f"Missing required field: {exc.args[0]}", status=400)
         except Exception as exc:  # pylint: disable=broad-except
@@ -174,10 +183,14 @@ class SchedulerJobsHandler(_SchedulerErrorMixin, BaseView):
                 # execution WITHOUT touching schedule_config/enabled/trigger.
                 schedule = await self.manager.run_schedule_now(schedule_id)
             else:
+                await self._check_tenant(payload.get("tenant"))
+                await self._check_tenant((await self.manager.get_schedule(schedule_id)).tenant)
                 schedule = await self.manager.update_schedule(schedule_id, payload)
             return self.json_response(
                 {"status": "success", "schedule": self.manager._serialize_job(schedule, source=schedule.backend)}
             )  # pylint: disable=protected-access
+        except web.HTTPException:
+            raise
         except Exception as exc:  # pylint: disable=broad-except
             return self._map_error(exc)
 

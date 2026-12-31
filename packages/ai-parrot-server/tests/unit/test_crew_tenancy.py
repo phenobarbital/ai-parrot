@@ -7,10 +7,11 @@ from aiohttp.test_utils import make_mocked_request
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from parrot import conf
 from parrot.handlers.crew._tenancy import resolve_session_tenant
+from parrot.handlers.scope import RequestScope
 
 
 def _make_request(userinfo=None):
-    req = make_mocked_request("GET", "/api/v1/crew")
+    req = make_mocked_request("GET", "/api/v1/crew", app=web.Application())
     req.session = {AUTH_SESSION_OBJECT: userinfo} if userinfo is not None else {}
     return req
 
@@ -82,7 +83,7 @@ class TestResolveSessionTenant:
             await resolve_session_tenant(request, declared="other-tenant")
 
     async def test_no_session_falls_back_to_legacy_global(self, monkeypatch):
-        request = make_mocked_request("GET", "/api/v1/crew")
+        request = make_mocked_request("GET", "/api/v1/crew", app=web.Application())
 
         async def _fake_get_session(req):
             return None
@@ -94,3 +95,40 @@ class TestResolveSessionTenant:
         tenant = await resolve_session_tenant(request)
 
         assert tenant == "global"
+
+
+class TestInstalledResolver:
+    @staticmethod
+    def _request(result):
+        """A session with programs, on a host whose resolver returns or raises ``result``."""
+
+        class _Resolver:
+            async def resolve(self, request):
+                if isinstance(result, Exception):
+                    raise result
+                return RequestScope("alice", result, frozenset())
+
+        app = web.Application()
+        app["scope_resolver"] = _Resolver()
+        request = make_mocked_request("GET", "/api/v1/crew", app=app)
+        request.session = {AUTH_SESSION_OBJECT: {"tenant_id": "claim", "programs": ["first", "active"]}}
+        return request
+
+    async def test_resolver_tenant_wins(self):
+        assert await resolve_session_tenant(self._request("active")) == "active"
+
+    async def test_no_tenant_is_403_even_in_legacy_mode(self):
+        with pytest.raises(web.HTTPForbidden):
+            await resolve_session_tenant(self._request(None))
+
+    async def test_declared_mismatch_400(self):
+        with pytest.raises(web.HTTPBadRequest):
+            await resolve_session_tenant(self._request("active"), declared="first")
+
+    async def test_resolver_denial_passes_through(self):
+        with pytest.raises(web.HTTPForbidden):
+            await resolve_session_tenant(self._request(web.HTTPForbidden()))
+
+    async def test_resolver_failure_is_503(self):
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await resolve_session_tenant(self._request(RuntimeError("down")))

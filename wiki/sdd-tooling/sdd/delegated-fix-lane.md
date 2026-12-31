@@ -15,6 +15,101 @@ Now both commands stop at the plan. They write the brief, start a detached `sdd-
 builds the fix in its sandbox through its `sdd-coder` seats, and `/sdd-done` closes the ledger issues: a
 brief's issues only once the fix has merged. The invoking session only researches, claims and hands off.
 
+Claims are bound to an issue lifecycle revision and execution key, with host, boot, process-start and optional tmux
+pane identity. `launch_pending` protects an attempted handoff; after successful handoff the claim stays with the
+worker. The execution key is the index `feature_id`: `BRIEF-<KEY>`, `inline:<run_id>`, or `FEAT-<NNN>` for an
+SDD-lane group (bound under the session actor first, then renamed by the same supervisor). Closeout refuses a claim
+bound to any other key. Outside the host's initial PID namespace the audit cannot establish inactivity.
+
+Only the original launching session can change `launch_pending` to `handed_off`. If the owner starts a worker
+from another shell after a failed launch, the audit still reports `handoff_pending`. Once the launcher is gone,
+`release-claim --reviewed-orphan` can release the claim even while that worker runs. Check `tmux ls` on the
+launch host before starting a replacement or considering release. Keep the claim if the worker is running or
+its status is uncertain.
+
+An unreadable binding leaves the claim ineligible for release. If a pending closure covers that revision,
+the audit reports `closure_pending` with the binding error and the operation ID. An unreadable closure operation
+blocks release across all claims.
+Feature, brief and inline flows use the same explicit assertion, evidence, integration and guarded release
+rules. An actor string alone is not release authority.
+
+## Public API
+
+- [`ClaimBinding`, `ClaimAudit` and `IssueExpectation`](ref:parrot.knowledge.wiki.ledger.resolution_models) — revision-bound ownership and observations.
+- [`bind_claim`, `audit_claims` and `release_claim`](ref:parrot.sdd.scripts.issue_claims) — host binding, audit and guarded recovery.
+- [`ClosureStore`](ref:parrot.knowledge.wiki.ledger.closure_store) and [`confirm_closure`](ref:parrot.sdd.scripts.issue_closure) — durable handoff to closure.
+- [`collect_resolution_plan`](ref:parrot.sdd.scripts.close_resolved_issues) — per-issue closure candidates.
+
+## Configuration & Parameters
+
+The host CLI has ten actions: `plan`, `record-resolution`, `prepare`, `confirm`, `retry`, `supersede`, `status`,
+`bind-claim`, `audit-claims` and `release-claim`. Action-specific flags are validated; `--dry-run` is supported for
+mutations, while `status` and `audit-claims` are read-only. Results are JSON: exit 0 means success, 2 invalid input,
+3 conflict or blocked, and 4 pending. Bindings must be regular JSON files at most 2 MiB. Release reasons must be
+nonempty, trimmed and at most 4096 characters.
+
+## Usage Examples
+
+Claim on the host with `--action claim`: it claims the issue and writes the first binding together.
+A claim made in any other way stays unbound, and only a reviewed release can free it.
+
+```bash
+parrot sdd closeout resolve-issues --action claim --root "$MAIN_ROOT" --issue "$ISSUE" --actor "$ACTOR" --execution-key "$EXECUTION_KEY" --supervisor-pid "$SUPERVISOR_PID" --binding-file "$BINDING"
+```
+
+`claim` is refused in a worker sandbox (exit 2). `--binding-file` must name a new file (exit 2 otherwise). When
+`--supervisor-pid` is not the calling process or one of its live ancestors, the claim is refused with exit 3 before
+the issue is claimed. An issue that is not open gives exit 3, and the new binding file is removed. If writing the
+first binding fails after the claim, the issue stays claimed and unbound, and the error names the revision. That
+claim can then be freed only by `release-claim --reviewed-orphan`, after a human review.
+
+### Adopting a manual worker
+
+`adopt-worker` records a live tmux worker against a claim whose launch failed, so the claim moves from
+`launch_pending` to `handed_off` and is no longer `handoff_pending`. It takes `--root`, `--issue`,
+`--expected-revision`, `--tmux-session` and `--reason`:
+
+```bash
+parrot sdd closeout resolve-issues --action adopt-worker --root "$MAIN_ROOT" --issue "$ISSUE" --expected-revision "$REVISION" --tmux-session "$SESSION" --reason "<reason>"
+```
+
+It refuses, with exit 3, when:
+
+- the issue is no longer claimed, or its current revision is not `--expected-revision`;
+- the claim has no binding file, or its binding is no longer `launch_pending`;
+- the recorded launcher is still live and the calling process is not its supervisor;
+- `--tmux-session` is not a live worker session of this repository, or it did not start in a registered worktree;
+- the worktree name does not match the execution key: `feat-<FEAT-ID>-…` for `FEAT-<NNN>`, or `fix-<KEY>-…` or
+  `hotfix-<KEY>-…` for `BRIEF-<KEY>`;
+- the session's pane is dead, or the pane's worktree changed during verification, or the pane's process start or
+  boot identity cannot be read.
+
+It refuses with exit 2 in a worker sandbox, and for an invalid `--reason` (nonempty, trimmed, at most 4096
+characters). On success it writes the pane, process and host identity into the binding and exits 0 with
+`status: adopted`. The claim then stays with the worker. `--dry-run` only reports `would-adopt`; it runs none of
+the checks above.
+
+The binding is the evidence: adoption never proves the worker is healthy, so check `tmux ls` on the launch host.
+Adopt the session when it is running. Do not release the claim while it is running or its status is uncertain.
+
+### Binding updates and release
+
+`bind-claim` only updates a binding that already exists. It refuses a claim that has no binding (`only --action
+claim writes the first one`) and any replacement of a binding whose owner may still be live. The invoking verified
+supervisor can voluntarily withdraw its own running claim before handoff using the saved binding and the current
+lifecycle revision:
+
+```bash
+parrot sdd closeout resolve-issues --action release-claim --root "$MAIN_ROOT" --issue "$ISSUE" --expected-revision "$REVISION" --reason "cancelled" --owner-binding "$BINDING"
+parrot sdd closeout resolve-issues --action audit-claims --root "$MAIN_ROOT"
+```
+
+For separate recovery, omit `--owner-binding` only after audit positively identifies an inactive owner. Unknown
+activity does not establish inactivity. Only a human operator may request `--reviewed-orphan` after checking
+the worker. It cannot be combined with `--owner-binding` or override an observed active owner, changed revision
+or pending closure. For example, a prepared closure causes `closure_pending` (exit 3):
+resolve or review/supersede that operation first, then audit and retry with the current revision.
+
 ## How it works
 
 **`/sdd-brief`.** Step 12 launches the worker unless `--inline` is given:
@@ -72,19 +167,10 @@ The orchestrator is Sonnet in both profiles. The profile changes the review dept
 A delegated issue stays claimed for the whole hand-off. `/sdd-fix` reports it as
 `handed off to /sdd-done <KEY|FEAT-ID> (tmux: <session>)` and never closes it.
 
-For a brief (the delegated Fast lane and `/sdd-brief`), `/sdd-done <KEY>` closes it in two parts:
-
-1. Before any push it runs `parrot sdd closeout resolve-issues … --dry-run` over the per-brief index, with the
-   brief's `claim_actor`. This checks the two keys for every issue the brief's tasks cite, while the diff against
-   the base is still there. It keeps the `would-close` ids and unclaims each `skipped` id with the same actor.
-2. After a confirmed merge it closes each kept id with
-   `wikitoolkit ledger close <id> … --resolved-by commit:<merge-sha> --actor <claim_actor>`. When it only opens a
-   PR, it prints one such command per id and closes nothing.
-
-A delegated SDD-lane feature is different: `/sdd-done <FEAT-ID>` closes the issues its verified tasks resolve
-during its own closeout, before it pushes, as it did before FEAT-965.
-
-A brief without `claim_actor` (written before FEAT-965) closes with `agent:sdd-brief`, as before.
+For brief and feature lanes, `/sdd-done` plans, records explicit assertions and prepares validated evidence before
+push. Confirmation closes eligible issues only after integration is proved. An opened PR remains pending; host
+retry resumes the durable operation. Excluded claims are individually handed off, released under the guard, or
+reported as blockers. A claimed issue without a binding for the index feature key is refused, including legacy claims.
 
 ## Escapes and fallbacks
 
@@ -96,11 +182,16 @@ A brief without `claim_actor` (written before FEAT-965) closes with `agent:sdd-b
 - **Any other launch failure.** The brief and the claim are kept, the exact launch command is printed for the
   owner, and the group is reported as `launch pending`. The launch is never retried in a loop, and a second
   worker is never started for the same key.
-- **A worker that dies.** Its issues stay claimed. Release them with
-  `wikitoolkit ledger unclaim <id> --reason "<why>" --actor <claim_actor>`, or run the same launch command again to
-  start a new worker. While a session for the key is alive, that command reports it and starts nothing.
+- **A worker that dies.** Its issues stay claimed. Audit on the host and use guarded recovery only when authorized;
+  a process observation that is unknown does not establish that the worker died.
 - **Protected files.** Coder seats cannot change agent, command, skill, hook or settings files. A fix that needs
   one of them has to be applied from a host session.
+
+## Gotchas
+
+Partial or deferred assertions do not close issues. A stale revision or unknown owner blocks recovery; a pending
+closure also blocks release. Event delivery may remain pending after local closure, and Jira is advisory. Coordinate
+upgrades across hosts sharing a ledger: older versions may bypass guards, and there is no distributed lease or TTL.
 
 ## Related
 

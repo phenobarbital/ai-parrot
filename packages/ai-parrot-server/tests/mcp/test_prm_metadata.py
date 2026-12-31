@@ -2,10 +2,18 @@
 (FEAT-477, TASK-2608).
 """
 
+from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from parrot.mcp.config import AuthMethod, MCPServerConfig
+from navigator_auth import conf as auth_conf
+from navigator_auth.exclusions import is_excluded
+from parrot.handlers.navigator_access import guard_navigator_credentials
+from parrot.mcp.agent_mount import AgentMCPMount
+from parrot.mcp.config import AgentMCPMountConfig, AuthMethod, MCPServerConfig
 from parrot.mcp.oauth_server import (
     WELL_KNOWN_PRM_PATH,
     ExternalOAuthValidator,
@@ -54,6 +62,78 @@ async def client_no_scopes():
 
 
 class TestPRM:
+    @pytest.mark.parametrize("auth_method", [AuthMethod.BEARER, AuthMethod.OAUTH2_EXTERNAL])
+    async def test_mount_metadata_registration(self, auth_method: AuthMethod, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Follow mount-specific challenges from the outer middleware and the transport."""
+        issuer = "https://identity.example/issuer"
+        monkeypatch.setattr(auth_conf, "AUTH_ISSUER_URL", issuer)
+        monkeypatch.setattr(auth_conf, "AUTH_TOKEN_ISSUER", "urn:navigator:jwt")
+        config = MCPServerConfig(
+            auth_method=auth_method,
+            oauth2_issuer_url=issuer if auth_method == AuthMethod.OAUTH2_EXTERNAL else None,
+            oauth2_introspection_endpoint=f"{issuer}/introspect",
+            oauth_scope=["read", "write"],
+        )
+        upstream_challenges = [
+            ("WWW-Authenticate", 'Basic realm="navigator"'),
+            (
+                "WWW-Authenticate",
+                'Bearer error="invalid_token", resource_metadata="https://identity.example/old", '
+                'Digest realm="one,two"',
+            ),
+        ]
+
+        @web.middleware
+        async def navigator_boundary(
+            request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+        ) -> web.StreamResponse:
+            """Model the returned and raised 401s from the downstream authentication boundary."""
+            if is_excluded(request) or request.method == "DELETE":
+                return await handler(request)
+            if request.method == "GET":
+                raise web.HTTPUnauthorized(text="Navigator rejected the request", headers=upstream_challenges)
+            return web.json_response({"error": "invalid_token"}, status=401, headers=upstream_challenges)
+
+        app = web.Application(middlewares=[guard_navigator_credentials, navigator_boundary])
+        mount_config = AgentMCPMountConfig(
+            agents=["finance"], resource_server_url="https://public.example/edge/mcp", aggregate_enabled=True
+        )
+        AgentMCPMount(
+            SimpleNamespace(get_bots=lambda: {"finance": SimpleNamespace()}), mount_config, auth_template=config
+        ).setup(app)
+        untrusted_headers = {"Host": "untrusted.example", "X-Forwarded-Host": "also-untrusted.example"}
+
+        async with TestClient(TestServer(app)) as client:
+            for path in ("/mcp/agents/finance", "/mcp"):
+                url = f"https://public.example/edge{path}{WELL_KNOWN_PRM_PATH}"
+                link = f'resource_metadata="{url}"'
+                for method in ("GET", "POST", "DELETE"):
+                    rejected = await client.request(method, path, headers=untrusted_headers)
+                    assert rejected.status == 401
+                    challenges = rejected.headers.getall("WWW-Authenticate")
+                    linked = next(challenge for challenge in challenges if link in challenge)
+                    assert "https://identity.example/old" not in linked
+                    if method != "DELETE":
+                        assert 'Basic realm="navigator"' in challenges
+                        assert 'error="invalid_token"' in linked
+                        assert 'Digest realm="one,two"' in linked
+                    if method == "GET":
+                        assert await rejected.text() == "Navigator rejected the request"
+                    elif method == "POST":
+                        assert await rejected.json() == {"error": "invalid_token"}
+
+                # The local test client sits behind the proxy, which removes /edge.
+                advertised = linked.split('resource_metadata="', 1)[1].split('"', 1)[0]
+                metadata = await client.get(urlsplit(advertised).path.removeprefix("/edge"), headers=untrusted_headers)
+                assert metadata.status == 200
+                document = await metadata.json()
+                expected_resource = f"https://public.example/edge{path}"
+                if auth_method == AuthMethod.OAUTH2_EXTERNAL:
+                    expected_resource = mount_config.resource_server_url
+                assert document["resource"] == expected_resource
+                assert document["authorization_servers"] == [issuer]
+                assert document["scopes_supported"] == ["read", "write"]
+
     async def test_prm_document_shape(self, client):
         r = await client.get("/mcp/.well-known/oauth-protected-resource")
         assert r.status == 200

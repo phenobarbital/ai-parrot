@@ -29,7 +29,7 @@ from parrot.outputs.a2ui.models import CreateSurface
 from parrot_tools.querysource import _qs
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("surface_authorization")]
 
 
 class _FakeConnCtx:

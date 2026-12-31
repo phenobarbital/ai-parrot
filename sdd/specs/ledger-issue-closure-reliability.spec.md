@@ -97,6 +97,14 @@ guarded `issue.closed`. Retry can run from the primary checkout after the origin
    changes may use an explicit reviewed documentation check. No-tests, unavailable and all-cached execution
    cannot silently stand in for testing executable changes. Existing baseline-red semantics stay authoritative.
    Later bookkeeping-only index/task commits may advance HEAD when every checked source/test blob is unchanged.
+   **Verdict artifact (owner decision, 2026-12-30).** The host closeout step that runs validation writes the
+   verdict and the tested commit into one file: read HEAD, run the existing selector with `--verdict --fresh`,
+   require an unchanged HEAD and no tracked modification, then write
+   `{"schema_version": 1, "head_sha": <HEAD>, "verdict": <selector verdict JSON>}`. `ClosureValidation.artifacts`
+   holds exactly one reference to it, with `media_type` `application/vnd.parrot.closure-verdict+json`,
+   a worktree-relative `relative_path`, and its size and SHA-256. Validation rejects a missing or repeated
+   reference, a hash or size mismatch, and a `head_sha` or verdict that differs from the `ClosureValidation`.
+   A documentation-only check has `verdict: null` and needs no verdict artifact.
 7. Copy the required evidence into the durable operation before acknowledging preparation; `/tmp` paths and
    a `verification` string alone cannot become the sole surviving evidence. The commit/tree manifest includes
    file modes and absence for deletions; include both paths of a rename. Reject symlink/path traversal in inputs.
@@ -141,7 +149,12 @@ outside linked worktrees. It is not `outbox/pending`: that outbox carries alread
 
 `operation_id` is the SHA-256 of canonical immutable inputs, excluding clocks, retry counters and the eventual
 PR number. Inputs include repository identity, feature/brief key, base branch, base/head SHA, sorted assertions,
-expected lifecycle revisions and evidence hashes. Repeated preparation of identical input returns the same
+expected lifecycle revisions and evidence hashes. **Repository identity (owner decision, 2026-12-30)** is the
+symlink-resolved absolute path of `git rev-parse --path-format=absolute --git-common-dir`, so all linked worktrees
+share it; a moved clone gets a new identity and its older operations are rejected. Planning records it,
+`prepare` requires it to match the supplied repository, and confirm/retry require it to match the repository
+they run in. `load` has no repository argument: it verifies that the stored identity is covered by the
+operation ID. Repeated preparation of identical input returns the same
 operation. Changed HEAD/evidence/ownership creates a new operation; supersession is recorded explicitly and
 never silently erases the older pending operation. Retrying an older operation cannot bypass its expectation.
 
@@ -245,11 +258,24 @@ parrot sdd closeout resolve-issues --action record-resolution --worktree PATH --
 parrot sdd closeout resolve-issues --action prepare --worktree PATH --index PATH --base REF --validation-file JSON
 parrot sdd closeout resolve-issues --action confirm --root PATH --operation ID [--pr NUMBER]
 parrot sdd closeout resolve-issues --action retry --root PATH [--operation ID]
+parrot sdd closeout resolve-issues --action supersede --root PATH --operation ID --reason TEXT [--pr NUMBER]
 parrot sdd closeout resolve-issues --action status --root PATH
 parrot sdd closeout resolve-issues --action bind-claim --root PATH --binding-file JSON
 parrot sdd closeout resolve-issues --action audit-claims --root PATH
 parrot sdd closeout resolve-issues --action release-claim --root PATH --issue ID --expected-revision EVENT --reason TEXT [--reviewed-orphan | --owner-binding FILE]
 ```
+
+**Added after code review (issue:916fadcfe056, issue:d992b81fbdd3).** `supersede` is a host-only tenth action
+that retires a `prepared` or `pending_merge` operation that will never merge, records the reason and is terminal;
+it fetches the intended base first and refuses when the head (or the PR given with `--pr`) is merged, when the base
+already holds every checked file, or when the remote cannot be read. It cannot detect a squash merge whose files
+changed again if no PR number is known. No workflow runs it automatically. A pending operation holds a claim only
+for the exact lifecycle revision in its expectations. Preparation takes a claimed issue only with a claim binding
+for that revision whose `execution_key` is the index `feature_id`; a `claim_actor`, when present, must also match
+but is not proof on its own. An SDD-lane group binds with its session actor and the same supervisor then renames the running binding to
+`FEAT-<NNN>`. `prepare` exits 3 and lists `unowned_claims` when any claim is left out for ownership (an unreadable claim record counts, as `claim_unverifiable`). A
+`launch_pending` binding is released only with `--reviewed-orphan` when its supervisor is not seen alive, and no
+owner is reported inactive from outside the initial PID namespace.
 
 All actions produce one JSON report. Mutation actions accept `--dry-run`, which performs no writes, fetches,
 pins, claims, Jira updates or outbox delivery; unavailable local proof is reported, not manufactured.
@@ -1038,3 +1064,4 @@ the necessity ladder were checked in this authoring session.
 | 0.1 | 2026-12-15 | Jesus Lara / Codex | Initial draft from the 24-claim reconciliation and accepted full scope |
 | 0.2 | 2026-12-30 | Jesus Lara / Claude | Review against current `dev`: criterion IDs in the FEAT-1093 format (statements unchanged), host-applied `.claude/` edits, four document-contract tests added to M6 and the Validation Contract |
 | 0.3 | 2026-12-30 | Jesus Lara / Codex | Align the ladder, anchors and validation with dev. Define signed evidence, the inline index and voluntary owner withdrawal. Clarify AC19 and AC20 while retaining all 24 IDs. |
+| 0.4 | 2026-12-30 | Jesus Lara / Claude | §2: define the verdict artifact that binds validation to its commit, and define repository identity as the shared Git directory path. §5 unchanged. |

@@ -172,11 +172,19 @@ The proposal flow:
 
 1. Resolves the source from Jira, inline text, or a file.
 2. Runs wiki-first and codebase research.
-3. Persists findings under `sdd/state/<FEAT-ID>/`.
+3. Persists findings under `.parrot/research/<FEAT-ID>/`.
 4. Produces `sdd/proposals/<slug>.proposal.md`.
 5. Recommends the next step, usually `$sdd-spec`.
 
 Use `--resume FEAT-NNN` to continue a previously interrupted proposal run.
+
+The primary checkout holds private evidence in `.parrot/research/`.
+Resume proposals from `<FEAT-ID>/state.json` there. Keep each intake, design,
+brief and unscoped expert run under `.intake/`, `.design_research/`, `.brief/`
+and `.contributions/<doc-slug>/` respectively. The daily hook prunes only stale
+direct children of `.intake/` after 10 days. Operators clean other runs and the
+current checkout’s disposable `artifacts/private/<run-id>/`. Neither location goes
+into Git, logs or CI uploads. Publish sanitized documents and applicable Jira intents.
 
 ## Start From A Feature Idea
 
@@ -380,7 +388,7 @@ not propagate the hotfix to `staging` and `dev`.
 |---|---|
 | Brainstorms | `sdd/proposals/<slug>.brainstorm.md` |
 | Proposals | `sdd/proposals/<slug>.proposal.md` |
-| Proposal research state | `sdd/state/<FEAT-ID>/` |
+| Proposal research state | `.parrot/research/<FEAT-ID>/` |
 | Specs | `sdd/specs/<slug>.spec.md` |
 | Active tasks | `sdd/tasks/active/TASK-NNN-<slug>.md` |
 | Completed tasks | `sdd/tasks/completed/TASK-NNN-<slug>.md` |

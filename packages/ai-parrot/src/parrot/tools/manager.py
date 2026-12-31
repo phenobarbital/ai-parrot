@@ -1,8 +1,9 @@
 from __future__ import annotations
 from typing import Dict, List, Any, Mapping, Optional, Set, Union, Callable, TYPE_CHECKING
-from collections.abc import Generator
+from collections.abc import Awaitable, Generator
 import asyncio
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import logging
 import time
@@ -64,6 +65,108 @@ class ToolNameCollisionError(ValueError):
     tools fall back to the previous warn-and-skip behaviour to avoid
     breaking untouched toolkits during the migration.
     """
+
+
+@dataclass(slots=True)
+class _TurnOutcome:
+    """Share a refusal across nested dispatch scopes and child tasks of one turn."""
+
+    denied: bool = False
+
+
+@dataclass(slots=True)
+class _DispatchBinding:
+    """Mandatory identity and check of one protected turn (FEAT-1089).
+
+    A task started inside the turn keeps a copy of the ContextVar, so leaving the
+    turn flips ``active`` on the shared object: that task is then denied instead of
+    running unprotected.
+    """
+
+    context: "PermissionContext"
+    check: Callable[[str], Awaitable[None]]
+    active: bool = True
+    outcome: _TurnOutcome = field(default_factory=_TurnOutcome)
+
+    async def authorize(self, tool_name: str, permission_context: Optional["PermissionContext"]) -> "PermissionContext":
+        """Run the mandatory check and return the identity the dispatch must use.
+
+        Args:
+            tool_name: Effective name of the tool about to be dispatched.
+            permission_context: Context the caller asked to run as, if any.
+
+        Returns:
+            The bound context, which replaces the caller's one.
+
+        Raises:
+            PermissionError: The turn already ended, or the caller's context names
+                another user or tenant.
+            Exception: Whatever ``check`` raises to deny the call.
+        """
+        if not self.active:
+            self.outcome.denied = True
+            raise PermissionError("Protected turn has ended; tool dispatch denied")
+        if permission_context is not None and (
+            permission_context.user_id != self.context.user_id or permission_context.tenant_id != self.context.tenant_id
+        ):
+            self.outcome.denied = True
+            raise PermissionError("Permission context does not match the protected turn identity")
+        try:
+            await self.check(tool_name)
+        except Exception:
+            # Providers may consume the refusal and still return a partial or final answer.
+            self.outcome.denied = True
+            raise
+        if not self.active:
+            self.outcome.denied = True
+            raise PermissionError("Protected turn has ended; tool dispatch denied")
+        return self.context
+
+
+_protected_dispatch: ContextVar[Optional[_DispatchBinding]] = ContextVar("parrot_protected_dispatch", default=None)
+
+
+def protected_turn_denied() -> bool:
+    """Return whether a tool was refused in this protected turn, including in a child task."""
+    binding = _protected_dispatch.get()
+    return binding is not None and binding.outcome.denied
+
+
+@contextmanager
+def _bound_dispatch(binding: _DispatchBinding) -> Generator[None, None, None]:
+    """Bind ``binding`` for this task, then invalidate it and restore the previous one."""
+    parent = _protected_dispatch.get()
+    if (
+        parent is not None
+        and parent.active
+        and (parent.context.user_id, parent.context.tenant_id) == (binding.context.user_id, binding.context.tenant_id)
+    ):
+        binding.outcome = parent.outcome
+    token = _protected_dispatch.set(binding)
+    try:
+        yield
+    finally:
+        binding.active = False
+        _protected_dispatch.reset(token)
+
+
+def protected_dispatch(
+    context: "PermissionContext", check: Callable[[str], Awaitable[None]]
+) -> AbstractContextManager[None]:
+    """Make a mandatory check apply to every ``ToolManager.execute_tool`` of this turn.
+
+    Inside the block, each dispatch of any manager in this task (and in tasks it
+    starts) runs as ``context`` and awaits ``check`` before its first effect. The
+    previous binding is restored on exit, including on errors and cancellation.
+
+    Args:
+        context: Server-resolved identity of the turn.
+        check: Receives the effective tool name and raises to deny the call.
+
+    Returns:
+        A synchronous context manager scoping the protection.
+    """
+    return _bound_dispatch(_DispatchBinding(context, check))
 
 
 def get_toolkit_owner(tool: Any) -> Optional["AbstractToolkit"]:
@@ -2051,9 +2154,11 @@ class ToolManager(MCPToolManagerMixin):
         """Execute a registered tool function.
 
         Public entry point. Behaviour is defined by
-        :meth:`_execute_tool_impl`; this wrapper only adds the optional
-        FEAT-538 observer, and is a direct pass-through when none is
-        installed.
+        :meth:`_execute_tool_impl`; this wrapper only resolves the ambient
+        context marker and adds the optional FEAT-538 observer, being a
+        direct pass-through when none is installed. Inside
+        :func:`protected_dispatch` the bound identity and check are enforced
+        on the effective tool name before any effect.
 
         The split exists so that dispatches which never reach a tool body
         — an unknown tool, a guardrail or grant denial, an authorization
@@ -2067,7 +2172,9 @@ class ToolManager(MCPToolManagerMixin):
             tool_name: Name of the tool to execute.
             parameters: Tool parameters/arguments.
             permission_context: Optional permission context (see
-                :meth:`_execute_tool_impl`).
+                :meth:`_execute_tool_impl`). Under
+                :func:`protected_dispatch`, ``None`` does not drop the bound
+                identity and another user or tenant is rejected.
             return_tool_result: Opt-in full-result mode (FEAT-536).
             request_tools: Optional request-local tools, which take
                 precedence over persistent registrations without modifying
@@ -2075,23 +2182,18 @@ class ToolManager(MCPToolManagerMixin):
 
         Returns:
             Exactly what :meth:`_execute_tool_impl` returns.
+
+        Raises:
+            PermissionError: A protected turn rejected the identity or has
+                already ended; the turn's check may raise its own exception.
         """
         if permission_context is AMBIENT_PERMISSION_CONTEXT:
             permission_context = ambient_permission_context()
         observer = self._invocation_observer
-        if observer is None:
-            return await self._execute_tool_impl(
-                tool_name,
-                parameters,
-                permission_context,
-                return_tool_result=return_tool_result,
-                request_tools=request_tools,
-            )
-
         # Per-dispatch, never instance state: two concurrent dispatches on
         # one manager (or on a clone sharing tool instances) must not see
         # each other's observation.
-        observation = _Observation()
+        observation = _Observation() if observer is not None else None
         try:
             result = await self._execute_tool_impl(
                 tool_name,
@@ -2104,10 +2206,14 @@ class ToolManager(MCPToolManagerMixin):
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # noqa: BLE001 — classify, then re-raise
-            if not observation.executed:
+            if observer is not None and observation is not None and not observation.executed:
                 await observer.not_executed(tool_name, exception=exc)
             raise
-        if not observation.executed:
+        if isinstance(result, ToolResult) and result.status == "forbidden":
+            binding = _protected_dispatch.get()
+            if binding is not None:
+                binding.outcome.denied = True
+        if observer is not None and observation is not None and not observation.executed:
             await observer.not_executed(tool_name, value=result)
         return result
 
@@ -2187,6 +2293,15 @@ class ToolManager(MCPToolManagerMixin):
         try:
             tool = resolved_tool
             tool_kind = "tool_definition" if isinstance(tool, ToolDefinition) else "abstract_tool"
+
+            # FEAT-1089: a protected turn is checked before anything else can have an
+            # effect (guardrails, grants, confirmation, the tool body).
+            binding = _protected_dispatch.get()
+            # The policy may name the tool or the registry alias used to call it: check both.
+            checked_names = tuple(dict.fromkeys((getattr(tool, "name", tool_name), tool_name)))
+            if binding is not None:
+                for checked_name in checked_names:
+                    permission_context = await binding.authorize(checked_name, permission_context)
 
             # === TOOL_CALL guardrail pipeline (FEAT-406) ===
             # Policy-based pre-execution denial (e.g. PBAC). Runs FIRST —
@@ -2277,6 +2392,10 @@ class ToolManager(MCPToolManagerMixin):
                     if confirm_decision.parameters is not None:
                         # Use the (possibly edited and re-validated) parameters
                         parameters = confirm_decision.parameters
+                    # The human wait may outlast the grant: check again before the body runs.
+                    if binding is not None:
+                        for checked_name in checked_names:
+                            await binding.authorize(checked_name, permission_context)
                 # === End confirmation guard ===
 
                 # === Manager-level Layer 2 resolver check (FEAT-474 G1/G3) ===
@@ -2443,6 +2562,11 @@ class ToolManager(MCPToolManagerMixin):
                 if refusal is not None:
                     return refusal
                 # === End confirmation guard ===
+
+                # A grant or confirmation wait may outlast the permission: check again before the body runs.
+                if binding is not None and (self._grant_guard is not None or self._confirmation_guard is not None):
+                    for checked_name in checked_names:
+                        await binding.authorize(checked_name, permission_context)
 
                 # FEAT-1036: authorized success reuse. The lookup runs only after the grant and
                 # confirmation guards above, and only when the Layer 2 resolver and the TOOL_OUTPUT

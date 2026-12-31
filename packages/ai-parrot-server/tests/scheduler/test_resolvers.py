@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from parrot.bots.base import BaseBot
 from parrot.scheduler.base import SchedulerManager, TargetRegistry
 from parrot.scheduler.manager import (
     AgentResolver,
@@ -16,6 +17,7 @@ from parrot.scheduler.manager import (
     ScheduleType,
     schedule,
     schedule_daily_report,
+    schedule_weekly_report,
 )
 from parrot.scheduler.models import FireContext, JobDefinition
 
@@ -136,6 +138,38 @@ async def test_crew_resolver_awaits_get_crew() -> None:
     assert await CrewResolver(TargetRegistry(), lambda: None).resolve("c") is None
 
 
+class TenantBotManager(StubBotManager):
+    """Keeps crews per tenant like ``BotManager``: no tenant means ``global``."""
+
+    async def get_crew(self, name: str, as_new: bool = False, tenant: str | None = None):
+        return self._crews.get((tenant or "global", name), (None, None))
+
+
+@pytest.mark.asyncio
+async def test_crew_resolver_uses_tenant() -> None:
+    crews = {
+        ("acme", "sales"): (object(), SimpleNamespace(crew_id="acme-1", tenant="acme")),
+        ("global", "sales"): (object(), SimpleNamespace(crew_id="global-1")),
+        ("acme", "private"): (object(), SimpleNamespace(crew_id="acme-2", tenant="acme")),
+    }
+    resolver = CrewResolver(TargetRegistry(), lambda: TenantBotManager(crews=crews))
+
+    acme = await resolver.resolve("sales", tenant="acme")
+    assert acme is crews[("acme", "sales")][0]
+    assert resolver.derive_target_id(acme) == "acme-1"
+    assert await resolver.resolve("sales") is crews[("global", "sales")][0]
+    assert await resolver.resolve("private") is None
+    assert await resolver.resolve("sales", tenant="other") is None
+
+
+@pytest.mark.asyncio
+async def test_crew_resolver_rejects_crew_of_another_tenant() -> None:
+    """The legacy Redis key resolves ``acme:sales`` for the default tenant; it must not run."""
+    acme = (object(), SimpleNamespace(crew_id="acme-1", tenant="acme"))
+    resolver = CrewResolver(TargetRegistry(), lambda: TenantBotManager(crews={("global", "acme:sales"): acme}))
+    assert await resolver.resolve("acme:sales") is None
+
+
 class Crew:
     async def run_flow(self, initial_task: str) -> None: ...
     async def run_loop(self, initial_task: str) -> None: ...
@@ -188,3 +222,43 @@ async def test_report_decorators_still_register(monkeypatch: pytest.MonkeyPatch)
     assert bot.daily._schedule_config == shared
     assert await manager._code_jobs["auto_sbot_daily"].method() == "daily"
     assert await manager._code_jobs["auto_sbot_poll"].method() == "polled"
+
+
+class ReportingBot(BaseBot):
+    """A real bot, so ``chatbot_id`` is auto-generated when none is given."""
+
+    agent_id = "team_reviewer"
+
+    @schedule_daily_report
+    async def daily(self) -> None: ...
+
+    @schedule_weekly_report
+    async def weekly(self) -> None: ...
+
+
+def _report_configs(bot: BaseBot) -> dict[str, dict]:
+    """Register ``bot`` and return the resolved timing per report method."""
+    manager = AgentSchedulerManager(registered_name=f"agent-{uuid.uuid4().hex}")
+    assert manager.register_bot_schedules(bot) == 2
+    return {record.method_name: record.schedule_config for record in manager._code_jobs.values()}
+
+
+@pytest.mark.asyncio
+async def test_report_env_without_explicit_chatbot_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEAM_REVIEWER_DAILY_REPORT", "09:30")
+    monkeypatch.setenv("TEAM_REVIEWER_WEEKLY_REPORT", "FRI 17:00")
+    bot = ReportingBot(name="Reviewer")
+    assert bot.chatbot_id and bot._chatbot_id_explicit is False
+
+    configs = _report_configs(bot)
+
+    assert configs["daily"] == {"hour": 9, "minute": 30}
+    assert configs["weekly"] == {"day_of_week": "fri", "hour": 17, "minute": 0}
+
+
+@pytest.mark.asyncio
+async def test_report_env_explicit_chatbot_id_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEAM_REVIEWER_DAILY_REPORT", "09:30")
+    monkeypatch.setenv("FIXED_ID_DAILY_REPORT", "11:45")
+    configs = _report_configs(ReportingBot(name="Reviewer", chatbot_id="fixed-id"))
+    assert configs["daily"] == {"hour": 11, "minute": 45}

@@ -9,11 +9,13 @@ Python/venv/parrot override variable unset. Helpers are never mocked.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -191,6 +193,97 @@ def _seed_worktree_brief_index(clone: Path) -> None:
     path = clone / f".parrot/worktrees/feat-{FEAT}-{SLUG}/sdd/briefs/{SLUG}.index.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+
+
+_INLINE_RUN = "79a31435-ff81-4129-8501-f11dee04f203"
+_ISSUE = "issue:aaaaaaaaaaaa"
+_EVENT = "bbbbbbbbbbbb"
+_OPERATION = "0" * 64
+_ACTOR = "agent:sdd-fix:deadbeef"
+
+
+def _start_token(pid: int) -> str:
+    """The kernel start token of a live process, as a claim binding records it."""
+    stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+    return stat[stat.rfind(")") + 2 :].split()[19]
+
+
+def _binding_payload(issue: str, expectation: dict[str, object], execution_key: str) -> dict[str, object]:
+    """A binding supervised by this pytest process, which is an ancestor of every CLI subprocess."""
+    return {
+        "issue_id": issue,
+        "expectation": expectation,
+        "execution_key": execution_key,
+        "phase": "running",
+        "host_id": socket.gethostname(),
+        "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip(),
+        "pid": os.getpid(),
+        "process_start": _start_token(os.getpid()),
+        "tmux_session": None,
+        "tmux_pane": None,
+    }
+
+
+def _docs_validation(worktree: Path, head: str, checked: dict[str, str | None]) -> dict[str, object]:
+    """Documentation-only validation: a review bound to ``head`` and no selector verdict."""
+    review = worktree / "sdd/state/review.json"
+    review.parent.mkdir(parents=True, exist_ok=True)
+    review.write_text(json.dumps({"head_sha": head, "summary": "Reviewed the documentation fix."}), encoding="utf-8")
+    data = review.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    return {
+        "head_sha": head,
+        "checked_files": checked,
+        "verdict": None,
+        "documentation_only": True,
+        "artifacts": [],
+        "review": {
+            "artifact_id": digest,
+            "sha256": digest,
+            "relative_path": "sdd/state/review.json",
+            "size_bytes": len(data),
+            "media_type": "application/json",
+        },
+    }
+
+
+def _inline_header(worktree: Path, actor: str, issues: list[str]) -> str:
+    """Create the ignored inline closure index as a host does; return its worktree-relative path."""
+    relative = f"sdd/state/.brief/{_INLINE_RUN}/closure.index.json"
+    path = worktree / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "type": "inline",
+                "feature_id": f"inline:{_INLINE_RUN}",
+                "base_branch": "dev",
+                "claim_actor": actor,
+                "ledger_issues": issues,
+                "tasks": [],
+                "issue_resolutions": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return relative
+
+
+def _seed_closure_inputs(clone: Path) -> None:
+    """Indexes of the three lanes plus well-formed input files that name an issue the ledger does not hold."""
+    _seed_worktree_brief_index(clone)
+    worktree = clone / f".parrot/worktrees/feat-{FEAT}-{SLUG}"
+    _inline_header(worktree, _ACTOR, [_ISSUE])
+    inputs = clone / "inputs"
+    inputs.mkdir()
+    expectation = {"status": "claimed", "lifecycle_event_id": _EVENT, "claimed_by": _ACTOR}
+    files = {
+        "binding.json": _binding_payload(_ISSUE, expectation, "BRIEF-KEY-1"),
+        "resolution.json": {"issue_id": _ISSUE, "outcome": "deferred", "reason": "Not in this change."},
+        "validation.json": _docs_validation(worktree, _git(worktree, "rev-parse", "HEAD"), {}),
+    }
+    for name, payload in files.items():
+        (inputs / name).write_text(json.dumps(payload), encoding="utf-8")
 
 
 def _seed_base_fix(clone: Path) -> None:
@@ -399,6 +492,9 @@ class Scenario:
     #: Documented argv texts that are prose fragments (an abbreviated flag list, a sentence), not full command
     #: lines: they are exercised as ``--help`` so the helper is still dispatched and loaded.
     prose: tuple[str, ...] = ()
+    #: Substrings that no non-help invocation may print: they separate a controlled refusal (also exit 2) from a
+    #: documented flag the helper does not know or does not take (FEAT-1031).
+    forbidden: tuple[str, ...] = ()
     #: Documented flags not passed to the helper (see the owning scenario for why).
     drop_flags: tuple[str, ...] = ()
     #: Extra environment for helpers that take their input from variables the documented line sets inline
@@ -464,6 +560,7 @@ SCENARIOS: dict[str, Scenario] = {
         expect_exit=_ANY_CLEAN,
         prose=("--spec <spec-path>",),
     ),
+    "check_sdd_privacy": Scenario(placeholders={"<ref>": "HEAD"}, env={"SDD_PRIVATE_TERMS": ""}),
     # FEAT-784 decision-audit gate: an unconfigured decision plane is a controlled skip/refusal (exit 0-3), never a traceback
     "check_spec_consequences": Scenario(
         prepare=_seed_feature,
@@ -494,10 +591,38 @@ SCENARIOS: dict[str, Scenario] = {
         placeholders={"<wt>": "<repo>/wt", "<slug>": "demo"},  # the brief index is `<wt>/sdd/briefs/demo.index.json`
     ),
     "close_resolved_issues": Scenario(
-        prepare=_seed_worktree_brief_index,  # sdd-done documents both the per-spec and the per-brief index
-        expect_exit=_ANY_CLEAN,  # shells out to `wikitoolkit ledger close`; a bare ledger is a clean refusal
-        placeholders={"<claim_actor>": "agent:sdd-brief"},  # the brief's `claim_actor`, passed as `--actor`
-        prose=("--worktree <worktree>",),
+        prepare=_seed_closure_inputs,  # feature, brief and inline indexes, plus the input files of every action
+        expect_exit=(0, 2, 3, 4),  # success, refusal, conflict, pending: unknown identities are never a crash
+        placeholders={
+            "<claim_actor>": "agent:sdd-brief",  # the brief's `claim_actor`, passed as `--actor`
+            "<root>": "<repo>",
+            "<MAIN_ROOT>": "<repo>",
+            "$MAIN_ROOT": "<repo>",
+            "$PWD": f"<repo>/.parrot/worktrees/feat-{FEAT}-{SLUG}",
+            "$BASE_BRANCH": "dev",
+            "<run_id>": _INLINE_RUN,
+            "<binding.json>": "<repo>/inputs/binding.json",
+            "$DIR/binding.json": "<repo>/inputs/binding.json",
+            "<resolution.json>": "<repo>/inputs/resolution.json",
+            "<validation.json>": "<repo>/inputs/validation.json",
+            "$EVIDENCE/validation.json": "<repo>/inputs/validation.json",
+            "<operation>": _OPERATION,
+            "<number>": "1",
+            "<issue>": _ISSUE,
+            "<issue-id>": _ISSUE,
+            "<id>": _ISSUE,
+            "<lifecycle_event_id>": _EVENT,
+            "<event>": _EVENT,
+            "<why>": "cancelled",
+            "<reason>": "cancelled",
+            "<ACTOR>": _ACTOR,  # `--action claim` (FEAT-1101)
+            "<execution-key>": f"inline:{_INLINE_RUN}",
+            "<supervisor-pid>": "1",
+            "<session>": "sdd-demo",  # `--action adopt-worker`
+            "<new file>": "<repo>/inputs/binding.json",  # the edited binding passed to `bind-claim`
+        },
+        prose=("--worktree <worktree>", "--action plan", "--action retry"),  # action names in a sentence
+        forbidden=("unrecognized arguments", "does not accept", "requires --", "unsupported action"),
     ),
     "close_task": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN, prose=('always writes status "done"',)),
     "doc_taxonomy": Scenario(prepare=_seed_feature, prose=("--kind spec --paths-only ...",)),
@@ -830,6 +955,8 @@ def test_install_then_every_documented_helper_invocation(
     _install_all_hosts(repo, env)
     invocations = _collect_invocations(repo)
     assert invocations, "no `parrot sdd <noun> <verb>` invocations found - rewrite missing?"
+    # Cover both privacy modes independently of the commands found in the packaged docs.
+    invocations.update({("closeout", "check-privacy", "--staged"), ("closeout", "check-privacy", "--base <ref>")})
     unknown = sorted({(n, v) for n, v, _ in invocations if v not in VERBS.get(n, {})})
     assert not unknown, f"documented (noun, verb) pairs that are not in parrot.sdd.cli.VERBS: {unknown}"
     helpers = {VERBS[n][v][0] for n, v, _ in invocations}
@@ -876,6 +1003,9 @@ def test_install_then_every_documented_helper_invocation(
             problems.append("traceback on stderr")
         if scenario.expect_stdout and argv != ["--help"] and scenario.expect_stdout not in result.stdout:
             problems.append(f"stdout lacks {scenario.expect_stdout!r}")
+        output = result.stdout + result.stderr
+        if argv != ["--help"] and (refused := [text for text in scenario.forbidden if text in output]):
+            problems.append(f"invalid invocation: {refused}")
         if scenario.expect_silent and argv != ["--help"] and result.stdout:
             problems.append(f"stdout is not silent: {result.stdout[-400:]}")
         if problems:
@@ -884,6 +1014,139 @@ def test_install_then_every_documented_helper_invocation(
                 f"  stderr: {result.stderr[-600:]}"
             )
     assert not failures, f"{len(failures)}/{len(invocations)} documented invocation(s) failed:\n" + "\n".join(failures)
+
+
+def test_installed_wheel_runs_every_closure_action(
+    managed_home: Path, tools_dir: Path, foreign_repo: tuple[Path, Path]
+) -> None:
+    """Exercise closure actions against a real ledger and local remote through the installed CLI."""
+    repo, _ = foreign_repo
+    env = _env(managed_home, tools_dir)
+    env.pop("PARROT_SDD_SANDBOX_BACKEND", None)  # binding, preparation and release are host actions
+    _install_all_hosts(repo, env)
+    _git(repo, "checkout", "-q", "-B", "dev")
+    _git(repo, "push", "-q", "-f", "origin", "dev")
+    worktree = repo.parent / "fix-worktree"
+    _git(repo, "worktree", "add", "-q", str(worktree), "-b", "fix")
+    (worktree / "NOTES.md").write_text("fixed\n", encoding="utf-8")
+    _git(worktree, "add", "NOTES.md")
+    _git(worktree, "commit", "-qm", "fix")
+    head = _git(worktree, "rev-parse", "HEAD")
+    inputs = repo.parent / "inputs"
+    inputs.mkdir()
+
+    def write(name: str, payload: dict[str, object]) -> str:
+        (inputs / name).write_text(json.dumps(payload), encoding="utf-8")
+        return str(inputs / name)
+
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run(list(argv), cwd=repo, env=env, capture_output=True, text=True, timeout=180)
+
+    def closure(expected: tuple[int, ...], action: str, *argv: str) -> dict:
+        result = run("parrot", "sdd", "closeout", "resolve-issues", "--action", action, *argv)
+        assert result.returncode in expected, (action, result.stdout[-600:], result.stderr[-600:])
+        assert "Traceback" not in result.stderr, (action, result.stderr[-600:])
+        return json.loads(result.stdout[result.stdout.index("{") :])
+
+    opened = run(
+        "wikitoolkit", "ledger", "open", "--kind", "bug", "--severity", "low",
+        "--discovered-from", "session:wheel", "--title", "synthetic", "--body", "synthetic",
+    )  # fmt: skip
+    found = re.search(r"issue:[0-9a-f]{12}", opened.stdout)
+    assert found, (opened.stdout, opened.stderr)
+    issue = found.group(0)
+
+    def claim() -> dict:
+        """Claim the issue under this process and verify the installed CLI's recorded binding."""
+        path = inputs / "binding.json"
+        path.unlink(missing_ok=True)
+        result = closure(
+            (0,), "claim", "--root", str(repo), "--issue", issue, "--actor", _ACTOR,
+            "--execution-key", f"inline:{_INLINE_RUN}", "--supervisor-pid", str(os.getpid()),
+            "--binding-file", str(path),
+        )  # fmt: skip
+        binding = result["binding"]
+        assert json.loads(path.read_text(encoding="utf-8")) == binding
+        audit = closure((0, 4), "audit-claims", "--root", str(repo))
+        row = next(a for a in audit["audits"] if a["issue_id"] == issue)
+        assert row["expectation"] == binding["expectation"]
+        assert row["binding"] == binding
+        return binding["expectation"]
+
+    def release(expected: tuple[int, ...], expectation: dict, *extra: str) -> dict:
+        return closure(
+            expected, "release-claim", "--root", str(repo), "--issue", issue,
+            "--expected-revision", expectation["lifecycle_event_id"], "--reason", "cancelled", *extra,
+        )  # fmt: skip
+
+    expectation = claim()
+    refused = release((2,), expectation, "--owner-binding", str(inputs / "binding.json"), "--reviewed-orphan")
+    assert "mutually exclusive" in refused["error"]
+    release((0,), expectation, "--owner-binding", str(inputs / "binding.json"))
+
+    expectation = claim()
+    index = _inline_header(worktree, _ACTOR, [issue])
+    where = ("--worktree", str(worktree), "--index", index)
+    closure((0,), "plan", *where, "--base", "origin/dev")
+    resolution = {
+        "issue_id": issue,
+        "outcome": "resolved",
+        "reason": "Fixed in NOTES.md.",
+        "task_ids": [],
+        "commit_shas": [head],
+        "resolution_files": ["NOTES.md"],
+    }
+    closure((0,), "record-resolution", *where, "--resolution-file", write("resolution.json", resolution))
+    blob = _git(worktree, "rev-parse", f"{head}:NOTES.md")
+    validation = write("validation.json", _docs_validation(worktree, head, {"NOTES.md": blob}))
+    prepare = (*where, "--base", "origin/dev", "--validation-file", validation)
+
+    operation = closure((0,), "prepare", *prepare)["operation_id"]
+    closure((4,), "confirm", "--root", str(repo), "--operation", operation)
+    closure((4,), "retry", "--root", str(repo))
+    closure((4,), "status", "--root", str(repo))
+    assert release((3,), expectation, "--owner-binding", str(inputs / "binding.json"))["detail"] == "closure_pending"
+    closure((0,), "supersede", "--root", str(repo), "--operation", operation, "--reason", "abandoned")
+    release((0,), expectation, "--owner-binding", str(inputs / "binding.json"))
+
+    # A fresh claim goes all the way: prepared, integrated, then closed exactly once.
+    claim()
+    operation = closure((0,), "prepare", *prepare)["operation_id"]
+    _git(repo, "merge", "-q", "--ff-only", "fix")
+    _git(repo, "push", "-q", "origin", "dev")
+    confirmed = closure((0, 4), "confirm", "--root", str(repo), "--operation", operation)
+    assert confirmed["integration_sha"] == head and confirmed["issue_results"][issue] == "applied", confirmed
+    again = closure((0, 4), "confirm", "--root", str(repo), "--operation", operation)
+    assert again["event_ids"] == confirmed["event_ids"]
+
+
+def test_installed_privacy_propagates_exit_codes(
+    managed_home: Path, tools_dir: Path, foreign_repo: tuple[Path, Path]
+) -> None:
+    """The installed guard propagates staged findings, published findings and Git inspection failures."""
+    repo, _ = foreign_repo
+    env = {**_env(managed_home, tools_dir), **SCENARIOS["check_sdd_privacy"].env}
+    path = repo / "artifacts/private/synthetic.txt"
+    path.parent.mkdir(parents=True)
+    path.write_text("synthetic fixture\n", encoding="utf-8")
+    _git(repo, "add", "-f", str(path.relative_to(repo)))
+
+    def run(*argv: str) -> subprocess.CompletedProcess[str]:
+        """Run the wheel's privacy verb and verify it exits without a traceback."""
+        result = subprocess.run(
+            ["parrot", "sdd", "closeout", "check-privacy", *argv], cwd=repo, env=env, capture_output=True, text=True
+        )
+        assert "Traceback" not in result.stderr, result.stderr
+        return result
+
+    staged = run("--staged")
+    assert staged.returncode == 1 and "kind=private-path" in staged.stderr, staged.stderr
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "commit", "-qm", "add synthetic fixture")
+    published = run("--base", base)
+    assert published.returncode == 1 and "kind=private-path" in published.stderr, published.stderr
+    invalid = run("--base", "refs/heads/nonexistent")
+    assert invalid.returncode == 2, invalid.stderr
 
 
 def test_installed_hook_denies_shared_environment_write(

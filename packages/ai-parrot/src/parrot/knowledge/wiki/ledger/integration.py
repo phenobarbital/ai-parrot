@@ -18,6 +18,13 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from parrot.knowledge.wiki.ledger.events import LedgerEvent, canonical_json_dumps
+from parrot.knowledge.wiki.ledger.index import (
+    _apply_transition,
+    _guard_matches,
+    _is_guarded,
+    _operation_applied,
+    _read_guard,
+)
 from parrot.knowledge.wiki.ledger.listing import enrich_issue_listing
 from parrot.knowledge.wiki.ledger.outbox import (
     LedgerBatch,
@@ -113,6 +120,8 @@ def find_transition_conflicts(
             reason: str | None = None
             if event.kind != "issue.opened" and current is None:
                 reason = "missing-predecessor"
+            elif _is_guarded(event):
+                reason = _guard_conflict(current, event)
             elif event.kind == "issue.claimed" and current["status"] == "claimed":
                 if current["claimed_by"] != event.payload.get("claimed_by"):
                     reason = "competing-claim"
@@ -122,7 +131,8 @@ def find_transition_conflicts(
                     event.payload.get("reason"),
                     event.payload.get("resolved_by"),
                 )
-                if current["close"] != evidence:
+                previous = (current.get("closed_by"), current.get("closed_reason"), current.get("resolved_by"))
+                if previous != evidence:
                     reason = "conflicting-close"
             elif event.kind == "issue.unclaimed" and current["status"] in TERMINAL:
                 reason = "unclaim-terminal"
@@ -131,6 +141,17 @@ def find_transition_conflicts(
                 conflicts.append(LedgerDeliveryConflict(event_id=event.event_id, subject=event.subject, reason=reason))
         _apply(state, event)
     return conflicts
+
+
+def _guard_conflict(state: dict[str, Any], event: LedgerEvent) -> str | None:
+    """Return why a guarded close/unclaim cannot be delivered onto ``state``, if it cannot."""
+    try:
+        _, expected = _read_guard(event)
+    except ValueError:
+        return "invalid-guard"
+    if _operation_applied(state, event) or _guard_matches(state, expected):
+        return None
+    return "stale-expectation"
 
 
 def drop_redundant_closes(remote: Sequence[LedgerEvent], plan: MergePlan) -> MergePlan:
@@ -149,6 +170,10 @@ def drop_redundant_closes(remote: Sequence[LedgerEvent], plan: MergePlan) -> Mer
     listed in ``redundant_unclaims`` instead. The matching claim is kept, as
     before: it is not a conflict and the reducer ignores it too.
 
+    A guarded event (FEAT-1031) is set aside only when this exact operation is
+    already applied on the destination; otherwise it is kept, even on a
+    terminal issue, so that :func:`find_transition_conflicts` reports it.
+
     Args:
         remote: Events already on the destination log, in log order.
         plan: The merge plan produced by :func:`merge_batch`.
@@ -162,7 +187,9 @@ def drop_redundant_closes(remote: Sequence[LedgerEvent], plan: MergePlan) -> Mer
     kept = MergePlan(duplicates=plan.duplicates)
     for raw_line, event in zip(plan.new_lines, plan.new_events, strict=True):
         current = state.get(event.subject)
-        if current is not None and current["status"] in TERMINAL:
+        if current is not None and (
+            _operation_applied(current, event) if _is_guarded(event) else current["status"] in TERMINAL
+        ):
             if event.kind == "issue.closed":
                 kept.redundant_closes.append(event.event_id)
                 continue
@@ -176,28 +203,15 @@ def drop_redundant_closes(remote: Sequence[LedgerEvent], plan: MergePlan) -> Mer
 
 
 def _apply(state: dict[str, dict[str, Any]], event: LedgerEvent) -> None:
-    """Mirror the live reducer for status, claim owner, and close evidence."""
+    """Mirror the live reducer through the same transition function."""
     if not event.kind.startswith("issue."):
         return
     current = state.get(event.subject)
     if event.kind == "issue.opened":
         if current is None:
-            state[event.subject] = {"status": "open", "claimed_by": None, "close": None}
-    elif event.kind == "issue.claimed" and current is not None and current["status"] == "open":
-        current["status"] = "claimed"
-        current["claimed_by"] = event.payload.get("claimed_by")
-    elif event.kind == "issue.unclaimed" and current is not None and current["status"] == "claimed":
-        current["status"] = "open"
-        current["claimed_by"] = None
-    elif event.kind == "issue.closed" and current is not None:
-        current["status"] = "closed"
-        current["close"] = (
-            event.payload.get("closed_by"),
-            event.payload.get("reason"),
-            event.payload.get("resolved_by"),
-        )
-    elif event.kind == "issue.superseded" and current is not None:
-        current["status"] = "superseded"
+            state[event.subject] = {"status": "open", "claimed_by": None, "lifecycle_event_id": event.event_id}
+    elif current is not None:
+        _apply_transition(current, event)
 
 
 async def build_scratch_snapshot(merged: Sequence[bytes], *, scratch_dir: Path, dest: Path) -> bool:

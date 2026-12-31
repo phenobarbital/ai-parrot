@@ -23,6 +23,21 @@ from parrot.bots.flows.crew import AgentCrew
 from parrot.bots.flows.crew.credentials import apply_google_api_key, get_crew_google_api_key
 
 
+def _crew_name_error(name: str, current_name: str | None = None) -> str | None:
+    """Check a crew name against the separator of the Redis keys.
+
+    Args:
+        name: Requested crew name.
+        current_name: Name of the crew being updated; a crew that already has it may keep it.
+
+    Returns:
+        The message for a 400 response, or ``None`` when the name is accepted.
+    """
+    if ":" in name and name != current_name:
+        return "Crew name cannot contain ':'"
+    return None
+
+
 @is_authenticated()
 @user_session()
 class CrewHandler(BaseView):
@@ -238,6 +253,9 @@ class CrewHandler(BaseView):
             except Exception as e:
                 return self.error(response={"message": f"Invalid crew definition: {str(e)}"}, status=400)
 
+            if name_error := _crew_name_error(crew_def.name):
+                return self.error(response={"message": name_error}, status=400)
+
             # Create the crew
             try:
                 crew = await self._create_crew_from_definition(crew_def)
@@ -322,6 +340,8 @@ class CrewHandler(BaseView):
             # Validate bot manager availability
             if not self.bot_manager:
                 return self.error(response={"message": "BotManager not available"}, status=500)
+            if not url_crew_id and (name_error := _crew_name_error(crew_def.name)):
+                return self.error(response={"message": name_error}, status=400)
             # if crew_id is provided, then is an update
             if url_crew_id:
                 existing_crew = await self.bot_manager.get_crew(url_crew_id, tenant=tenant)
@@ -332,6 +352,9 @@ class CrewHandler(BaseView):
                     return self.error(response={"message": f"Crew '{url_crew_id}' not found for update"}, status=404)
                 # Update existing crew definition
                 _, existing_def = existing_crew
+                # Before remove_crew below: a refused rename must not lose the stored crew.
+                if name_error := _crew_name_error(crew_def.name, existing_def.name):
+                    return self.error(response={"message": name_error}, status=400)
                 crew_def.crew_id = existing_def.crew_id  # Preserve original ID
                 crew_def.created_at = existing_def.created_at  # Preserve creation time
                 crew_def.updated_at = None  # Will be set on save

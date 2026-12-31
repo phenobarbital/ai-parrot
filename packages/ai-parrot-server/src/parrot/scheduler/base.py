@@ -124,7 +124,7 @@ class TargetResolver(Protocol):
 
     kind: str
 
-    async def resolve(self, name: str, *, target_id: str | None = None) -> Any | None: ...
+    async def resolve(self, name: str, *, target_id: str | None = None, tenant: str | None = None) -> Any | None: ...
 
     def derive_target_id(self, target: Any) -> str | None: ...
 
@@ -223,7 +223,7 @@ class RegistryResolver:
     def __init__(self, registry: TargetRegistry) -> None:
         self._registry = registry
 
-    async def resolve(self, name: str, *, target_id: str | None = None) -> Any | None:
+    async def resolve(self, name: str, *, target_id: str | None = None, tenant: str | None = None) -> Any | None:
         """Return the registered object or ``None`` without raising."""
         return self._registry.get(name, kind=self.kind)
 
@@ -475,7 +475,9 @@ class SchedulerManager:
         if backend == "redis" and success_callback is not None:
             raise ValueError("success_callback is not supported for redis schedules")
 
-        target = await resolver.resolve(target_name, target_id=target_id)
+        # Passed only when set, so a host resolver without the keyword keeps working.
+        scope = {"tenant": tenant} if tenant else {}
+        target = await resolver.resolve(target_name, target_id=target_id, **scope)
         if target is None:
             raise ValueError(f"Target not found: {target_kind}/{target_name}")
         schedule_id = str(uuid.uuid4())
@@ -999,8 +1001,9 @@ class SchedulerManager:
                     "Target resolver is unavailable for %s/%s", definition.target_kind, definition.target_name
                 )
                 raise TargetMissingError(f"Unknown target kind: {definition.target_kind!r}")
+            scope = {"tenant": definition.tenant} if definition.tenant else {}
             try:
-                target = await resolver.resolve(definition.target_name, target_id=definition.target_id)
+                target = await resolver.resolve(definition.target_name, target_id=definition.target_id, **scope)
             except Exception as exc:  # noqa: BLE001 - resolver outages are target misses
                 self.logger.warning("Could not resolve target %s: %s", definition.target_name, exc)
                 raise TargetMissingError(f"Could not resolve target {definition.target_name!r}") from exc

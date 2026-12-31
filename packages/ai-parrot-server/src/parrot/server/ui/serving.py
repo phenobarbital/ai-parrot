@@ -398,7 +398,7 @@ _NAV_BASIC_BACKEND = "BasicAuth"
 #: Upstream IdP service name (``OAUTH_UPSTREAM_IDP_BACKENDS``) -> backend class key.
 _NAV_UPSTREAM_BACKENDS: dict[str, str] = {"azure": "AzureAuth", "adfs": "ADFSAuth"}
 
-_AUTH_SDK_DEFAULT_SCOPE = "read"
+_AUTH_SDK_DEFAULT_SCOPE = "default read"
 _AUTH_SDK_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _CLIENT_ID_RE = re.compile(r"[A-Za-z0-9._~:\-]{1,200}")
 _SCOPE_TOKEN_RE = re.compile(r"[A-Za-z0-9_:.\-]{1,128}")

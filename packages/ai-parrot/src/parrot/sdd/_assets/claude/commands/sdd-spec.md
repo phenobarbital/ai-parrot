@@ -40,6 +40,33 @@ These intake flags are ignored (with a notice) on the carry-forward path.
   resolved-question convention and §3 for what you MAY ask.
 - **Always commit the spec file to the current branch** so worktrees can see it.
 
+### Private files
+
+Resolve these roots on entry, on resume and in each independent shell that uses them.
+
+```bash
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+```
+
+Before each write or move, check every selected path, including the final file.
+Reject traversal, symlinks (including dangling links) and non-directory parents.
+For research use `owner="$PRIMARY"` and for scratch use `owner="$CHECKOUT"`.
+Require an owner-relative path under the corresponding root, a successful
+`git -C "$owner" check-ignore -q -- "$relative"` and a successful
+`git -C "$owner" --literal-pathspecs ls-files -- "$relative"` with **empty** output.
+Stop on unsafe paths or Git failure and report the path without its contents.
+
+Keep resume, handoff and audit evidence in `$RESEARCH` from the start. Only disposable
+inputs may use `$SCRATCH/<run-id>/`. Create each new run with exclusive `mkdir` after
+checking its parents. The operator cleans scratch. Never copy a scratch tree, depend
+on it for resume, stage private files, send them to logs or upload them to CI.
+Restate technical facts in public documents without customer names, email addresses
+or data rows. Private paths are optional local audit information only.
+
 ## Steps
 
 ### 1. Parse Input
@@ -54,7 +81,7 @@ even without the flag. Cannot ask ⇒ `--no-interview`.
 
 Runs only when §1's trigger rule selects it. Follow
 `sdd/templates/intake.procedure.md` §0–§8 end to end. It stages everything
-under `sdd/state/.intake/<slug>-<RUN_ID>/` (git-ignored; pruned after 10 days
+under `$RESEARCH/.intake/<slug>-<RUN_ID>/` (git-ignored; pruned after 10 days
 by a daily git hook), validated by `sdd/templates/intake.schema.json`, and returns
 one of two outcomes:
 
@@ -258,12 +285,23 @@ reason for spec §9 and the command continues. **This step must never abort
 > in `sdd/config.json` is not `codex`), skip; do not substitute another external CLI.
 
 #### 3b.1 Detect and probe
+
+Keep the design run ID separate from the intake ID. For later blocks restore the
+exact design `RUN_ID`, model and probe status from this run. Recheck the selected
+directory and output files before each step. Skip later blocks if the probe failed.
+
 ```bash
 REPO_ROOT="$(pwd)"                                   # /sdd-spec always runs from the repo root (§2d)
 MODEL="${SDD_DESIGN_RESEARCH_MODEL:-gpt-5.6-luna}"
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-DR="sdd/state/.design_research/<feature-name>-${RUN_ID}"   # id-independent, run-scoped staging: FEAT-ID is reserved only in §5
-mkdir -p "$DR"; SKIP_REASON=""
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+DR="$RESEARCH/.design_research/<feature-name>-$RUN_ID"
+mkdir -p "$RESEARCH/.design_research" && mkdir "$DR" || exit 1
+SKIP_REASON=""
 if ! command -v codex >/dev/null 2>&1; then SKIP_REASON="codex CLI not installed"; fi
 if [ -z "$SKIP_REASON" ]; then
   # stdin MUST be redirected: without a TTY `codex exec` prints "Reading additional
@@ -305,6 +343,13 @@ In intake mode, sources come from `synthesis.json` (FEAT-577):
 - `question.txt` ← same as above
 
 ```bash
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+DR="$RESEARCH/.design_research/<feature-name>-${RUN_ID:?missing design run ID}"
+[ -d "$DR" ] || exit 1
 if [ -z "$SKIP_REASON" ]; then
   parrot sdd spec render-brief "$DR" || SKIP_REASON="brief rendering failed"
 fi
@@ -317,15 +362,23 @@ comment (verified by TASK-3099's dry run, which caught this exact corruption bef
 
 #### 3b.3 Run codex (capped, synchronous — NOT a background job)
 ```bash
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+DR="$RESEARCH/.design_research/<feature-name>-${RUN_ID:?missing design run ID}"
+[ -d "$DR" ] || exit 1
 if [ -z "$SKIP_REASON" ]; then
+  REPO_ROOT="$CHECKOUT"
   STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
   timeout 600 codex exec --ephemeral --sandbox read-only --cd "$REPO_ROOT" \
     -m "$MODEL" -c model_reasoning_effort=high --ignore-user-config \
     --output-schema sdd/templates/design_research.schema.json \
-    -o "$DR/suggestions.json" - < "$DR/brief.md" > "$DR/codex.log" 2>&1
+    -o "$DR/suggestions.json" - < "$DR/brief.md" > /dev/null 2>&1
   rc=$?
   [ "$rc" -eq 124 ] && SKIP_REASON="codex timed out after 600s"
-  [ "$rc" -ne 0 ] && [ -z "$SKIP_REASON" ] && SKIP_REASON="codex exited $rc (see $DR/codex.log)"
+  [ "$rc" -ne 0 ] && [ -z "$SKIP_REASON" ] && SKIP_REASON="codex exited $rc"
   ENDED_AT="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
   if [ -f "$DR/run.json" ]; then
     parrot sdd spec stamp-run "$DR" --started-at "$STARTED_AT" --ended-at "$ENDED_AT" --exit-code "$rc"
@@ -339,6 +392,13 @@ concurrency is provided for you.
 
 #### 3b.4 Validate and triage
 ```bash
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+DR="$RESEARCH/.design_research/<feature-name>-${RUN_ID:?missing design run ID}"
+[ -d "$DR" ] || exit 1
 if [ -z "$SKIP_REASON" ]; then
   parrot sdd spec validate-suggestions "$DR" || SKIP_REASON="suggestions.json failed schema validation"
 fi
@@ -366,8 +426,7 @@ For each suggestion (when not skipped), for every `affected_paths` entry:
 - Fill spec **§9 Design Research Cross-Check** from `$DR/triage.md`, with
   `Model: <MODEL>` and `Status: completed` — or, when skipped, a single
   line `Status: skipped (<SKIP_REASON>)` and an empty table.
-- §6 moves `$DR` to `sdd/state/<FEAT-ID>/design_research/` and commits it
-  with the spec.
+- §6 moves only this design run to `$RESEARCH/<FEAT-ID>/design_research/` for local audit.
 
 ### 3. Ask Clarifying Questions (only what is genuinely missing)
 
@@ -397,19 +456,26 @@ nothing to ask, skip this step silently.
 ### 3c. Consult experts (optional, advisory — FEAT-890)
 
 Run `parrot sdd experts consult --doc <source-doc> [--feature <FEAT-ID>]`, where `<source-doc>` is the brainstorm or proposal the spec derives from (the spec itself does not exist yet).
-This is optional and non-blocking — it gathers advisory contributions from domain experts
-before drafting the spec. The command writes findings to `sdd/state/.contributions/<doc-slug>/`.
+Triage only paths printed by this invocation of `parrot sdd experts consult`.
+Ignore diagnostics and counts. On failure or empty output, skip triage and promotion.
+Verify the returned JSON files belong to one run under `$RESEARCH`. Keep that exact
+run ID for handoff. Never select by time or scan siblings.
 
-- **List findings**: read each `<expert>.json` in the contributions directory.
 - **Record each decision** with `parrot sdd experts triage <contribution> <finding-id> confirm|reject|escalate --reason "..."`;
   a confirmed finding can later become an unreviewed decision with `parrot sdd experts promote <contribution> <finding-id>`.
 - **Triage each finding** as CONFIRM, REJECT, or ESCALATE:
-  - CONFIRM: fold the finding into the spec with a reference to the contribution file.
+  - CONFIRM: fold the finding into the spec with sanitized evidence inline.
   - REJECT: note the rejection reason in a brief comment; do not include in spec.
   - ESCALATE: move the finding to §8 Open Questions — it requires human clarification.
-- **Promote contributions** (if FEAT-ID is known): after triage, promote
-  `sdd/state/.contributions/<doc-slug>/` to `sdd/state/<FEAT-ID>/contributions/`
-  like design research.
+
+Once the feature ID is known, move only the returned run from
+`$RESEARCH/.contributions/<doc-slug>/<run-id>/` to `$RESEARCH/<FEAT-ID>/contributions/<run-id>/`.
+Skip promotion for empty, failed or already feature-scoped runs. Never move a parent or sibling.
+For every promotion use a same-filesystem no-replace move after validating both paths and
+creating the destination parent. With GNU `mv -nT --no-copy -- "$src" "$dst"`, check both
+the exit status and whether the source remains (a skipped move can return success).
+On collision, failure or missing no-replace support, warn and preserve both sides.
+Never fall back to copying, merging or deleting files.
 
 ### 4. Research the Codebase & Build Codebase Contract
 Before writing the spec:
@@ -756,7 +822,7 @@ findings, but do not renumber it or block on them unless the user asks to migrat
 > If the spec is not committed AND pushed, any worktree created later will NOT
 > see it, and the `sdd-worker` agent will fail with "no spec found".
 
-> **CRITICAL — Only commit the spec file. NEVER commit unrelated changes.**
+> **CRITICAL — Commit only the spec and any returned Jira intent. NEVER commit unrelated changes.**
 > Other files may be modified or unstaged in the working directory — do NOT
 > touch them. Follow the exact sequence below.
 
@@ -764,9 +830,11 @@ On first publication of a new spec, keep the direct or intake work kind before f
 `feature` and select `enhancement` only when explicitly classified. Set `spec` to the actual spec path and
 `work_kind` to that retained kind. From the publishing checkout run `parrot sdd jira prepare "$spec" --work-kind "$work_kind"`, capturing stdout as a single optional path while leaving diagnostics visible. If a path is returned, include exactly that path with the existing authorized artifacts and verify the cached names. A configuration error reports the setting but does not prevent publication of the source. After a successful push, run `parrot sdd jira dispatch --ref "$published_branch"` in the same checkout using the branch just pushed, then fast-forward that checkout with `git pull --ff-only origin "$published_branch"` because dispatch may push a metadata commit. Report pending/conflict status with that retry command and continue the existing handoff. A failed push stops before dispatch. Edits to existing artifacts skip prepare and may drain already-published intents after a successful push.
 
+If staging or committing fails, stop before promotion, push or dispatch.
+The selected intake stays resumable until the public spec commit succeeds.
+
 ```bash
-# 1. Unstage everything first to ensure a clean staging area
-git reset HEAD
+git diff --cached --quiet || exit 1
 
 # Prepare the optional Jira intent before staging (first publication only; prints nothing for historical sources)
 spec="sdd/specs/<feature-name>.spec.md"
@@ -776,63 +844,31 @@ intent="$(parrot sdd jira prepare "$spec" --work-kind "$work_kind")" || {
   intent=""
 }
 
-# 2. Stage ONLY the spec file, the returned Jira intent (when prepare printed a path) and the design-research transcript when §3b ran — NEVER "git add ." / "-A"
-git add sdd/specs/<feature-name>.spec.md
+# Stage only the public spec and optional Jira intent.
+git add -- "$spec" || exit 1
 if [ -n "$intent" ]; then
-  git add -- "$intent"
+  git add -- "$intent" || exit 1
 fi
-if [ -d "$DR" ]; then
-  STAGE_TMP="sdd/state/.design_research/.promote-<FEAT-ID>-${RUN_ID}"
-  PROMOTED="sdd/state/<FEAT-ID>/design_research"
-  if [ -e "$PROMOTED" ]; then
-    echo "⚠️  $PROMOTED already exists — leaving $DR in place for manual review (run-id ${RUN_ID}); not overwriting existing design research."
-  else
-    mkdir -p "sdd/state/<FEAT-ID>" "$STAGE_TMP" && cp -a "$DR"/. "$STAGE_TMP"/ \
-      && mv "$STAGE_TMP" "$PROMOTED" \
-      && rm -rf "$DR" \
-      && git add "$PROMOTED/" \
-      || { echo "⚠️  Promotion of $DR failed — left in place for inspection (run-id ${RUN_ID})." ; rm -rf "$STAGE_TMP"; }
-  fi
-fi
-
-# Contributions promotion (FEAT-890) — promote .contributions/ to sdd/state/<FEAT-ID>/contributions/
-CONTRIB_STAGING="sdd/state/.contributions"
-if [ -d "$CONTRIB_STAGING" ]; then
-  CONTRIB_PROMOTED="sdd/state/$FEAT_ID/contributions"
-  if [ -e "$CONTRIB_PROMOTED" ]; then
-    echo "⚠️  $CONTRIB_PROMOTED already exists — leaving $CONTRIB_STAGING in place for manual review (run-id ${RUN_ID}); not overwriting existing contributions."
-  else
-    mkdir -p "sdd/state/$FEAT_ID" && cp -a "$CONTRIB_STAGING"/. "$CONTRIB_PROMOTED"/ \
-      && rm -rf "$CONTRIB_STAGING" \
-      && git add "$CONTRIB_PROMOTED/" \
-      || { echo "⚠️  Promotion of $CONTRIB_STAGING failed — left in place for inspection (run-id ${RUN_ID})." ; }
-  fi
-fi
-
-# Intake mode promotion (FEAT-577)
-if [ -d "$STAGE" ]; then
-  # Set feat_id and phase: committed in intake.json BEFORE staging
-  parrot sdd spec commit-intake "$STAGE/intake.json" --feat-id "$FEAT_ID"
-  
-  INTAKE_PROMOTED="sdd/state/$FEAT_ID/intake"
-  if [ -e "$INTAKE_PROMOTED" ]; then
-    echo "⚠️  $INTAKE_PROMOTED already exists — leaving intake staging in place for manual review (run-id ${RUN_ID}); not overwriting existing intake data."
-  else
-    mkdir -p "sdd/state/$FEAT_ID" && cp -a "$STAGE"/. "$INTAKE_PROMOTED"/ \
-      && rm -rf "$STAGE" \
-      && git add "$INTAKE_PROMOTED/" \
-      || { echo "⚠️  Promotion of $STAGE failed — left in place for inspection (run-id ${RUN_ID})." ; }
-  fi
-fi
-
-# 3. Verify ONLY those paths are staged
-git diff --cached --name-only
-# Expected: sdd/specs/<feature-name>.spec.md [+ sdd/state/<FEAT-ID>/design_research/*] [+ sdd/state/<FEAT-ID>/intake/*] [+ sdd/state/jira-auto/spec/<feature-name>.json]
-# If ANY other files appear, run "git reset HEAD" and start over
+git diff --cached --name-only || exit 1
+# Expected: sdd/specs/<feature-name>.spec.md [+ sdd/state/jira-auto/spec/<feature-name>.json]
+# Stop if any other path appears. Preserve unrelated staging.
 
 # 4. Commit
-git commit -m "sdd: add spec for FEAT-<ID> — <feature-name>"
+git commit -m "sdd: add spec for FEAT-<ID> — <feature-name>" || exit 1
+```
 
+**Private promotion after a successful commit.** Recompute the roots above and use the ID reserved in §5.
+Apply §3c's no-replace and collision rules to each move. Skip absent steps.
+Never search for a replacement run or copy a directory.
+
+- Move only the selected `$RESEARCH/.intake/<slug>-<RUN_ID>/` to `$RESEARCH/<FEAT-ID>/intake/`.
+  After a successful move, set `STAGE` to that destination and run
+  `parrot sdd spec commit-intake "$STAGE/intake.json" --feat-id "$FEAT_ID"`.
+  If stamping fails, warn and retain the moved run for inspection.
+- Move the selected `$DR` from §3b to `$RESEARCH/<FEAT-ID>/design_research/`.
+- **Contributions promotion** follows §3c using only its saved run ID and returned paths.
+
+```bash
 # 5. Publish <BASE> — worktrees are created from origin/<BASE>, never from the local branch,
 #    so /sdd-start, sdd-worker and every worker launch cannot see an unpushed spec.
 #    The pull takes in the reserve_ids ledger commit, which is already on origin/<BASE>.

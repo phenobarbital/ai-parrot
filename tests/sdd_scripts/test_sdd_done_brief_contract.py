@@ -59,8 +59,12 @@ def test_brief_lane_present_and_never_checks_out_main() -> None:
 
 def test_ledger_close_only_after_confirmed_merge() -> None:
     doc = _doc()
-    assert "wikitoolkit ledger close <ledger_issue>" in doc
-    assert "only once the fix is confirmed merged" in doc
+    close = doc[doc.index("**Brief ledger close") : doc.index("**Feature flow with `--merge`")]
+    assert "only once integration is observed" in close
+    assert "Opening a PR closes nothing" in close
+    confirm = doc[doc.index("### 9.4.") : doc.index("### 9.5.")]
+    assert "--action confirm" in confirm
+    assert "wikitoolkit ledger close" not in doc
 
 
 def test_twin_no_longer_prints_manual_main_pr() -> None:
@@ -72,19 +76,20 @@ def test_twin_no_longer_prints_manual_main_pr() -> None:
 
 
 def test_fix_group_brief_closes_with_claim_actor() -> None:
-    """AC14: every issue of a fix-group brief closes after merge with the recorded actor; failures are unclaimed."""
+    """AC12/AC22: a brief plans before any push, closes after integration and releases only through the guard."""
     doc = _doc()
     lane = doc[doc.index("### 2b.") : doc.index("### 3. Locate the Worktree")]
-    for token in ("ledger_issues", "claim_actor", "resolve-issues", "--dry-run", "Before any push"):
+    for token in ("ledger_issues", "claim_actor", "resolve-issues --action plan", "--dry-run", "Before any push"):
         assert token in lane, token
-    assert "wikitoolkit ledger unclaim <id> --reason \"<detail>\" --actor <claim_actor>" in lane
-    close = doc[doc.index("**Brief ledger close") : doc.index("**Feature flow with `--merge`")]
-    assert "--resolved-by commit:<merge-sha> --actor <claim_actor>" in close
-    assert "one command per id" in close
+    assert "ledger unclaim" not in lane
+    assert doc.index("--action prepare") < doc.index('git -C <worktree-path> push origin "$BRANCH"')
+    assert doc.index("--action prepare") < doc.index("--action confirm")
+    assert "--action release-claim" in doc
+    assert "Never add `--reviewed-orphan` automatically" in doc
     assert "--actor agent:sdd-brief" not in doc
     twin = _TWIN.read_text(encoding="utf-8")
-    assert "claim_actor" in twin
-    assert "resolve-issues" in twin
+    for token in ("claim_actor", "--action plan", "--action prepare", "--action confirm"):
+        assert token in twin, token
 
 
 def test_agy_twin_is_claude_derivative() -> None:
@@ -190,15 +195,26 @@ def test_guides_explain_local_config_and_host_prerequisites(path: Path) -> None:
     assert "host prerequisites" in text
 
 
-_ORCHESTRATOR_WORKERS = (".claude/agents/sdd-worker.md", ".agents/agents/sdd-worker/agent.md",)
-_PENDING_WORKERS = (".claude/agents/sdd-worker.md", 
+_ORCHESTRATOR_WORKERS = (
+    ".claude/agents/sdd-worker.md",
+    ".agents/agents/sdd-worker/agent.md",
+)
+_PENDING_WORKERS = (
+    ".claude/agents/sdd-worker.md",
     ".agent/agents/sdd-worker/agent.md",
     ".agents/agents/sdd-worker/agent.md",
     ".codex/agents/sdd-worker.toml",
 )
-_CODERS = (".claude/agents/sdd-coder.md", ".agents/agents/sdd-coder/agent.md",)
+_CODERS = (
+    ".claude/agents/sdd-coder.md",
+    ".agents/agents/sdd-coder/agent.md",
+)
 _STARTS = (".claude/commands/sdd-start.md", ".agent/workflows/sdd-start.md", ".agents/skills/sdd-start/SKILL.md")
-_GATED_DONE = (".claude/commands/sdd-done.md", ".agent/workflows/sdd-done.md", ".agents/skills/sdd-done/SKILL.md",)
+_GATED_DONE = (
+    ".claude/commands/sdd-done.md",
+    ".agent/workflows/sdd-done.md",
+    ".agents/skills/sdd-done/SKILL.md",
+)
 
 
 def _read(rel: str) -> str:

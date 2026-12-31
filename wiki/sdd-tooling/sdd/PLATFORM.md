@@ -113,8 +113,9 @@ ones). Output adds a Jira metadata block to the frontmatter and maps each
 option against the Jira AC.
 
 **`/sdd-proposal`** — The research-first inversion of brainstorm. Instead of
-asking the human to fill gaps, it investigates the repo *first*. Seven phases,
-each checkpointed in `sdd/state/<FEAT-ID>/state.json` for resumability:
+asking the human to fill gaps, it investigates the repo *first*. It saves
+checkpoints in `.parrot/research/<FEAT-ID>/state.json` in the primary
+checkout so a run can resume.
 
 ```
 Phase 0  source resolution     (Jira | inline | file → source.md)
@@ -371,9 +372,10 @@ Concrete sequence:
 
 1. **`/sdd-proposal NAV-8036`** — reads the ticket, plans + runs budgeted
    codebase research, synthesizes a confidence-graded proposal, asks only about
-   genuine unknowns, commits `sdd/proposals/nav-8036-<slug>.proposal.md` plus
-   `sdd/state/FEAT-071/`. (Use `/sdd-fromjira NAV-8036` instead if you want a
-   3-option brainstorm.)
+   genuine unknowns, and commits `sdd/proposals/nav-8036-<slug>.proposal.md`.
+   It keeps the research under `.parrot/research/FEAT-071/` in the primary
+   checkout and preserves the Jira publication flow. Use `/sdd-fromjira NAV-8036`
+   for a 3-option brainstorm.
 2. **`/sdd-spec nav-8036-<slug>`** — consumes the proposal as authoritative,
    re-verifies the Codebase Contract, syncs `dev`, writes and commits the spec.
    Mark it `status: approved`.

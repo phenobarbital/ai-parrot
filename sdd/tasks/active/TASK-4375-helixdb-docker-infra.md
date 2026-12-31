@@ -32,7 +32,8 @@ in the dev group and `open_helix_client`.
   `.PHONY` entry. **No** embedded-mode target (resolved Q2).
 - Create `docs/wiki/helixdb.md` skeleton: Start · Env vars · Modes (server / embedded / memory).
 - Add one cheatsheet line next to the ArangoDB `build --backend` example.
-- Run the two-writer spike and write `sdd/state/FEAT-670/spike-embedded-two-writers.md`.
+- Run the two-writer spike. Keep the full spike note local in the primary checkout's
+  `.parrot/research/FEAT-670/spike-embedded-two-writers.md` and record the exact observed error class in the Completion Note of TASK-4375.
 
 **NOT in scope**: migration-per-plane, ledger rebuild, projections and embedded-guard
 sections of `docs/wiki/helixdb.md` (TASK-4397); live compose test `test_compose_readyz`
@@ -50,7 +51,6 @@ sections of `docs/wiki/helixdb.md` (TASK-4397); live compose test `test_compose_
 | `Makefile` | MODIFY | `docker-helixdb` target + help line + `.PHONY` |
 | `docs/wiki/helixdb.md` | CREATE | skeleton (start, env vars, modes) |
 | `docs/wiki/cheatsheet.md` | MODIFY | `wikitoolkit build --backend helixdb` line |
-| `sdd/state/FEAT-670/spike-embedded-two-writers.md` | CREATE | observed error class/message of a second embedded writer |
 
 ---
 
@@ -85,7 +85,7 @@ Server (spec §6): image ghcr.io/helixdb/helixdb:v0.0.12, container port 8080, /
 | `docs/wiki/cheatsheet.md` | `wikitoolkit build --backend arangodb # plano compartido en ArangoDB` | 1 | :43 |
 
 ### Does NOT Exist
-- ~~`docker/helixdb/`, `docs/wiki/helixdb.md`, `sdd/state/FEAT-670/`~~ — created here.
+- ~~`docker/helixdb/`, `docs/wiki/helixdb.md`~~ — created here.
 - ~~A Makefile target for embedded mode~~ — deliberately not created (Q2, AC12).
 - ~~`helix compile` / `helix deploy` / `.hx` files~~ — legacy workflow; v3 has no deploy step.
 - ~~`curl` in the HelixDB image~~ — unverified; use `wget -q --spider` as the spec's compose sketch does.
@@ -103,8 +103,7 @@ Server (spec §6): image ghcr.io/helixdb/helixdb:v0.0.12, container port 8080, /
     {"path": "docker/helixdb/README.md", "action": "CREATE"},
     {"path": "Makefile", "action": "MODIFY"},
     {"path": "docs/wiki/helixdb.md", "action": "CREATE"},
-    {"path": "docs/wiki/cheatsheet.md", "action": "MODIFY"},
-    {"path": "sdd/state/FEAT-670/spike-embedded-two-writers.md", "action": "CREATE"}
+    {"path": "docs/wiki/cheatsheet.md", "action": "MODIFY"}
   ],
   "contract_symbols": []
 }
@@ -237,7 +236,7 @@ server (default; multi-process) · embedded (`Disk(<storage_dir>/helix, <db>)`, 
 ```
 # FILL IN: prose for each section — bounded by spec §2 "Deployment modes" and §7 Configuration References
 
-### `sdd/state/FEAT-670/spike-embedded-two-writers.md` (CREATE)
+### Local spike note: primary `.parrot/research/FEAT-670/spike-embedded-two-writers.md` (never staged)
 ```markdown
 # Spike — two embedded writers on one Disk source (FEAT-670, resolved Q4)
 - Date / SDK versions (helix-db, helix-db-embedded) / OS + glibc
@@ -250,7 +249,7 @@ server (default; multi-process) · embedded (`Disk(<storage_dir>/helix, <db>)`, 
 
 ### FILL IN checklist
 - [ ] `docs/wiki/helixdb.md` — section prose
-- [ ] spike doc — real observed class/message (AC13)
+- [ ] spike result in the Completion Note — real observed class/message (AC13)
 - [ ] healthcheck probe confirmed present in the image (or adjusted and recorded)
 
 ---
@@ -260,7 +259,7 @@ server (default; multi-process) · embedded (`Disk(<storage_dir>/helix, <db>)`, 
 - [ ] AC12: compose uses `${HELIXDB_IMAGE_TAG:-v0.0.12}`, a named volume at `HELIX_DATA_DIR`, a `/readyz`
       healthcheck; `make docker-helixdb` exists; there is **no** embedded Makefile target; README has the
       backup-before-upgrade section.
-- [ ] AC13 (spike half): `sdd/state/FEAT-670/spike-embedded-two-writers.md` records the observed error class.
+- [ ] AC13 (spike half): the Completion Note of TASK-4375 records the exact observed error class.
 - [ ] `docker compose -f docker/helixdb/docker-compose.yml config` validates; `make -n docker-helixdb` prints the compose command.
 - [ ] AC16: nothing under `docker/arango/` changes.
 
@@ -280,7 +279,7 @@ If Docker is available: `make docker-helixdb && curl -fsS http://127.0.0.1:6969/
 
 No unit tests (infra + docs). The live compose check `test_compose_readyz` is written by TASK-4397
 against this stack. Manual verification evidence (compose config output, `make -n`, optional readyz
-response, spike transcript) goes in the Completion Note.
+response, observed error class) goes in the Completion Note. The spike transcript stays local.
 
 ---
 
@@ -292,7 +291,7 @@ response, spike transcript) goes in the Completion Note.
 4. Re-run the four `grep -c -F` anchor checks (each must print `1`).
 5. Mark `in-progress`; commit only the index file.
 6. Implement; run the spike in two OS processes; never invent spike output.
-7. `sdd/state/` may be git-ignored in parts — `git add -f sdd/state/FEAT-670/spike-embedded-two-writers.md` if needed.
+7. Never stage the spike note; only its observed error class goes in the Completion Note.
 8. Commit only the listed files: `feat(helixdb-provider): TASK-4375 — docker/helixdb stack, make target, docs skeleton, spike`.
 9. `scripts/sdd/close_task.sh TASK-4375 helixdb-provider verified` (or `partial` if the spike could not run), fill the Completion Note, commit.
 

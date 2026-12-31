@@ -82,12 +82,16 @@ Roster seats (see `examples/sdd-coder-mcp.yaml`):
 
 Take `google_coding` model ids from `agy models`.
 
-Live tests, run on a host with credentials, from the checkout under test:
+Run the live tests on a host with credentials, from the checkout under test.
+Set `PROBE_DIR` to an absolute path for this run. Use a fresh directory under
+`artifacts/private/<run-id>/` in the current checkout for a disposable verdict.
+For a verdict needed after the worktree is removed, use a run directory under
+`.parrot/research/FEAT-966/` in the primary checkout.
 
 ```bash
 WT="$(pwd)"
 PARROT_TEST_LIVE_ANTIGRAVITY=1 \
-PARROT_LIVE_ANTIGRAVITY_REPORT="$WT/sdd/state/FEAT-966/probe-verdict.json" \
+PARROT_LIVE_ANTIGRAVITY_REPORT="${PROBE_DIR:?Set PROBE_DIR to the absolute private run directory}/probe-verdict.json" \
 PYTHONPATH="$WT/packages/ai-parrot/src:$WT/packages/ai-parrot-client-google/src" \
   pytest "$WT/packages/ai-parrot/tests/flows/dev_loop/test_antigravity_live.py" -v
 ```

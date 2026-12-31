@@ -460,11 +460,14 @@ relation (`deterministic` / `llm` + confidence / `community`).
 
 ## 10. Supervised document ingestion (`ingest`, FEAT-402)
 
-For PDF/DOCX/PPTX/XLSX/HTML/EPUB/MD/TXT corpora with editorial control: a
-YAML charter (`.parrot/charter.yaml`, example in
-`sdd/state/FEAT-402-supervised-wiki-ingestion/references/charter.example.yaml`)
-defines scope, audience and thresholds; a lightweight model triages and only the gray zone
-escalates to the heavy model. Exactly **one** mode per run.
+For PDF/DOCX/PPTX/XLSX/HTML/EPUB/MD/TXT corpora with editorial control,
+put the YAML charter in `.parrot/charter.yaml`. Describe the intended audience
+and what belongs in its wiki in the `scope.include` and `scope.exclude` rules.
+The `weights` for density, novelty, and durability sum to approximately one.
+Scores below `thresholds.reject` are rejected, and scores at or above
+`thresholds.admit` are admitted. The lightweight model triages first and
+escalates only the gap between the two thresholds to the heavy model.
+Choose exactly **one** mode per run.
 
 ```bash
 export WIKI_LIGHTWEIGHT_MODEL=anthropic:claude-haiku-4-5

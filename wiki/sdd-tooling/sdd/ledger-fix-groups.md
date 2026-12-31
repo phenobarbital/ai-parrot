@@ -25,6 +25,9 @@ and its rows then show different `feature=` values. No feature ID stands for the
 
 ## Public API
 
+- [`IssueResolution` and `ClosureValidation`](ref:parrot.knowledge.wiki.ledger.resolution_models) — explicit assertions and revision-bound evidence.
+- [`collect_resolution_plan` and `record_resolution`](ref:parrot.sdd.scripts.close_resolved_issues) — association and recorded assertions.
+
 - [`enrich_issue_listing` and `render_issue_listing`](ref:parrot.knowledge.wiki.ledger.listing) — add
   `fix_group_id` and `feature_id` to issue rows, and render the text listing with its one-line fix hint.
 - [`LedgerService.list_issues`](ref:parrot.knowledge.wiki.ledger.service) — reads one ledger snapshot, applies the
@@ -36,7 +39,7 @@ and its rows then show different `feature=` values. No feature ID stands for the
 
 ## Configuration & Parameters
 
-Nothing new to configure: no setting, environment variable or schema change. `ledger list` keeps its options:
+`ledger list` keeps its options:
 
 | Option | Default | Effect on the identifiers |
 |---|---|---|
@@ -63,6 +66,27 @@ The text listing adds `group=<id|->` and `feature=<id|->` to the end of each row
 shortened, and `-` means "not available". When at least one row shows a group, the listing ends with one hint line.
 
 ## Usage Examples
+
+Associating an issue with a task, spec or index does not execute its fix or prove closure. Record a separate
+`resolved`, `partial` or `deferred` assertion for each issue. An assertion contains `issue_id`, `outcome`, `reason`,
+`task_ids`, full 40-character `commit_shas` and repository-relative `resolution_files`. Validation contains
+`head_sha`, `checked_files`, `verdict`, `documentation_only`, `artifacts` and `review`; artifacts and review are
+evidence references. Missing legacy evidence is reported, not inferred. A claimed issue also requires a claim binding
+for the index `feature_id`; unbound claims, including older ones, are refused.
+
+Inline fixes use an ignored `sdd/state/.brief/<run_id>/closure.index.json`, created exclusively with `type` set to
+`inline`, `feature_id` set to `inline:<run_id>`, `base_branch`, `claim_actor`, `ledger_issues`, `tasks: []` and
+`issue_resolutions: {}`. Never stage it. It is local to the run; preparation preserves the evidence needed for retry
+after the worktree is removed. Index-only follow-ups can associate issues but do not by themselves prove a fix.
+
+```bash
+parrot sdd closeout resolve-issues --action record-resolution --worktree "$WORKTREE_PATH" --index "$INDEX" --resolution-file "$RESOLUTION"
+parrot sdd closeout resolve-issues --action plan --worktree "$WORKTREE_PATH" --index "$INDEX" --base "origin/$BASE_BRANCH"
+```
+
+Inspect each candidate's reason codes. Partial and deferred assertions remain open, even after integration. Plan is
+read-only; omitted `--action` is also preview. Exit 2 means invalid input, 3 conflict or blocked, and 4 pending;
+inspect the JSON report and recover each issue individually. Event delivery and Jira are independent outcomes.
 
 The identifiers below are **samples** from a synthetic ledger, rendered by the delivered `render_issue_listing`.
 They are not issues in any real ledger.
@@ -139,13 +163,15 @@ members, and `/sdd-fix --top N` and the picker are unchanged.
   `--lane` is refused before any claim, because the group's full membership and its computed lane are used.
 - **Claims are still per issue.** Selecting a group only schedules its members. Each issue is claimed on its own; an
   issue whose claim fails (another session holds it) is dropped, and the scope is never widened afterwards. Closing
-  still needs both keys (the agent asserts the issue resolved, and one of its files appears in the diff), plus
-  `--resolved-by` evidence. Unfinished issues are released or handed off to `/sdd-done` exactly as before. See the
-  `/sdd-fix` workflow (`.claude/commands/sdd-fix.md`).
+  requires an explicit resolved assertion, verified evidence, integration proof and a matching claim binding.
+  Unfinished issues must be accounted for individually: hand off, release under the ownership guard, or report a blocker.
 - **Listing remotely, fixing locally.** In remote mode, `ledger list` shows the remote ledger's groups and never
   reads the local ledger or task indexes. `/sdd-fix` always plans against the ledger it runs on; there is no remote
   fix execution. A group ID copied from a remote listing only matches when the local ledger has the same open pool;
   otherwise it is a no-op like any stale ID.
+- **Upgrade together.** Older hosts may not enforce revision guards. Coordinate upgrades of all hosts sharing the
+  ledger; these guards are not distributed leases. Unknown activity is not proof of abandonment, and a pending
+  closure or delivery must be reconciled before treating work as finished.
 
 ## Related
 

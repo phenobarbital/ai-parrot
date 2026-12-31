@@ -9,6 +9,51 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [3.1.4] — 2026-12-30 — Chrome tab inspection, Loop questions, A2UI catalog 1.9.0
+
+### Added
+- **Chrome tab inspection** (FEAT-1087, `ai-parrot-tools`): with the opt-in `connection_mode: attach`,
+  `WebBrowsingToolkit` connects to a running local Chrome and reads one selected tab's console, network, HAR and
+  page metrics. JSON bodies, WebSocket frames and request interception are separate opt-ins. Use a dedicated Chrome
+  profile. See `wiki/bots/web-navigator-agent.md`.
+- **Loop question** (FEAT-1083, `parrot-formdesigner`): an `ARRAY` of `GROUP` with a `repeat` block repeats its
+  questions, driven by a button or by an integer question. HTML, A2UI, PDF, Adaptive Card, Teams, Telegram and audio
+  refuse a form with a Loop. See `wiki/outputs/formdesigner-loop-question.md`.
+- **A2UI `parrot-catalog` 1.9.0** (FEAT-985, FEAT-1091): thermometer targets and category tiles for charts, plus the
+  map, report and dashboard parity props. Renderers must support 1.9.0.
+- **SDD acceptance contract** (FEAT-1093): new features map every acceptance criterion to its tasks, and `/sdd-done`
+  blocks on uncovered or failed criteria. Existing indexes stay advisory. See `wiki/sdd-tooling/sdd/acceptance.md`.
+- **`/sdd-brief --plan`** (FEAT-1092): one human-approved plan, implemented in the session or by a worker. See
+  `wiki/sdd-tooling/sdd/plan-lane.md`.
+
+### Changed
+- **Form submissions are stricter** (FEAT-1083, `parrot-formdesigner`): the rows of every `ARRAY` are validated,
+  except relational `embed` arrays, and non-finite numbers are rejected. Submissions that used to pass can now fail
+  with keys like `names[0]`. Review forms with `ARRAY` fields before upgrading.
+- `orjson` is replaced by its patched fork `meteorjson`, because `orjson` has unfixed critical advisories
+  (GHSA-x24x-6cph-g679). `import orjson` keeps working and loads the fork. Other dependencies still install `orjson`;
+  uv projects can add `exclude-dependencies = ["orjson"]` under `[tool.uv]`.
+- Playwright moves to 1.60.0. Run `playwright install` after upgrading.
+- `ai-parrot-server` now requires the matching `ai-parrot` core version or newer.
+- SDD coder: Codex models are checked before dispatch, and installing the Codex integration migrates stale model IDs.
+  The template now lets cheap seats take one-point tasks.
+- SDD: E2E plans live in `sdd/tasks/e2e/`, and `/sdd-done` prunes delivered coder branches.
+
+### Fixed
+- **Updating or deleting a row could address another row's primary key** in the server's bot, prompt, skill, draft and
+  notification models (FEAT-1079). 3.1.2 fixed this only for schedules.
+- PostgreSQL cancellations and client timeouts are raised instead of being swallowed, and a failed infographic recipe
+  save now raises (FEAT-1079).
+- A2A: invisible formatting characters are removed from inbound message text.
+- Redaction masks compound names such as `access_token` and `csrfToken`, and keeps boolean flags readable.
+- Scraping: `Authenticate.custom_steps` keeps each step's typed fields (FEAT-1088).
+- Forms: a blank optional number, rating, upload or similar answer no longer raises, and forms with conditions can be
+  cloned.
+- SDD: `finalize_task` refuses a task whose commits changed no files, `parrot self doctor` skips host checks inside
+  the Claude Code sandbox, and coder sub-worktrees get the feature worktree's native builds.
+
+---
+
 ## [3.1.3] — 2026-12-23 — SDD coder utility seat, automatic Jira tickets, auth SDK fixes
 
 ### Added

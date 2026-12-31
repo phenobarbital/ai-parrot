@@ -4,8 +4,8 @@ Skipped unless the optional extra is installed. These are not product tests:
 each probe records one fact the spec depends on, and a failure here means the
 candidate pin is wrong, not that the backend is broken.
 
-Evidence produced by these probes is transcribed into
-``sdd/state/FEAT-542/lancedb-sdk-contract.md`` (TASK-3057). Run with:
+The checks in this suite reproduce TASK-3057's evidence for the pinned SDK,
+including the hybrid score shape and the cross-process mutation contract. Run with:
 
     uv run pytest packages/ai-parrot-embeddings/tests/test_lancedb_sdk_contract.py -v
 """
@@ -217,7 +217,7 @@ def _mutate_worker(uri: str, prefix: str, n: int, shared_id: bool, barrier, out_
     collection directory, guarding a critical section that (a) reopens the
     table handle to the latest committed version via ``conn.open_table``
     and (b) performs the mutation. A stale cached handle, even under the
-    lock, reproduces duplicate-ID inserts (see module docstring finding).
+    lock, reproduces duplicate-ID inserts (see the concurrent commit test below).
     """
     import asyncio
 

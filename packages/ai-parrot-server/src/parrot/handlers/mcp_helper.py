@@ -25,11 +25,17 @@ from typing import Any, Dict, List
 from aiohttp import web
 from navconfig.logging import logging
 from navigator.views import BaseView
+from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.decorators import is_authenticated, user_session
 from navigator_session import get_session
 from pydantic import ValidationError
 
+from parrot.auth.eval_context import build_eval_context
+from parrot.auth.session_identity import resolve_user_id
+from parrot.handlers import session_mcp
 from parrot.handlers.mcp_persistence import MCPPersistenceService
+from parrot.handlers.navigator_access import authorize_protected_action, filter_protected_resources
+from parrot.handlers.scope import get_scope_resolver
 from parrot.handlers.vault_utils import (
     delete_vault_credential,
     store_vault_credential,
@@ -65,16 +71,12 @@ def _get_user_id_from_handler(handler: BaseView) -> str:
     Raises:
         web.HTTPUnauthorized: If the session or user_id is absent.
     """
-    session = getattr(handler, '_session', None)
-    if not session:
+    if handler.session is None:
         raise web.HTTPUnauthorized(reason="Session not available.")
-    user_id = (
-        session.get('session', {}).get('user_id')
-        or session.get('user_id')
-    )
+    user_id = resolve_user_id(handler.request, handler.session)
     if not user_id:
         raise web.HTTPUnauthorized(reason="User ID not found in session.")
-    return str(user_id)
+    return user_id
 
 
 async def _get_tool_manager(request: web.Request, agent_id: str) -> ToolManager:
@@ -117,6 +119,20 @@ async def _get_tool_manager(request: web.Request, agent_id: str) -> ToolManager:
     return ToolManager()
 
 
+async def _is_mcp_server_permitted(request: web.Request, name: str) -> bool:
+    """Apply the PBAC MCP server filter to one server name, failing closed."""
+    return bool(
+        await session_mcp.filter_mcp_servers(
+            request,
+            [{"name": name}],
+            admit=filter_protected_resources,
+            build_context=lambda: build_eval_context(request),
+            resource_type=ResourceType.MCP,
+            logger=logger,
+        )
+    )
+
+
 # ---------------------------------------------------------------------------
 # MCPHelperHandler — catalog and activation
 # ---------------------------------------------------------------------------
@@ -153,10 +169,17 @@ class MCPHelperHandler(BaseView):
 
         Returns:
             200 JSON with registered tool names.
-            400 if params validation fails or server already active.
+            400 if params validation fails.
+            403 if the caller may not configure the agent or use the server, the
+            tenant tooling policy refuses it, or its destination is not public.
             502 if the MCP server fails to connect.
+            503 if the request scope cannot be resolved.
             500 on Vault or config-build errors.
         """
+        # Same gate as PATCH, before anything of the request is read.
+        agent_id = self.request.match_info.get("agent_id", "")
+        admitted = await authorize_protected_action(self.request, action="agent:configure", resource_name=agent_id)
+
         try:
             user_id = _get_user_id_from_handler(self)
         except web.HTTPUnauthorized as exc:
@@ -179,35 +202,17 @@ class MCPHelperHandler(BaseView):
         except ValueError as exc:
             return self.error(str(exc), status=400)
 
-        agent_id = self.request.match_info.get("agent_id", "")
-
-        # --- Duplicate-activation guard ---
-        # Fetch the ToolManager early so we can check for an already-active server
-        # before spending a Vault write + DB round-trip on a no-op activation.
-        tool_manager = await _get_tool_manager(self.request, agent_id)
-        if req.server in tool_manager.list_mcp_servers():
-            logger.debug(
-                "MCP server '%s' already active for agent='%s' — skipping re-activation.",
-                req.server,
-                agent_id,
-            )
-            active_tools: List[str] = [
-                name for name in tool_manager._tools
-                if name.startswith(f"mcp_{req.server}_")
-            ]
-            return self.json_response({
-                "server": req.server,
-                "tools": active_tools,
-                "tool_count": len(active_tools),
-                "message": "Server already active.",
-            })
-
         # Separate secret params from non-secret params
         desc = _registry.get_server(req.server)
         if desc is None:
             # Unreachable in practice — validate_params already raised for unknown servers.
             # Kept as an explicit guard against future registry refactors.
             return self.error(f"Server '{req.server}' not found.", status=400)
+
+        # Factories forward extra keywords into the client config (``command``, ``args``, ``env``,
+        # ``transport``), so only the descriptor's own parameters may come from the request.
+        if set(req.params) - {p.name for p in desc.params}:
+            return self.error(f"Unsupported parameter for MCP server '{req.server}'.", status=400)
 
         secret_param_names: set[str] = {
             p.name for p in desc.params if p.type == MCPParamType.SECRET
@@ -218,19 +223,6 @@ class MCPHelperHandler(BaseView):
         non_secret_params: Dict[str, Any] = {
             k: v for k, v in validated_params.items() if k not in secret_param_names
         }
-
-        # Store secrets in Vault (only if there are any)
-        vault_name: str | None = None
-        if secret_params:
-            vault_name = f"mcp_{req.server}_{agent_id}"
-            try:
-                await store_vault_credential(user_id, vault_name, secret_params)
-            except RuntimeError as exc:
-                logger.error("Vault unavailable for MCP activation: %s", exc)
-                return self.error("Encryption service unavailable.", status=500)
-            except Exception as exc:
-                logger.error("Failed to store MCP secrets in Vault: %s", exc)
-                return self.error("Failed to store credentials.", status=500)
 
         # Build the MCPClientConfig using the factory function
         factory_kwargs = {**non_secret_params, **secret_params}
@@ -243,13 +235,20 @@ class MCPHelperHandler(BaseView):
                 status=400,
             )
 
+        if not await _is_mcp_server_permitted(self.request, req.server):
+            return self.json_response({"message": f"MCP server '{req.server}' is not permitted."}, status=403)
+        if not session_mcp.valid_account_id(req.server, factory_kwargs):
+            return self.json_response(
+                {"message": f"Destination of MCP server '{req.server}' is not permitted."}, status=403
+            )
+
         try:
-            mcp_config = factory_fn(**factory_kwargs)
+            candidate = factory_fn(**factory_kwargs)
         except Exception as exc:
-            # Do NOT include exc in the response — factory_kwargs contains secret
+            # Neither log nor return exc — factory_kwargs contains secret
             # values and the exception message may echo them back.
             logger.error(
-                "Factory function failed for '%s': %s", req.server, exc, exc_info=True
+                "Factory function failed for '%s': %s", req.server, type(exc).__name__
             )
             return self.error(
                 f"Failed to build server config for '{req.server}'. "
@@ -257,19 +256,100 @@ class MCPHelperHandler(BaseView):
                 status=500,
             )
 
-        # Register on the session ToolManager (already fetched above)
+        # A later resolution may revoke admission, never switch the activation to another tenant.
         try:
-            tool_names: List[str] = await tool_manager.add_mcp_server(mcp_config)
+            scope = await get_scope_resolver(self.request.app).resolve(self.request)
+            if (
+                admitted is None
+                or user_id != admitted.user_id
+                or scope.user_id != admitted.user_id
+                or scope.tenant != admitted.tenant_id
+            ):
+                raise web.HTTPForbidden(reason="MCP authorization changed during activation")
+            tenant = admitted.tenant_id
+        except web.HTTPException:
+            raise
         except Exception as exc:
+            logger.warning("Scope resolution failed for MCP activation: %s", type(exc).__name__)
+            # self.error() turns a 503 into a 400.
+            return self.json_response({"message": "Scope resolution is unavailable."}, status=503)
+
+        # Apply the tenant policy before any secret, preference or client exists.
+        mcp_config = session_mcp.resolve_preference(candidate, self.request.app, tenant, user_id)
+        if mcp_config is None:
+            return self.json_response(
+                {"message": f"MCP server '{req.server}' is not permitted."}, status=403
+            )
+
+        if mcp_config.name != req.server and not await _is_mcp_server_permitted(self.request, mcp_config.name):
+            return self.json_response({"message": f"MCP server '{req.server}' is not permitted."}, status=403)
+        # A user-chosen destination must be public. Operator-registered servers replace the candidate.
+        if mcp_config is candidate and not await session_mcp.admit_destination(req.server, factory_kwargs, candidate):
+            return self.json_response(
+                {"message": f"Destination of MCP server '{req.server}' is not permitted."}, status=403
+            )
+
+        # --- Duplicate-activation guard ---
+        # Avoid spending a Vault write + DB round-trip on a no-op activation.
+        tool_manager = await _get_tool_manager(self.request, agent_id)
+        replacing = mcp_config.name in tool_manager.list_mcp_servers()
+        if replacing and session_mcp.activator_tenant(tool_manager.get_mcp_config(mcp_config.name)) == tenant:
+            logger.debug(
+                "MCP server '%s' already active for agent='%s' — skipping re-activation.",
+                req.server,
+                agent_id,
+            )
+            active_tools: List[str] = [
+                name for name in tool_manager._tools
+                if name.startswith(f"mcp_{mcp_config.name}_")
+            ]
+            return self.json_response({
+                "server": req.server,
+                "tools": active_tools,
+                "tool_count": len(active_tools),
+                "message": "Server already active.",
+            })
+
+        # Store secrets in Vault (only if there are any)
+        vault_name: str | None = None
+        if secret_params:
+            vault_name = f"mcp_{req.server}_{agent_id}"
+            try:
+                await store_vault_credential(user_id, vault_name, secret_params)
+            except RuntimeError as exc:
+                logger.error("Vault unavailable for MCP activation: %s", type(exc).__name__)
+                return self.error("Encryption service unavailable.", status=500)
+            except Exception as exc:
+                logger.error("Failed to store MCP secrets in Vault: %s", type(exc).__name__)
+                return self.error("Failed to store credentials.", status=500)
+
+        # Another tenant's client is never reused: close it before activating this one.
+        if replacing:
+            await tool_manager.remove_mcp_server(mcp_config.name)
+
+        # Register on the session ToolManager, bound to the activating tenant
+        session_mcp.bind_activator_tenant(mcp_config, tenant)
+        try:
+            tool_names: List[str] = await session_mcp.connect_server(tool_manager, mcp_config)
+        except Exception as exc:
+            # A transport error can quote credentials, including host-owned ones.
             logger.warning(
                 "MCP server '%s' connection failed during activation: %s",
                 req.server,
-                exc,
+                type(exc).__name__,
             )
             return self.error(
-                f"MCP server '{req.server}' failed to connect: {exc}",
+                f"MCP server '{req.server}' failed to connect.",
                 status=502,
             )
+
+        # A concurrent activation under another tenant may have taken the name: report it, persist nothing.
+        current = tool_manager.get_mcp_config(mcp_config.name)
+        if not tool_names and current is not None and current is not mcp_config:
+            if session_mcp.activator_tenant(current) != tenant:
+                return self.json_response(
+                    {"message": f"MCP server '{req.server}' is being activated elsewhere. Retry."}, status=409
+                )
 
         # Persist non-secret config
         persistence = MCPPersistenceService()
@@ -288,7 +368,7 @@ class MCPHelperHandler(BaseView):
             logger.warning(
                 "Failed to persist MCP config for '%s': %s",
                 req.server,
-                exc,
+                type(exc).__name__,
             )
 
         logger.info(
@@ -330,6 +410,19 @@ class MCPActiveHandler(BaseView):
         tool_manager = await _get_tool_manager(self.request, agent_id)
 
         servers = tool_manager.list_mcp_servers()
+        if servers:
+            # Only the servers the caller's current tenant activated are listed.
+            try:
+                tenant = (await get_scope_resolver(self.request.app).resolve(self.request)).tenant
+            except web.HTTPException:
+                raise
+            except Exception as exc:
+                logger.warning("Scope resolution failed for MCP listing: %s", type(exc).__name__)
+                return self.json_response({"message": "Scope resolution is unavailable."}, status=503)
+            servers = [
+                name for name in servers
+                if session_mcp.activator_tenant(tool_manager.get_mcp_config(name)) == tenant
+            ]
         return self.json_response({
             "agent_id": agent_id,
             "active_servers": servers,

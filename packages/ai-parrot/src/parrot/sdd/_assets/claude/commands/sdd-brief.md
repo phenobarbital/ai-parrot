@@ -74,21 +74,36 @@ source title or text.
 
 ### 4. Claim a Ledger Source
 
-For a ledger source only, claim the issue before research:
+For a ledger source only, claim the issue before research. Mint this session's actor ONCE,
+`ACTOR=agent:sdd-brief:<8 hex>` (`od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`), and reuse that literal string.
+
+**Claim and bind in one step (FEAT-1101).** The first binding is written only by the action that makes the claim. A
+binding records which process owns this exact claim, so recovery never guesses. `<root>` is the main checkout,
+`<execution-key>` is `BRIEF-<KEY>`, and `<supervisor-pid>` is this agent session's own long-lived process (`$PPID`
+in a tool-run shell; check with `ps -o pid,comm -p $PPID`):
 
 ```bash
-wikitoolkit ledger claim <id> --actor agent:sdd-brief
+DIR="<root>/sdd/state/.brief/claims-<8 hex>"; mkdir -p "$DIR"      # git-ignored
+parrot sdd closeout resolve-issues --action claim --root <root> --issue <id> --actor <ACTOR> \
+    --execution-key <execution-key> --supervisor-pid <supervisor-pid> --binding-file "$DIR/binding.json"
 ```
 
-Record that claim. Every abort after this claim and before step 8 must release
-it with the verified ledger subcommand:
+`<id>` is the full `issue:<12 hex>` form; `$DIR` does not survive into a later tool call, so reuse the literal path.
+The binding file must not exist yet. The action claims only an open issue, and a non-zero exit means this session
+holds no usable claim: report its output. Claiming runs on the host only. Later transitions edit the phase in the
+saved binding and use `--action bind-claim`; never use `bind-claim` to create a first binding.
+
+**Voluntary withdrawal.** Every abort after the claim and before delegation (including step 8 onwards and *Cancel*)
+withdraws it, and only the running supervisor bound above may do so:
 
 ```bash
-wikitoolkit ledger unclaim <id> --reason "<why>" --actor agent:sdd-brief
+parrot sdd closeout resolve-issues --action release-claim --root <root> --issue <id> \
+    --expected-revision <lifecycle_event_id> --reason "<why>" --owner-binding "$DIR/binding.json"
 ```
 
-If release fails, print that exact recovery command and the reason; do not
-silently leave the issue claimed.
+On refusal keep the claim and report the blocker. Never fall back to `ledger unclaim`, `--force` or
+`--reviewed-orphan`. Never release during a launch, after a hand-off or over a pending closure. Recovery after this
+session ends goes through `--action audit-claims` and a `release-claim` of a positively inactive owner.
 
 ### 5. Research
 
@@ -122,13 +137,46 @@ Ask at most five questions, as one batch, and only for decisions that research
 could not settle. With `--no-interview`, do not ask; record each unresolved
 decision beneath `## Assumptions` in the draft instead.
 
+### Private files
+
+Resolve these roots on entry, on resume and in each independent shell that uses them.
+
+```bash
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(cd "$COMMON/.." && pwd -P) || exit 1
+RESEARCH="$PRIMARY/.parrot/research"
+CHECKOUT=$(git rev-parse --show-toplevel) || exit 1
+SCRATCH="$CHECKOUT/artifacts/private"
+```
+
+Before each write or move, check every selected path, including the final file.
+Reject traversal, symlinks (including dangling links) and non-directory parents.
+For research use `owner="$PRIMARY"` and for scratch use `owner="$CHECKOUT"`.
+Require an owner-relative path under the corresponding root, a successful
+`git -C "$owner" check-ignore -q -- "$relative"` and a successful
+`git -C "$owner" --literal-pathspecs ls-files -- "$relative"` with **empty** output.
+Stop on unsafe paths or Git failure and report the path without its contents.
+
+Keep resume, handoff and audit evidence in `$RESEARCH` from the start. Only disposable
+inputs may use `$SCRATCH/<run-id>/`. Create each new run with exclusive `mkdir` after
+checking its parents. The operator cleans scratch. Never copy a scratch tree, depend
+on it for resume, stage private files, send them to logs or upload them to CI.
+Restate technical facts in public documents without customer names, email addresses
+or data rows. Private paths are optional local audit information only.
+
+For both plan and draft modes create `$RESEARCH/.brief/<slug>-<RUN_ID>/` once.
+Keep the plan, source and resumable files together. Pass the exact run directory
+to the next session and reopen it from any checkout after rechecking the paths.
+Only stale intake runs are pruned automatically. The operator removes old briefs.
+Render only approved, sanitized content into the tracked worktree files below.
+
 ### 7b. Plan Lane (`--plan`)
 
 Only with `--plan`; otherwise continue at step 8. This lane has no size or severity limit: whoever passes the flag
 owns that call. Until the approval below, write nothing outside the git-ignored staging directory and provision
 no worktree.
 
-1. **Stage the plan.** Render `sdd/templates/plan.md` to `sdd/state/.brief/<slug>-<RUN_ID>/plan.md` (this replaces
+1. **Stage the plan.** Render `sdd/templates/plan.md` to `$RESEARCH/.brief/<slug>-<RUN_ID>/plan.md` (this replaces
    step 8). Number the requirements; each step cites the ones it serves and ends with a **Demo:** line naming an
    observable check. Someone who has not seen this conversation must be able to implement the change from the plan
    alone. Print the whole plan.
@@ -136,7 +184,8 @@ no worktree.
    - *Implement here* — this session implements the plan.
    - *Launch worker* — a detached `sdd-worker` implements it. Do not offer it with `--inline`.
    - *Revise* — apply the correction to the staged plan, print it and ask again, as often as needed.
-   - *Cancel* — release any ledger claim as step 4 requires, leave the staged plan for inspection and stop.
+   - *Cancel* — withdraw any ledger claim as step 4 describes (report a refusal), leave the staged plan for
+     inspection and stop.
 3. **Materialize the approved plan** with steps 9-11 and these differences:
    - The document is `<wt>/sdd/briefs/<slug>.plan.md`, not `<slug>.brief.md`. Use that path in `write-index`, in
      `parrot sdd jira prepare` and in `git add`. The `ledger_issue`, `ledger_issues` and `claim_actor` rules of
@@ -168,8 +217,10 @@ no worktree.
    5. Fill in `## Completion Note`, run `parrot sdd task close HOTFIX-<KEY>-1 <slug> verified` from `<wt>`, and
       check that `git -C <wt> status --short` lists the plan and the index as staged and no other tracked change.
       Commit
-      `sdd: complete HOTFIX-<KEY>-1 — <title>` and push the branch.
-   6. Skip step 12 and finish with `/sdd-done <KEY>`, which opens the PR; never open it here.
+      `sdd: complete HOTFIX-<KEY>-1 — <title>`. For a ledger source, record the assertion of step 12a for every
+      owned issue and commit the index. Then push the branch.
+   6. Skip the launch of step 12 and finish with `/sdd-done <KEY>`, which opens the PR and prepares and confirms
+      the closures; never open it here.
 
    When a **Demo** check, a validation command or lint is still red after one fix attempt, stop: leave the task
    `in-progress`, do not push, and report the failing command and its output.
@@ -179,7 +230,7 @@ no worktree.
 Stage the validated draft at:
 
 ```text
-sdd/state/.brief/<slug>-<RUN_ID>/
+$RESEARCH/.brief/<slug>-<RUN_ID>/
 ```
 
 This location is git-ignored. It is staging only: do not write the committed
@@ -200,7 +251,7 @@ upstream; do not add one until step 11.
 
 Inside `<wt>`, render `sdd/briefs/<slug>.brief.md` from
 `sdd/templates/brief.md`, including `ledger_issue` in its frontmatter for a
-ledger source. For a ledger source also write `ledger_issues: [<id>]` and `claim_actor: agent:sdd-brief` (the actor of the
+ledger source. For a ledger source also write `ledger_issues: [<id>]` and `claim_actor: <ACTOR>` (the actor of the
 step 4 claim). Write every ledger id in its full `issue:<12 hex>` form, as `wikitoolkit ledger show` prints it, even
 when the source was given as a bare hex id: `/sdd-done` finds the issues to close by that form. Pass the issue's severity and kind to the index writer —
 `parrot sdd brief write-index <brief.md> --tasks <tasks.json> --worktree-root <wt> --max-severity <severity> --kind <kind>` —
@@ -235,16 +286,19 @@ already-published intents after a successful push.
 
 ```bash
 # Prepare the optional Jira intent before staging (first publication only; prints nothing for historical sources)
+git -C <wt> diff --cached --quiet || exit 1
 brief="sdd/briefs/<slug>.brief.md"   # relative to <wt>
 intent="$(cd <wt> && parrot sdd jira prepare "$brief" --work-kind hotfix)" || {
   echo "⚠️  Jira intent preparation failed; preserve source publication and inspect the reported setting."
   intent=""
 }
-git -C <wt> add sdd/briefs/<slug>.brief.md sdd/briefs/<slug>/tasks/ sdd/briefs/<slug>.index.json
+git -C <wt> add sdd/briefs/<slug>.brief.md sdd/briefs/<slug>/tasks/ sdd/briefs/<slug>.index.json || exit 1
 if [ -n "$intent" ]; then
-  git -C <wt> add -- "$intent"
+  git -C <wt> add -- "$intent" || exit 1
 fi
-git -C <wt> commit -m "sdd: add brief for <KEY> — <slug>"
+git -C <wt> diff --cached --name-only || exit 1
+# Stop on any unexpected path. Preserve the shared draft if publication fails.
+git -C <wt> commit -m "sdd: add brief for <KEY> — <slug>" || exit 1
 published_branch="<branch>"
 if git -C <wt> push -u origin "$published_branch"; then
   if ! (cd <wt> && parrot sdd jira dispatch --ref "$published_branch"); then
@@ -263,11 +317,38 @@ Do not push to or merge into the `hotfix_base` branch (`main` by default).
 ### 12. Hand Off
 
 Report the worktree path, brief path (the plan path with `--plan`) and materialized task IDs. Unless `--inline`
-was given, launch the worker yourself, detached:
+was given, launch the worker yourself, detached.
+
+For a ledger source, hand the binding over with the launch (FEAT-1031). Check `command -v tmux` first. Before
+launching, persist `launch_pending` for each claimed issue (same execution key and supervisor): set `.phase` to
+`launch_pending` in its saved binding (`jq`, written to a new file) and run
+`parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <new file>`:
 
 ```bash
 parrot sdd launch worker <KEY> --tmux --detach
 ```
+
+Once it succeeded, bind the worker for the same claim: read `tmux list-panes -t <session> -F '#{pane_id} #{pane_pid}'`,
+then in the saved binding set `.phase` to `handed_off`, `.pid` to the pane PID, `.process_start` to that process's
+start time (`STAT=$(cat /proc/<pane_pid>/stat); awk '{print $20}' <<<"${STAT##*) }"`), `.tmux_session` to the session
+and `.tmux_pane` to the pane ID (`%<n>`), and run `--action bind-claim` with it. A failed launch leaves the binding
+`launch_pending`, which no automatic path releases. If the owner then starts a worker by hand, the owner records
+the hand-off with:
+`parrot sdd closeout resolve-issues --action adopt-worker --root <root> --issue <id> \
+    --expected-revision <lifecycle_event_id> --tmux-session <session> --reason "<why>"`.
+Adoption must prove the live worker belongs to the binding's execution; a refusal leaves the claim in place.
+
+**12a. Assertions.** Whoever implements records one explicit assertion per owned issue (`resolved`, `partial` or
+`deferred`) once the task is closed, and keeps partial and deferred ones:
+
+```bash
+parrot sdd closeout resolve-issues --action record-resolution --worktree <wt> \
+    --index sdd/briefs/<slug>.index.json --resolution-file <resolution.json>
+```
+
+`resolution.json` holds `issue_id`, `outcome`, `reason`, `task_ids` (every task of the brief), full 40-character
+`commit_shas` and the `resolution_files` those commits changed. Commit the index. Closure is then prepared and
+confirmed by `/sdd-done`; an opened PR never closes an issue.
 
 On success print the tmux session it names, `tmux attach -t <session>`, and `/sdd-done <KEY>` as the closing
 step, then stop: the worker builds the brief. If `tmux` is not installed, say so and fall back to the

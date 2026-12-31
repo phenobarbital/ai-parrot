@@ -21,7 +21,10 @@ def test_provisions_through_ensure_worktree_brief_key() -> None:
 
 def test_ledger_main_refusal_text_present() -> None:
     """Ledger briefs must retain their non-main base refusal."""
-    assert "⚠️  Ledger-sourced briefs always base on the configured base_branch; --base-branch <hotfix_base> is refused." in _text()
+    assert (
+        "⚠️  Ledger-sourced briefs always base on the configured base_branch; --base-branch <hotfix_base> is refused."
+        in _text()
+    )
 
 
 def test_research_floor_stated() -> None:
@@ -55,7 +58,14 @@ def test_hand_off_launches_worker_by_default() -> None:
     assert "keep the brief and any ledger claim" in hand_off
     assert "[--inline]" in text
     assert "--max-severity <severity> --kind <kind>" in text
-    assert "claim_actor: agent:sdd-brief" in text
+    assert "claim_actor: <ACTOR>" in text
+    assert "--action claim" in text
+    assert "--action bind-claim" in text
+    assert "adopt-worker" in hand_off
+    assert "--owner-binding" in text
+    assert "--action record-resolution" in text
+    assert "launch_pending" in hand_off and "handed_off" in hand_off
+    assert "wikitoolkit ledger unclaim" not in text
     assert "full `issue:<12 hex>` form" in text
 
 
@@ -84,7 +94,7 @@ def test_plan_lane_gate() -> None:
         "*Launch worker*",
         "*Revise*",
         "*Cancel*",
-        "release any ledger claim",
+        "withdraw any ledger claim",
         "Do not offer it with `--inline`",
         "approved_at",
         "approved_by",

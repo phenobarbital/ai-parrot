@@ -38,7 +38,7 @@ when safe.
 - Always show a verification report before writing closeout state.
 - Never push directly to the `hotfix_base` and never merge into it (`--merge` with that base is refused before any push).
 - `$sdd-done` opens the PR itself in every flow against `base_branch`, the `hotfix_base` included; on `gh` failure keep the worktree/branch, print the manual command and exit non-zero.
-- A brief (`sdd/briefs/<slug>.index.json`, no FEAT id) uses its own lane: resolve by scanning worktrees, verify the per-brief index + Validation Commands, close in place, never check out a branch in the shared checkout; close its `ledger_issue` only after a confirmed merge. For a fix-group brief (FEAT-965) evaluate `parrot sdd closeout resolve-issues --dry-run` over the per-brief index before pushing, unclaim the ids that fail a key, and close each passing id of `ledger_issues` after the confirmed merge with the brief's `claim_actor` (fallback `agent:sdd-brief`). When `sdd/config.json` has a `jira` block, follow each of those closes with `wikitoolkit ledger jira push --close-only --issue <id>` (print it next to the close command on a PR-only finish); a Jira failure never fails the finish.
+- A brief (`sdd/briefs/<slug>.index.json`, no FEAT id) uses its own lane: resolve by scanning worktrees, verify the per-brief index + Validation Commands, close in place, never check out a branch in the shared checkout; close its ledger issues only through the revision-guarded coordinator once integration is observed. For a fix-group brief (FEAT-965, FEAT-1031) read `ledger_issues` and `claim_actor`, stamp the verified brief tasks, and before any push run `parrot sdd closeout resolve-issues --action plan` over the per-brief index; record missing assertions with `--action record-resolution` only when the implementer or owner makes them; then prepare, push and confirm as in steps 8.1, 9 and 12.2.
 - During brief validation, apply the host reconciliation and environment-error rules in the test report step before verifying a required check. When `test_command` is set, run it once from the worktree root too; an outstanding or failed required check stops the brief.
 - Use `--sync-down` only after the hotfix PR has merged to the `hotfix_base`.
 - Use `--sync-dev` only as a deprecated alias for `--sync-down`.
@@ -69,6 +69,8 @@ Changes after checkpoint require new hashes/evidence and invalidate old review c
 For sdd-done, preserve existing verification stamping, approval and push/merge policy;
 do not run task closure again on base_branch and do not clean worktrees with unknown activity.
 
+0. Unless `--dry-run`, retry prepared closures once (FEAT-1031): `parrot sdd closeout resolve-issues --action retry
+   --root <MAIN_ROOT>`; report pending and blocked operations and continue.
 1. Resolve feature:
    - scan `sdd/tasks/index/*.json`, excluding `_orphans.json`
    - match `feature_id`, numeric suffix, exact feature slug, or slug substring
@@ -244,28 +246,46 @@ do not run task closure again on base_branch and do not clean worktrees with unk
      path with `git -C "$WORKTREE_PATH" add -- <path>`;
      never stage the whole lessons directory
    - commit `sdd: close tasks for FEAT-NNN - <feature-slug>`
-8.1. Close resolved ledger issues (feature flows only, after step 8, before step 11's snapshot):
-   - the `$sdd-fix` SDD lane hands issue closure to this step; without it fixed
-     issues stay `claimed`/`open` after merge
-   - run `parrot sdd closeout resolve-issues --worktree <worktree>
-     --index sdd/tasks/index/<feature>.json --base origin/<BASE_BRANCH>
-     --feature-id FEAT-NNN` inside the worktree (`--dry-run` to preview);
-     strip any banner before the JSON report
-   - links: a task's `**Discovered-from**: \`issue:<id>\`` line, or `issue:<id>`
-     in the spec frontmatter (never the spec body)
-   - two keys, fail-closed: every linked task `done` + `verified`, AND one of the
-     issue's files in `git diff --name-only origin/<BASE_BRANCH>...HEAD`; closes with
-     `ledger close --resolved-by task:TASK-NNN --actor agent:sdd-done`
-   - report `skipped`/`read-only`/`error` rows (read-only →
-     `(NOT closed: shared ledger is read-only)`); never fails `$sdd-done`
+8.1. Check ledger resolution assertions (FEAT-1031; full Step 7.1), after step 8; nothing closes here:
+   - links: the index `ledger_issue`/`ledger_issues`/`discovered_from`, a task's `**Discovered-from**: \`issue:<id>\``
+     line, or `issue:<id>` in the spec frontmatter (never the spec body)
+   - run `parrot sdd closeout resolve-issues --action plan --worktree <worktree> --index <index> --base origin/<base_branch>`
+   - each candidate needs an explicit `resolved`/`partial`/`deferred` assertion from the implementer or owner; record it
+     with `--action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>` and
+     commit the index; never infer one from a status, a message or a file overlap
+   - no candidates: skip 8.2 and 12.2; excluded candidates are accounted for in 12.2 and never fail `$sdd-done`
 9. Push feature branch:
    - First run `wikitoolkit ledger outbox status --repo-root <worktree> --json`; on exit 4 report the
      `contaminated_paths` and point to `wiki/sdd-tooling/sdd/ledger-outbox.md` § Legacy feature diff — do not restore or
      drop them and do not block the code PR
    - Never use `git remote set-url --push` or `git config remote.origin.pushurl` to get past the guard: from a worktree they write the shared `.git/config` and block every checkout (issue:d0c89274743b). If `push-protection disable` refuses, stop and report its message to the operator.
-   - Then `parrot sdd worktree push-protection disable <worktree>` (FEAT-813: removes the `no_push` guard a
-     sandboxed worker left; idempotent) — on failure warn and continue
-   - `git -C <worktree> push origin <branch>`
+   - Then, comparing HEAD before and after, `parrot sdd worktree push-protection disable <worktree>` (FEAT-813: removes
+     the `no_push` guard a sandboxed worker left; idempotent). Stop on failure or a set or unreadable
+     `parrot-sdd.signingDeferred` marker. If HEAD was rewritten, have the owner re-attest the signed commits with
+     `record-resolution`, then rerun the applicable gates (acceptance included) without re-stamping.
+8.2. Prepare closures (FEAT-1031; full Step 8.1, which holds the verdict and validation-file script), on the final HEAD:
+   - write the closeout review, run the test selector for the required tier with `--verdict --fresh`, stop if HEAD
+     or a tracked file changed, and build the validation file under `sdd/state/.closure/<key>/`; never synthesize a verdict
+   - `parrot sdd closeout resolve-issues --action prepare --worktree <worktree> --index <index> --base origin/<base_branch> --validation-file <validation.json>`
+     Run `prepare` with `--dry-run` first. If no row is eligible, report the `reason_codes` and skip preparation.
+     The dry run skips ownership checks. Read the actual receipt even on a nonzero exit and save its `operation_id`.
+     If `unowned_claims` is present, keep the worktree and report each excluded issue and reason.
+
+     - `prepared` without an `error_code` is durable, including exit 3 with `unowned_claims`. Compare the dry run's
+       eligible IDs with the exclusions in `issue_results`. If any remain, push the branch and confirm the operation
+       after opening the PR or pushing the merge. If all were excluded, skip confirmation, keep the worktree (brief and
+       inline runs too) and report that nothing will close. Confirming or retrying an empty operation returns `blocked` with `no_eligible_issues`.
+     - Keep the operation ID. After integration, use `confirm` or `--action retry` with it (`--action status` lists the saved IDs); do not
+       run `prepare` again. An earlier rerun can already have returned an existing receipt, including `pending_merge`
+       at exit 4 or exit 3 with `unowned_claims`: resume with that operation and PR.
+       For `confirmed`, `applied` or `pending_delivery`, use `--action retry --operation <operation_id> --root <root>`.
+       Report `complete` from the receipt. Never reopen a `blocked` or `superseded` operation.
+     - On a blocked or superseded receipt, failed preparation or missing receipt, keep the worktree and report
+       the error, details and any applicable retry command. A blocked receipt may include issues that did close: read
+       `issue_results` and `event_ids` before reporting. An unreadable record is reported to the owner;
+       `--action quarantine` is the owner's decision.
+   - compare HEAD again, stop on drift, then `git -C <worktree> push origin <branch>`; if stopping unpushed, restore a
+     previously enabled guard with `push-protection enable <worktree>`
 10. Check merge blockers (feature flows only):
     - If `--merge` flag is set and not a hotfix, run `wikitoolkit ledger blockers <FEAT-ID>`
     - The command prints plain-text blocker lines (never JSON) and exits non-zero
@@ -309,6 +329,14 @@ do not run task closure again on base_branch and do not clean worktrees with unk
     - post_pr never aborts closeout; report its outcome in the step 12 output only
     - the Jira transition is now the opt-in `jira.transition` builtin in `.parrot/sdd_hooks.toml`
       (a `post_pr` hook); it skips with a note when the spec has no Jira key
+12.2. Confirm closures (FEAT-1031; full Step 9.4), feature, brief and inline alike:
+    - for operations with issues awaiting confirmation, run
+      `parrot sdd closeout resolve-issues --action confirm --root <MAIN_ROOT> --operation <operation> --pr <number>`
+      (`--merge`: no `--pr`); exit 4 `pending_merge` is expected for a PR-only finish, so report pending
+    - account for every excluded claim: active handoff, explicit `release-claim` of a positively inactive owner, or a
+      reported blocker; never `ledger unclaim`, `--force` or `--reviewed-orphan` as an automatic fallback
+    - a worker started by hand after a failed launch is recorded by the owner with `--action adopt-worker`.
+    - an unwritable ledger is reported as `(NOT closed: shared ledger is read-only)`; the claim stays
 13. Hotfix sync-down:
     - only with `--sync-down` or deprecated `--sync-dev`
     - verify feature branch is ancestor of `origin/<hotfix_base>`
@@ -316,6 +344,8 @@ do not run task closure again on base_branch and do not clean worktrees with unk
     - merge into the `base_branch` (integration), abort cleanly on conflict
     - leave user on the `hotfix_base`
 15. Cleanup:
+    - retain the worktree for failed preparation, blocked or superseded receipts, any `unowned_claims`, or an
+      operation whose issues were all excluded
     - first run one more `wikitoolkit ledger outbox prepare` + `integrate` pass (captures closures recorded
       after step 11); remove the worktree ONLY when both passes exited 0 and `LEDGER_DELIVERY_PENDING` is
       unset, otherwise retain it and report "closeout incomplete: ledger delivery pending"
@@ -342,7 +372,7 @@ Report:
 FEAT-NNN - <title>: <closed>/<total> tasks closed
 Branch pushed: <branch>
 PR opened: <url> or manual command printed
-Ledger: closed issue:<id> (task:TASK-NNN) / skipped issue:<id> - <reason>
+Ledger: pending issue:<id> (operation <id>, confirm command) / excluded issue:<id> - <reason>, <claim state>
 E2E: <policy> - <status> (gate_satisfied: <bool>)
 Acceptance: <evidenced>/<total> evidenced, <n> warnings at <HEAD> (or: legacy, advisory)
 Hooks: pre_pr <n pass / m fail>, post_pr <n pass / m fail, or skipped (--dry-run)>

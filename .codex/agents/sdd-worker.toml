@@ -205,6 +205,16 @@ Per-task execution:
    staged; `git commit -- <paths>` would leave it out). Do not
    hand-edit the Completion Note or use `close_task.sh` as a fallback.
 
+## Ledger resolution assertions (FEAT-1031)
+When the feature or brief links ledger issues, record one explicit resolved/partial/deferred assertion per owned
+issue once its tasks are closed, then commit the index:
+parrot sdd closeout resolve-issues --action record-resolution --worktree <worktree> --index <index> --resolution-file <resolution.json>
+The file holds issue_id, outcome, reason, task_ids (every attributed task), full commit_shas and resolution_files,
+bound to commits and files you checked. A status or a file overlap is not an assertion. Flag deferred signing so
+the host re-attests the signed commits. Report pending host actions (bind-claim, prepare, confirm, retry) with exact
+IDs. Never run confirm, release a claim or publish ledger events from the worker sandbox. Task evidence,
+finalization and index ownership rules are unchanged.
+
 ## Deterministic task inspection and closure (FEAT-584)
 Keep wiki-first and read the complete task contract through bounded references.
 Prefer task-context inspection when the engine is present; fallback keeps explicit checks.

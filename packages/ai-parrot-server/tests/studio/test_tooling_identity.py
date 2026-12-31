@@ -31,6 +31,8 @@ async def test_patch_tool_manager_uses_chat_identity(ref: str) -> None:
     session = SessionData(data={"session": {"user_id": "u1"}})
     request["NAV_SESSION"] = session
     handler = agent_module.AgentTalk(request)
+    # This direct helper call skips PATCH admission, which normally binds the caller.
+    handler._turn_context = SimpleNamespace(user_id="u1", tenant_id="acme")
     handler._apply_user_toolkit_overrides = AsyncMock(side_effect=lambda agent, session, manager: manager)
     handler._restore_user_mcp_servers = AsyncMock()
     bot = SimpleNamespace(name="sales", _tooling_ref=ref, enable_mcp_restore=True)
@@ -39,7 +41,7 @@ async def test_patch_tool_manager_uses_chat_identity(ref: str) -> None:
 
     assert session[f"{ref}_tool_manager"] is manager
     handler._restore_user_mcp_servers.assert_awaited_once_with(
-        tool_manager=manager, request_session=session, agent_name=bot.name
+        tool_manager=manager, request_session=session, agent_name=bot.name, tenant="acme", reserved_names=set()
     )
     if ref != "sales":
         assert "sales_tool_manager" not in session

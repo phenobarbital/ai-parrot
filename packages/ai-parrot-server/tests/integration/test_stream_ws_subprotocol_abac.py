@@ -135,7 +135,7 @@ def _build_app(tmp_path, monkeypatch, policies: str, *, auth_first: bool = True)
     async def fake_get_session(request, *args, **kwargs):
         if not args or args[0] is None:
             return request.get(SESSION_OBJECT)
-        userinfo = {"user_id": 7, "username": "tester", "groups": list(app["groups"])}
+        userinfo = {"user_id": 7, "username": "tester", "groups": list(app["groups"]), "programs": ["acme"]}
         session = _FakeSession({AUTH_SESSION_OBJECT: userinfo, "user_id": 7})
         request[SESSION_OBJECT] = session
         return session

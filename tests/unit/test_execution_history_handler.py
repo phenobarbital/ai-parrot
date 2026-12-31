@@ -92,6 +92,10 @@ def _make_handler(
         method,
         full_path,
         match_info=match_info or {},
+        # A real Application: the default mocked app answers every
+        # ``app.get(key)`` with a Mock, which the tenancy helper would read
+        # as "a host scope resolver is installed".
+        app=web.Application(),
     )
     # Satisfy @is_authenticated() without an auth backend (the auth
     # middleware sets this flag on real, authenticated requests).

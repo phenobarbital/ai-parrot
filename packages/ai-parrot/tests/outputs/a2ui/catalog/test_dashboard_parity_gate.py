@@ -18,6 +18,8 @@ GATES_1_8_0 = frozenset(
 )
 #: The five gates parrot-catalog 1.9.0 opens in one export; the committed artifact is rendered with them open.
 RELEASE_1_9_0 = ("map-parity", "report-parity", "dashboard-parity", "thermometer-targets", "category-tiles")
+# 1.10.0 (FEAT-1095) opens the five section-card gates; the committed artifact is this release's render.
+RELEASE_1_10_0 = RELEASE_1_9_0 + ("section-cards", "head-icon", "head-meta", "ledger-share-total", "split-click")
 _SPEC_DIR = Path(ix.__file__).resolve().parent / "spec"
 
 
@@ -68,7 +70,7 @@ def test_overlay_subtitle_size_gated(gates):
     gates()
     closed = ix.offered_reaction_args("openOverlay")
     assert "size" not in closed["properties"] and "subtitle" not in closed["properties"]
-    gates(*RELEASE_1_9_0)
+    gates(*RELEASE_1_10_0)
     committed = _committed()["functions"]["openOverlay"]["properties"]["args"]["properties"]
     assert ix.offered_reaction_args("openOverlay")["properties"] == committed
     gates(ix.DASHBOARD_PARITY, ix.MAP_PARITY, ix.REPORT_PARITY)
@@ -85,7 +87,7 @@ def test_closed_artifact_is_byte_identical():
 def test_closed_datatable_schema_is_todays(gates):
     gates()
     assert "totalColumn" not in _offered("DataTable")["properties"]
-    gates(*RELEASE_1_9_0)
+    gates(*RELEASE_1_10_0)
     assert _offered("DataTable") == {k: v for k, v in _committed()["components"]["DataTable"].items()
                                      if k not in ("allowedParents", "allowedChildren")}
     gates(ix.MAP_PARITY, ix.REPORT_PARITY)
@@ -105,7 +107,7 @@ def test_closed_datatable_schema_is_todays(gates):
 def test_closed_map_schema_is_todays(gates):
     gates()
     assert "tone" not in _offered("Map")["$defs"]["MapLayer"]["properties"]
-    gates(*RELEASE_1_9_0)
+    gates(*RELEASE_1_10_0)
     assert _offered("Map") == {k: v for k, v in _committed()["components"]["Map"].items()
                                if k not in ("allowedParents", "allowedChildren")}
     gates(ix.MAP_PARITY, ix.REPORT_PARITY)

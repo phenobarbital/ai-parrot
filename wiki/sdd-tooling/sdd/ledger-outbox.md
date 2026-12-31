@@ -1,10 +1,108 @@
 ---
 title: "Ledger outbox (FEAT 758)"
+summary: Durable closure intentions, event delivery and recovery for ledger issues.
 ---
 
 # Ledger outbox (FEAT-758)
 
-## Model
+## Purpose
+
+Closure preparation records an intention and evidence; it does not close an issue. After integration is proved,
+guarded ledger events are applied and delivered separately. Jira outcomes are advisory and do not determine ledger
+closure. The closure store retains manifests, evidence snapshots, receipts and Git pins so a host can retry even
+after the feature worktree is deleted. Pins and evidence consume disk space; v1 has no automatic retention cleanup.
+
+## Public API
+
+- [`IssueResolution`, `ClosureValidation`, `ClosureIntent` and `ClosureReceipt`](ref:parrot.knowledge.wiki.ledger.resolution_models) — assertions, evidence and durable operation state.
+- [`ClosureStore`](ref:parrot.knowledge.wiki.ledger.closure_store) — durable intents, snapshots and receipts.
+- [`prepare_closure`, `confirm_closure`, `retry_closures` and `supersede_closure`](ref:parrot.sdd.scripts.issue_closure) — host-side coordination.
+- [`collect_resolution_plan` and `validate_closure_evidence`](ref:parrot.sdd.scripts.close_resolved_issues) — planning and evidence validation.
+- [`audit_claims` and `release_claim`](ref:parrot.sdd.scripts.issue_claims) — conservative claim recovery.
+
+## Configuration & Parameters
+
+Closure data lives under `<ledger-dir>/closure/`, with Git refs under `refs/parrot/ledger-closure/` in the shared
+repository. Receipt phases are `prepared`, `pending_merge`, `confirmed`, `applied`, `pending_delivery`, `complete`,
+`blocked` and `superseded`. The closure CLI returns JSON and exits 0 for successful actions, 2 for invalid input,
+3 for conflicts or blocked operations, and 4 for pending operations. A successful `prepare` can return 0 while the
+operation is still prepared. With no `--action`, the legacy invocation is read-only preview, with a warning.
+`--dry-run` previews supported mutations. These codes are distinct from the event outbox codes below.
+Closure storage bounds each manifest to 2 MiB, each evidence artifact to 8 MiB, total evidence to 64 MiB and
+enumeration to 10,000 entries.
+
+## Usage Examples
+
+On the host, finish deferred signing before reviewing and validating the final HEAD. If signing changes HEAD,
+refresh validation and re-attest the resolution commits before preparation; old proof is refused even when the tree
+is unchanged. After preparation, HEAD drift does not change the pinned operation. Supply real paths and evidence:
+
+```bash
+parrot sdd closeout resolve-issues --action plan --worktree "$WORKTREE_PATH" --index "$INDEX" --base "origin/$BASE_BRANCH"
+parrot sdd closeout resolve-issues --action record-resolution --worktree "$WORKTREE_PATH" --index "$INDEX" --resolution-file "$RESOLUTION"
+parrot sdd closeout resolve-issues --action prepare --worktree "$WORKTREE_PATH" --index "$INDEX" --base "origin/$BASE_BRANCH" --validation-file "$VALIDATION"
+parrot sdd closeout resolve-issues --action confirm --root "$MAIN_ROOT" --operation "$OPERATION" --pr "$PR_NUMBER"
+parrot sdd closeout resolve-issues --action retry --root "$MAIN_ROOT"
+```
+
+An open PR gives `pending_merge` (exit 4); retry after integration. For a reviewed abandoned operation, use
+`--action supersede --root "$MAIN_ROOT" --operation "$OPERATION" --reason "abandoned"` (add `--pr` when a PR exists).
+Only a `prepared` or `pending_merge` operation can be retired. It fetches the base first and refuses when the head or
+PR is merged, the base already holds every checked file, or the remote cannot be read. It cannot detect a squash merge
+whose files changed again if no PR number is known, so review that case yourself. No workflow runs it automatically.
+Superseding a pending closure can permit a separately guarded claim release.
+
+### Retry rows and exits
+
+`--action retry` makes one bounded pass over every pending closure operation, or over the one named by
+`--operation`, and prints one row per operation. A row carries the receipt `phase`. A row for an operation that
+cannot be read has `phase: "error"` and the reason in `error`.
+
+| Row `phase` | Meaning | Row exit |
+| --- | --- | --- |
+| `complete`, `superseded` | Finished or retired; nothing to do. | 0 |
+| `prepared`, `pending_merge`, `confirmed`, `applied`, `pending_delivery` | In progress, waiting for the PR, the merge or delivery. Retry after integration. | 4 |
+| `blocked` | Refused by a guard. Review it before any retry. | 3 |
+| `error` from a failed retry | Decided by the error text. `conflict`, `stale`, `ambiguous`, `contradictory` or `already_terminal` gives 3. `busy`, `locked`, `pending`, `transient`, `network`, `lock`, `retry`, `incomplete`, `timed out`, `temporarily unavailable` or a timeout gives 4. Any other error gives 2. | 2, 3 or 4 |
+| `error` for an unreadable record | The operation file is corrupt. Retry never reads it; see Unreadable records. | 3 |
+
+The command exit code is aggregated from the rows. It is 3 when any row is 3. Otherwise it is 4 when any row is 4.
+Otherwise it is 2 only when every row is 2, and in every other case, including no rows, it is 0. An invalid row
+next to complete rows therefore still exits 0, so read each row's `error`. The `status` field follows the exit code:
+`complete`, `invalid`, `conflict` or `pending`. `--dry-run` reports `would-retry` and exits 0 without changing anything.
+
+### Unreadable records
+
+A closure record that cannot be parsed or validated is isolated, never repaired. `status`, `audit-claims` and `retry`
+list each one under `unreadable`, keyed by its path under `<ledger-dir>/closure/`, for example `operations/<file>`
+or `claims/<file>`. Readable records stay available.
+
+- `status` exits 4 while any record is unreadable.
+- `retry` reports an unreadable operation with exit 3 and does not retry it.
+- `audit-claims` exits 4. An unreadable operation may own any claim, so every claim carries `closure_storage_error`
+  and none is release-eligible. An unreadable claim binding makes only that claim `unknown`, with `binding: unreadable`,
+  and it is not release-eligible.
+
+### Quarantine
+
+`--action quarantine` sets one unreadable record aside. It repairs, closes, retries, releases and supersedes nothing.
+
+```bash
+parrot sdd closeout resolve-issues --action quarantine --root "$MAIN_ROOT" --entry "$ENTRY" --reason "<reason>" --dry-run
+parrot sdd closeout resolve-issues --action quarantine --root "$MAIN_ROOT" --entry "$ENTRY" --reason "<reason>"
+```
+
+- `--entry` must be an exact key from `unreadable`. A readable or unknown entry is refused with exit 2. The reason
+  follows the release reason rules: nonempty, trimmed, at most 4096 characters.
+- The move runs on the host only. A sandboxed run without `--dry-run` is refused with exit 2.
+- The record moves to `<ledger-dir>/closure/quarantine/<UTC timestamp>-<uuid>-<name>/`. The directory keeps the
+  original file name and holds a `note.json` with the entry, the reason and the time. Success exits 0 with
+  `status: quarantined` and the new `path`. `--dry-run` checks the entry and reports `would-quarantine`.
+- Quarantine removes the record from the scan, so `closure_storage_error` can disappear, and a claim that the record
+  blocked can become release-eligible. Before any release, read the `note.json` and the moved file, then review the
+  claim with `audit-claims`. Quarantining an operation does not supersede it.
+
+## Event delivery
 
 The local journal at `<ledger-dir>/events.jsonl` (resolved by `LedgerService.from_root`) is the source of pending events. `wikitoolkit ledger outbox prepare` seals a finite, complete prefix into `<ledger-dir>/outbox/pending/<uuid>/`; it does not alter a feature checkout. The integrator then uses a temporary checkout of `origin/dev` to merge the sealed events and regenerate the canonical snapshot. Only after remote content verification succeeds does it write `<ledger-dir>/outbox/receipts/<uuid>.json`.
 
@@ -73,6 +171,19 @@ On the host, `--repo-root` may name a feature worktree that a sandboxed worker u
 
 Undelivered events exist only in that machine's journal and outbox. Recover them from its backup of `<ledger-dir>/events.jsonl` and `<ledger-dir>/outbox/`; a feature PR is not a backup of unshipped ledger data.
 
+## Gotchas
+
+Partial or missing evidence never proves resolution. Unknown activity and stale ownership require review, not a
+release. A completed local issue transition may still have pending event delivery; retry the closure and inspect the
+event outbox independently. Upgrade all hosts that access the shared ledger together: older readers and writers do
+not enforce these guards. There is no distributed lease, scheduler, TTL release, remote-only recovery or v1 pin
+cleanup.
+
 ## Limits
 
 The outbox does not provide distributed claims; conflicts require review. Rotation is explicit maintenance via `wikitoolkit ledger rotate-log --older-than-days N` and is no longer run by `/sdd-done`. Server policy that blocks a push to `dev` leaves delivery pending; there is no fallback to `main`. Remote-only MCP ledgers are unsupported by this local outbox workflow. Back up `<ledger-dir>/` regularly.
+
+## Related
+
+- [Ledger issue and fix-group identifiers](ledger-fix-groups.md) — assertions and issue association.
+- [Delegated fix lane](delegated-fix-lane.md) — claim ownership and recovery.

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "sdd/templates/intake.schema.json",
   "title": "SDD /sdd-spec intake record",
-  "description": "One file per intake run: sdd/state/.intake/<slug>-<RUN_ID>/intake.json, promoted to sdd/state/<FEAT-ID>/intake/intake.json by /sdd-spec §6 (FEAT-577).",
+  "description": "One file per intake run: .parrot/research/.intake/<slug>-<RUN_ID>/intake.json, promoted to .parrot/research/<FEAT-ID>/intake/intake.json by /sdd-spec §6 (FEAT-577).",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "run_id", "started_at", "updated_at", "phase", "flow", "research", "answers", "rounds"],
