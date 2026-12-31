@@ -282,6 +282,10 @@ The owner decided to write **two specs** from this proposal (§5). The split bel
 - **Rule packs** under `sdd/_assets/rules/packs/` (`python`, `cython`, `rust-pyo3`,
   `svelte5-typescript`), each with a manifest: detection condition, globs, params.
   *If not built*: a new repository keeps getting the neutral block.
+- **A user pack directory**, `~/.parrot/rules/packs/`, read after the packaged packs so a team's
+  house rules are reused across its repositories. The receipt records each pack's name, version
+  and origin (package or user).
+  *If not built*: house rules must be copied by hand into every repository as project notes.
 - **`detect_stack(root) -> StackProfile`**, deterministic, over `git ls-files`, reading
   `pyproject.toml`, `ruff.toml`, `Cargo.toml`, `package.json` and lockfiles.
   *If not built*: packs cannot be selected or parameterized without a human.
@@ -296,6 +300,9 @@ The owner decided to write **two specs** from this proposal (§5). The split bel
 - **`wikitoolkit standing {index,lint}`** and the lint gate (caps, duplicates, stale globs, stale
   ADR pointers).
   *If not built*: the cap is not enforced and the store degrades into an unranked list.
+- **A read-only wiki projection** of approved notes, ingested by `wikitoolkit build` as its own
+  category. The files stay authoritative.
+  *If not built*: `wikitoolkit query` and the Obsidian sync cannot see the project's norms.
 
 **Spec 2 — agent layer and write path (the note's lanes 1, 4)**
 
@@ -312,6 +319,10 @@ The owner decided to write **two specs** from this proposal (§5). The split bel
   *If not built*: project-wide corrections stay filed as model weaknesses.
 - **`/sdd-reflect`** and `wikitoolkit standing {propose,pending,approve,retire,candidates}`.
   *If not built*: proposals accumulate and nobody approves them.
+- **`wikitoolkit standing import`**, which reads a repository's existing `CLAUDE.md`, `AGENTS.md`
+  or `.cursorrules` with a model and writes pending proposals. It is not part of the installer and
+  it never writes an approved note.
+  *If not built*: onboarding a repository that already has written rules means retyping them.
 
 ### What Changes
 
@@ -326,6 +337,9 @@ The owner decided to write **two specs** from this proposal (§5). The split bel
   `sdd-coder.md` — add `sdd/standing/`.  *Evidence*: F009
 - **`.agent/rules/codebase-conventions.md`** and its two copies — become generated; the five
   repository sections move to project notes under `sdd/standing/notes/`.  *Evidence*: F011
+- **The "Forbidden" table** — its import rows leave the prompt, because `ruff.toml` and the TID251
+  gate already enforce them and the ruff message names the substitute. The rows for `print`,
+  `pip` / `poetry` and `isort` / `prettier` stay as project notes.  *Evidence*: F013
 - **`memory/agent_memory/models.py`::`AgentMemoryConfig`** and
   **`memory/agent_memory/mixin.py`::`AgentMemoryMixin.configure`** — the flag and
   `_configure_standing`.  *Evidence*: F007
@@ -348,15 +362,12 @@ The owner decided to write **two specs** from this proposal (§5). The split bel
   stops passing `cwd=None`.
 - Deferred: promotion by FSRS stability — justified once the memory-dynamics modules (FEAT-571
   M1–M6) are released and a promotion threshold is decided.
-- Deferred: user or organization pack directories outside the package — justified when a second
-  team wants its house rules reused across repositories.
-- Deferred: importing an existing `CLAUDE.md` / `AGENTS.md` / `.cursorrules` as project notes —
-  justified when a foreign repository is onboarded; it needs a model, so it yields proposals.
 - Deferred: hot refresh of the baked index in long-lived servers — justified when an agent must see
   an approved note without a restart.
 - Deferred: tenant overlays — justified when a multi-tenant agent needs per-tenant notes.
-- Deferred: auto-approval in unattended runs — justified when proposals with a passing probe pile
-  up unreviewed.
+- Deferred: auto-approval in unattended runs — in v1 proposals from `sdd-autopilot` accumulate
+  until the owner runs `/sdd-reflect`; justified when proposals with a passing probe pile up
+  unreviewed.
 - Deferred: `parrot mcp-local standing` — justified when an out-of-process agent other than the
   SDD coders needs the toolkit; it crosses into the `ai-parrot-server` distribution.
 
@@ -387,9 +398,15 @@ The owner decided to write **two specs** from this proposal (§5). The split bel
   *Evidence*: F009
 - **Lossy pack split**: generic packs may drop repository-specific lines. Mitigation: spike S0
   diffs the regenerated file against today's before anything is switched.  *Evidence*: F011
-- **Ordering against expert layers**: `experts/agent.py` replaces `self._prompt_builder` with a
-  clone from `install_layers`. Whether a standing layer added in `configure()` survives into that
-  clone depends on call order, which was not verified.  *Evidence*: F006
+- **User packs make the output depend on the machine**: two operators with different
+  `~/.parrot/rules/packs/` generate different files for the same repository, and a re-install by
+  the second one rewrites them. Mitigation: the receipt records pack origins, and the gap report
+  says when the recorded packs differ from the ones available.  *Evidence*: F005
+- **Retired import rows are learned at the gate**: a coder sees a banned import only when TID251
+  fails. Mitigation: the ruff message already names the substitute.  *Evidence*: F013
+- **A second reader of the notes**: the wiki projection must be rebuilt after an approval or it
+  shows retired notes. Mitigation: the existing post-commit build covers `sdd/standing/notes/`.
+  *Evidence*: F022
 - **Protected agent files**: `sdd-worker.md` edits are applied from the host and are size-limited.
   Mitigation: keep the new prompt block short.  *Evidence*: F009
 
@@ -409,19 +426,19 @@ The owner decided to write **two specs** from this proposal (§5). The split bel
 | C8 | `cwd=None` is reachable, so the package copy stays | F004, F020 | high | four call sites pass `cwd or None` |
 | C9 | `sdd/standing/` would not be protected from coder writes | F009 | high | direct read of the constant and of rule 6 |
 | C10 | `.parrot/standing/` is not writable from the worker sandbox | F010 | medium | taken from the worktree rule document, not from the sandbox code |
-| C11 | The MCP server that would append proposals runs outside the worker sandbox | — | low | assumed from how `coder_record_feedback` works; not verified |
+| C11 | The MCP server that would append proposals runs outside the worker sandbox | F022 | medium | an approved spec states that stdio MCP servers listed in the primary `.mcp.json` pass through outside `bwrap`, and that `parrot-sdd-coder` fails inside it; not exercised |
 | C12 | The cross-model promotion signal is computable from `CoderFeedback` today | F014 | medium | fields confirmed; the query was not written |
 | C13 | The stability signal depends on modules that are not released | F014, F019 | medium | from the FEAT-571 spec status |
 | C14 | The import rows of "Forbidden" can be derived from `ruff.toml` | F013 | high | direct read |
 | C15 | No in-flight branch overlaps; the installer is the main collision risk | F016, F019 | medium | unpushed work in other worktrees was not checked |
-| C16 | A standing layer survives the expert builder clone | F006 | low | call order between `configure()` and `install_layers` not verified |
+| C16 | A standing layer survives the expert builder clone | F006, F022 | high | `ExpertAgent.configure` calls `super().configure(app)` first and only then replaces the builder with `install_layers`, which clones it and removes only `knowledge` |
 | C17 | The current file splits into four language packs plus five project sections | F011 | medium | section list confirmed; losslessness is spike S0 |
-| C18 | Byte parity between `.agent/rules/` and `.claude/rules/` is still enforced by a test | F020 | low | required by FEAT-553; the test was not located in `tests/flows/test_conventions.py` |
+| C18 | No test source enforces byte parity between `.agent/rules/` and `.claude/rules/` today | F020, F022 | medium | FEAT-553 requires parity; only stale bytecode of `tests/flows/dev_loop/test_rules_parity.py` remains, and `test_conventions.py` does not compare the copies. A differently named test may exist |
 
-Distribution: **10** high, **5** medium, **3** low.
+Distribution: **11** high, **7** medium, **0** low.
 
-The three low claims do not carry the recommendation. C11 and C16 must be verified in the spec;
-C18 decides only whether a parity test is updated or added.
+C11 should be exercised once in the spec (one append from a sandboxed worker session). C18 means
+Spec 1 adds a parity test for the generated copies.
 
 ---
 
@@ -459,26 +476,31 @@ C18 decides only whether a parity test is updated or added.
   repository root.
   *Resolves claims*: C14
 
+- [x] **Does the `coder_propose_standing` server run outside the worker sandbox?** — *Resolved by
+  evidence*: yes for servers listed in the primary checkout's `.mcp.json`, which pass through
+  outside `bwrap`. To be exercised once in the spec.
+  *Resolves claims*: C11
+- [x] **Does a standing layer survive the expert builder clone, and where does it render?** —
+  *Resolved*: it survives (the clone is made after the base `configure`). It keeps priority 13,
+  after the expert governance rules.
+  *Resolves claims*: C16
+- [x] **What happens to the import rows of "Forbidden"?** — *Resolved*: they are retired from the
+  prompt; the linter enforces them. Non-import rows stay as project notes.
+  *Resolves claims*: C14
+- [x] **Are approved notes projected into the wiki plane?** — *Resolved*: yes, as a read-only
+  projection; the files stay authoritative.
+- [x] **How does a coder return note proposals?** — *Resolved*: a separate `standing_proposals`
+  field on `DevelopmentOutput`. `lessons` and the experience model are not touched.
+- [x] **Does the installer import a repository's existing rules?** — *Resolved*: not the installer.
+  Spec 2 adds `wikitoolkit standing import`, which produces pending proposals.
+- [x] **Where do packs live?** — *Resolved*: in the package, plus a user directory
+  `~/.parrot/rules/packs/`.
+- [x] **Unattended runs?** — *Resolved*: proposals accumulate; nothing is approved without the
+  owner.
+
 ### Unresolved (defer to spec / implementation)
 
-- [ ] **Does the `coder_propose_standing` server process run outside the worker sandbox?** —
-  *Owner*: spec author
-  *Blocks claims*: C11
-  *Plausible answers*: a) yes, as `coder_record_feedback` does · b) no, and proposals must then use
-  an already-writable directory
-- [ ] **Does a standing layer survive the expert builder clone, and should it render after or
-  before `expert_rules`?** — *Owner*: Jesus
-  *Blocks claims*: C16
-  *Plausible answers*: a) keep 13, after expert governance rules · b) a slot before `RULES`
-- [ ] **Should the import rows of "Forbidden" be generated from `ruff.toml` and then retired from
-  the prompt?** — *Owner*: Jesus
-  *Blocks claims*: C14
-  *Plausible answers*: a) generate and keep · b) retire, since the gate enforces them
-- [ ] **Should approved notes also be projected into the wiki plane?** — *Owner*: Jesus
-  *Plausible answers*: a) yes, as a read-only projection · b) no, files only
-- [ ] **Does `standing_proposals` reuse `DevelopmentOutput.lessons` with a scope marker, or is it a
-  separate field?** — *Owner*: spec author
-  *Plausible answers*: a) separate field · b) a `scope: project` value on `LessonDraft`
+None. Hot refresh of the baked index and tenant overlays stay deferred (§3).
 
 ---
 
@@ -496,7 +518,8 @@ feature id and depends on Spec 1's store.
 
 - **`/sdd-brainstorm FEAT-1104`** — to explore other shapes for the pack format or for the
   receipt's generated-entry class before committing to one.
-- **Manual review** — of C11 and C16 first, if the write path is wanted in the first delivery.
+- **Manual review** — of the pack split (spike S0) before anything else, if the lossless
+  regeneration is in doubt.
 
 ---
 
@@ -507,7 +530,7 @@ feature id and depends on Spec 1's store.
 | State checkpoints (optional local audit) | `.parrot/research/FEAT-1104/state.json` |
 | Source (optional local audit) | `.parrot/research/FEAT-1104/source.md` |
 | Research plan (optional local audit) | `.parrot/research/FEAT-1104/research_plan.json` |
-| Findings (optional local audit) | `.parrot/research/FEAT-1104/findings/F001-*.md` … `F021-*.md` |
+| Findings (optional local audit) | `.parrot/research/FEAT-1104/findings/F001-*.md` … `F022-*.md` |
 | Synthesis (optional local audit) | `.parrot/research/FEAT-1104/synthesis.json` |
 
 **Budget consumed** (profile `default`, three parallel lanes):
@@ -517,7 +540,8 @@ feature id and depends on Spec 1's store.
 - Wall time: about 390 s of research against a 300 s limit; the lanes were not cut short
 - Truncated: **no**
 
-**Findings**: 28 lane findings merged into 21. **Citation check**: 131 citations checked by
+**Findings**: 28 lane findings merged into 21, plus F022 (follow-up checks made while resolving
+the open questions: expert builder order, MCP pass-through, parity test). **Citation check**: 131 citations checked by
 script against the files; 119 matched, 12 did not match mechanically (multi-range line fields or
 summarized excerpts). The one of those that supports a contested claim (C5) was re-read by hand.
 The check ran as an inline script, not through the probe agent. No expert scope matched the source
