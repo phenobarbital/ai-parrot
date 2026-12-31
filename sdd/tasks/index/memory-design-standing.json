@@ -153,7 +153,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -165,8 +165,9 @@
       "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/sdd/conventions/packs/python.yaml using the approved M4 contract.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6959-conventions-pack-data.md"
+      "completed_at": "2026-12-31T19:53:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6959-conventions-pack-data.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6960",

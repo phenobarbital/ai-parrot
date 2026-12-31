@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -194,4 +194,14 @@ Check all four YAML mappings with yaml.safe_load and compare their contents to t
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6959
+- Feature: memory-design-standing
+- Implementation SHA: 64cae5a08489cdb89de8a4550cb34296591fde8b
+- Closed at (UTC): 2026-12-31T19:53:07+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 2 (1 codex gpt-5.6-luna, work adopted) · Duration: unknown · Tokens: n/a |
