@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from parrot.a2a.models import Task, TaskState, TaskStatus
+from parrot.a2a.security import CallerIdentity
 from parrot.a2a.server import A2AServer
 from parrot.auth.oauth2_routes import register_a2a_resume_hook
 
@@ -42,6 +44,17 @@ class FakeSuspendedExecution:
         self.agent_name = "TestAgent"
         self.tool_call_id = "stub_tool"
         self.messages: list = []
+
+
+def _bind(server: A2AServer, interaction_id: str, *, session_id: str = "sess-1") -> Task:
+    """Record the binding the server writes when it suspends an owned task."""
+    task = Task.create()
+    task.status = TaskStatus(state=TaskState.INPUT_REQUIRED)
+    owner = ("TestAgent", "bearer", "issuer", "alice")
+    server._tasks[task.id] = task
+    server._task_owners[task.id] = owner
+    server._a2a_nonce_map[interaction_id] = (owner, task.id, session_id)
+    return task
 
 
 class FakeSuspendedStore:
@@ -76,6 +89,7 @@ class TestResumeFromOauthCallback:
         store._store[interaction_id] = suspended
 
         server = _make_server(suspended_store=store)
+        _bind(server, interaction_id)
         await server.resume_from_oauth_callback(interaction_id, user_input="ok")
 
         server.agent.resume.assert_awaited_once()
@@ -91,6 +105,7 @@ class TestResumeFromOauthCallback:
         store._store[interaction_id] = FakeSuspendedExecution(interaction_id=interaction_id)
 
         server = _make_server(suspended_store=store)
+        _bind(server, interaction_id)
         await server.resume_from_oauth_callback(interaction_id)
 
         assert not store.has(interaction_id), "SuspendedExecution not deleted after resume"
@@ -123,6 +138,7 @@ class TestResumeFromOauthCallback:
         store._store[interaction_id] = FakeSuspendedExecution(interaction_id=interaction_id)
 
         server = _make_server(suspended_store=store)
+        _bind(server, interaction_id)
         # Remove resume attribute to simulate old agent
         del server.agent.resume
         server.agent.ask = AsyncMock(return_value="ask-fallback")
@@ -178,6 +194,7 @@ class TestA2AServerResumeHookIntegration:
         store._store[interaction_id] = FakeSuspendedExecution(interaction_id=interaction_id)
 
         server = _make_server(suspended_store=store)
+        _bind(server, interaction_id)
 
         # The method should be directly callable as a hook
         hook = server.resume_from_oauth_callback
@@ -198,6 +215,7 @@ class TestA2AServerResumeHookIntegration:
         store._store[interaction_id] = suspended
 
         server = _make_server(suspended_store=store)
+        _bind(server, interaction_id)
         await server.resume_from_oauth_callback(interaction_id)
 
         call_kwargs = server.agent.resume.call_args[0]
@@ -205,3 +223,53 @@ class TestA2AServerResumeHookIntegration:
         state_arg = call_kwargs[2] if len(call_kwargs) > 2 else server.agent.resume.call_args[1].get("state", {})
         if isinstance(state_arg, dict):
             assert state_arg.get("user_id") == "alice@example.com"
+
+
+class TestResumeBinding:
+    """A callback resumes only the original, live, owned interaction."""
+
+    @staticmethod
+    async def _suspend(server: A2AServer) -> tuple:
+        token = server._caller_var.set(CallerIdentity(agent_name="alice", principal_subject="alice"))
+        try:
+            task = Task.create()
+            server._register_owned_task(task)
+            await server._on_missing_credential(
+                "tool", "jira", "a2a:copilot", "u@e.com", task, auth_url="https://auth"
+            )
+            scoped = server._a2a_session_id(task.context_id)
+        finally:
+            server._caller_var.reset(token)
+        return task, task.artifacts[-1].metadata["interaction_id"], scoped
+
+    @pytest.mark.asyncio
+    async def test_resume_uses_scoped_session_once(self):
+        server = _make_server(suspended_store=FakeSuspendedStore())
+        _task, interaction_id, scoped = await self._suspend(server)
+
+        await server.resume_from_oauth_callback(interaction_id)
+        await server.resume_from_oauth_callback(interaction_id)
+
+        server.agent.resume.assert_awaited_once()
+        assert server.agent.resume.call_args[0][0] == scoped
+
+    @pytest.mark.asyncio
+    async def test_canceled_task_is_not_resumed(self):
+        server = _make_server(suspended_store=FakeSuspendedStore())
+        task, interaction_id, _scoped = await self._suspend(server)
+        task.status = TaskStatus(state=TaskState.CANCELED)
+
+        await server.resume_from_oauth_callback(interaction_id)
+
+        server.agent.resume.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_record_without_owner_evidence_is_denied(self):
+        store = FakeSuspendedStore()
+        store._store["orphan"] = FakeSuspendedExecution(interaction_id="orphan")
+        server = _make_server(suspended_store=store)
+
+        await server.resume_from_oauth_callback("orphan")
+
+        server.agent.resume.assert_not_awaited()
+        assert not store.has("orphan")

@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Dict, Iterator, List, Optional, Any, Union, TYPE_CHECKING
 import uuid
 import json
+import hashlib
 import contextlib
 import contextvars
 import asyncio
@@ -209,9 +210,9 @@ class A2AServer:
         self._suspended_store: Optional[Any] = suspended_store
         # AuditLedger — kept for backward-compat callers; broker uses its own ref.
         self._audit_ledger: Optional[Any] = audit_ledger
-        # Nonce → interaction_id map (for OAuth callback resume, TASK-1645)
+        # Nonce → (owner key, task id, session id), for OAuth callback resume (TASK-1645, FEAT-1102).
         # The nonce is embedded in the consent URL; the callback correlates it.
-        self._a2a_nonce_map: Dict[str, str] = {}
+        self._a2a_nonce_map: Dict[str, tuple] = {}
 
         # FEAT-264 — credential broker (authoritative gate).
         # credential_resolvers= is a backward-compat shim: build a broker from the dict.
@@ -583,8 +584,9 @@ class A2AServer:
         """
         from parrot.auth.permission import build_principal_context
 
-        user_id = self._extract_identity(message)
-        session_id = message.context_id or str(uuid.uuid4())
+        user_id = self._network_user(message)
+        session_id = message.context_id or str(uuid.uuid4())  # public id
+        scoped_session = self._session_for(session_id)  # internal id: surfaces and renderer queue
 
         if user_id is None:
             # Fail closed (spec §8 threat model): every transport must
@@ -613,7 +615,7 @@ class A2AServer:
         ctx = A2UICallContext(
             agent_id=self.agent.name,
             user_id=user_id,
-            session_id=session_id,
+            session_id=scoped_session,
             transport="a2a",
             streaming=streaming,
             permission_context=permission_context,
@@ -634,7 +636,7 @@ class A2AServer:
         # streaming turn that closed before the renderer could be reached)
         # rides the NEXT message/send response instead — drained here so the
         # SAME PendingCallRegistry entry is never delivered twice.
-        parts.extend(await self._drain_queued_renderer_calls(store, session_id))
+        parts.extend(await self._drain_queued_renderer_calls(store, scoped_session))
 
         if parts:
             task.artifacts.append(Artifact(artifact_id=str(uuid.uuid4()), name="a2ui-response", parts=parts))
@@ -826,13 +828,15 @@ class A2AServer:
             interaction_id,
         )
 
+        session_id = self._session_for(task.context_id or task.id)
+
         # Persist the suspended execution (requires a SuspendedExecutionStore)
         if self._suspended_store is not None:
             from parrot.human.suspended_store import SuspendedExecution
 
             suspended = SuspendedExecution(
                 interaction_id=interaction_id,
-                session_id=task.context_id or task.id,
+                session_id=session_id,
                 user_id=user_id,
                 agent_name=self.agent.name,
                 tool_call_id=tool_name,
@@ -842,7 +846,7 @@ class A2AServer:
             self.logger.debug("A2AServer: suspended execution saved interaction_id=%s", interaction_id)
 
         # Track nonce → interaction_id for resume (TASK-1645)
-        self._a2a_nonce_map[interaction_id] = interaction_id
+        self._a2a_nonce_map[interaction_id] = (self._task_owners.get(task.id), task.id, session_id)
 
         # Return task with INPUT_REQUIRED status and TEXT consent link.
         # INVARIANT: consent_url may contain the auth URL; it does NOT
@@ -901,25 +905,38 @@ class A2AServer:
             )
             return
 
-        self.logger.info(
-            "A2AServer.resume_from_oauth_callback: resuming session=%s user=%s",
-            suspended.session_id,
-            suspended.user_id,
-        )
+        # Claiming the binding is synchronous, so only one callback can resume an interaction.
+        owner, task_id, session_id = self._a2a_nonce_map.pop(interaction_id, (None, None, None))
+        task = self._tasks.get(task_id)
+        if (
+            owner is None
+            or task is None
+            or self._task_owners.get(task_id) != owner
+            or task.status.state not in (TaskState.INPUT_REQUIRED, TaskState.AUTH_REQUIRED)
+            or suspended.session_id != session_id
+        ):
+            self.logger.warning(
+                "A2AServer.resume_from_oauth_callback: stale or unbound interaction_id=%s", interaction_id
+            )
+            await self._suspended_store.delete(interaction_id)
+            return
+
+        self.logger.info("A2AServer.resume_from_oauth_callback: resuming interaction_id=%s", interaction_id)
 
         try:
-            if hasattr(self.agent, "resume"):
-                await self.agent.resume(
-                    suspended.session_id,
-                    user_input,
-                    {"interaction_id": interaction_id, "user_id": suspended.user_id},
-                )
-            else:
-                self.logger.warning(
-                    "A2AServer.resume_from_oauth_callback: agent %s has no resume(); " "re-asking instead",
-                    self.agent.name,
-                )
-                await self.agent.ask(user_input, session_id=suspended.session_id)
+            with self._unverified_caller(suspended.user_id):
+                if hasattr(self.agent, "resume"):
+                    await self.agent.resume(
+                        suspended.session_id,
+                        user_input,
+                        {"interaction_id": interaction_id, "user_id": suspended.user_id},
+                    )
+                else:
+                    self.logger.warning(
+                        "A2AServer.resume_from_oauth_callback: agent %s has no resume(); " "re-asking instead",
+                        self.agent.name,
+                    )
+                    await self.agent.ask(user_input, session_id=suspended.session_id, user_id=suspended.user_id)
         except Exception:
             self.logger.exception(
                 "A2AServer.resume_from_oauth_callback: resume failed for " "interaction_id=%s",
@@ -927,7 +944,6 @@ class A2AServer:
             )
         finally:
             await self._suspended_store.delete(interaction_id)
-            self._a2a_nonce_map.pop(interaction_id, None)
 
     # ─────────────────────────────────────────────────────────────
     # Core Message Processing (delegates to Agent)
@@ -954,6 +970,8 @@ class A2AServer:
         self._tasks[task.id] = task
         if owner is not None:
             self._task_owners[task.id] = owner
+            for message in task.history:
+                message.context_id = message.context_id or task.context_id
 
     def _owned_task(self, task_id: Optional[str]) -> Optional[Task]:
         """Return a task only for its owner. Missing, foreign and unowned entries look identical."""
@@ -1014,7 +1032,7 @@ class A2AServer:
             # Kept inside the try so a malformed message (e.g. non-dict metadata)
             # fails the task instead of escaping — critical for the
             # returnImmediately background path where there is no outer handler.
-            user_id: Optional[str] = self._extract_identity(message)
+            user_id: Optional[str] = self._network_user(message)
 
             task.working(f"Processing with {self.agent.name}...")
 
@@ -1094,6 +1112,10 @@ class A2AServer:
 
         # FEAT-264: check if this tool declares a credential requirement.
         provider: Optional[str] = getattr(tool, "credential_provider", None)
+
+        if provider and user_id is None and self._current_caller() is not None:
+            task.fail("Identity required to use this tool.")
+            return False
 
         if provider and self._broker is not None:
             # FEAT-264 broker path — surface-agnostic gating.
@@ -1175,6 +1197,34 @@ class A2AServer:
         with request_caller(pctx):
             yield
 
+    def _a2a_session_id(self, context_id: str) -> str:
+        """Encode the verified owner and public context deterministically.
+
+        Raises:
+            PermissionError: When no verified network caller is bound (fail closed).
+        """
+        owner = self._owner_key()
+        if owner is None:
+            raise PermissionError("no verified caller")
+        raw = json.dumps([list(owner), context_id], separators=(",", ":"))
+        return "a2a:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _session_for(self, context_id: Optional[str]) -> Optional[str]:
+        """Return the session id for a dispatch: scoped on network paths, unchanged in-process."""
+        if self._owner_key() is None or not context_id:
+            return context_id
+        return self._a2a_session_id(context_id)
+
+    def _network_user(self, message: Message) -> Optional[str]:
+        """Return the end user for a dispatch. Body claims never select a user on network paths."""
+        caller = self._current_caller()
+        if caller is None:
+            return self._extract_identity(message)
+        if message.metadata is not None and not isinstance(message.metadata, dict):
+            raise ValueError("message metadata must be an object")
+        verified = caller.metadata.get("verified_user")
+        return verified if isinstance(verified, str) and verified.strip() else None
+
     async def _ask_agent(
         self,
         question: str,
@@ -1197,7 +1247,7 @@ class A2AServer:
 
         # Pass context_id as session_id if available
         if message.context_id:
-            kwargs["session_id"] = message.context_id
+            kwargs["session_id"] = self._session_for(message.context_id)
 
         # Thread user_id so the credential gate (TASK-1644) can act on it.
         # AbstractBot.ask accepts **kwargs and may forward extra keys.
@@ -1579,11 +1629,13 @@ class A2AServer:
         """Stream using agent's ask_stream method with light buffering."""
         kwargs = {}
         if message.context_id:
-            kwargs["session_id"] = message.context_id
+            kwargs["session_id"] = self._session_for(message.context_id)
         # Prompt-level lever: the mode's system prompt asks the model for
         # plain text, so streamed chunks come out markdown-free.
         if self._output_mode != OutputMode.DEFAULT:
             kwargs["output_mode"] = self._output_mode
+        if self._current_caller() is not None and (user_id := self._network_user(message)) is not None:
+            kwargs["user_id"] = user_id
 
         collected_text = []
         artifact_id = str(uuid.uuid4())
@@ -1689,7 +1741,8 @@ class A2AServer:
         version: str = "0.3",
     ) -> None:
         """Fallback when streaming is not available - use regular ask."""
-        result = await self._ask_agent(question, message)
+        user_id = self._network_user(message) if self._current_caller() is not None else None
+        result = await self._ask_agent(question, message, user_id=user_id)
 
         # Send artifact
         artifact = Artifact.from_response(result)
@@ -1753,7 +1806,7 @@ class A2AServer:
 
         # Pass context_id as session_id
         if message.context_id:
-            kwargs["session_id"] = message.context_id
+            kwargs["session_id"] = self._session_for(message.context_id)
 
         # Request the configured output mode (TEXT by default so Copilot and
         # other A2A consumers get markdown-free plain text).
