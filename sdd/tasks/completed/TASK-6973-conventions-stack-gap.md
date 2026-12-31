@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6972, TASK-6960, TASK-6958
@@ -118,4 +118,14 @@ Append “the detected stack differs from the generated conventions” only on a
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6973
+- Feature: memory-design-standing
+- Implementation SHA: d4fa505d47d46b7f0da9143a36aed8a7c05a04bc
+- Closed at (UTC): 2026-12-31T20:58:42+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 155s · Tokens: n/a |
