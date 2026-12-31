@@ -16,6 +16,7 @@ import pytest
 from aiohttp import web
 from parrot.a2a.models import A2UI_MEDIA_TYPE, Message
 from parrot.a2a.server import A2AServer
+from parrot.a2a.security import CallerIdentity
 from parrot.auth.resolver import DefaultPermissionResolver
 from navigator_session.data import SessionData
 from parrot.handlers.a2ui import A2UIHandler
@@ -57,6 +58,18 @@ async def _stub_auth_middleware(request, handler):
     session so ``@is_authenticated()``/``@user_session()`` pass through."""
     request["authenticated"] = True
     request["NAV_SESSION"] = SessionData(data={"user_id": "u-1"})
+    return await handler(request)
+
+
+@web.middleware
+async def _a2a_identity_middleware(request, handler):
+    """Test-only stand-in for A2ASecurityMiddleware: every request comes from a verified caller bound to u-1."""
+    request["a2a_identity"] = CallerIdentity(
+        agent_name="peer-agent",
+        principal_subject="peer-agent",
+        principal_issuer="test-issuer",
+        metadata={"verified_user": "u-1"},
+    )
     return await handler(request)
 
 
@@ -244,7 +257,7 @@ class TestE2E:
 
         agent = _make_agent(tmp_path, name="a2a-demo")
         server = A2AServer(agent)
-        app = web.Application()
+        app = web.Application(middlewares=[_a2a_identity_middleware])
         server.setup(app, register_well_known=False)
         client = await aiohttp_client(app)
 
@@ -261,10 +274,8 @@ class TestE2E:
             metadata={"mimeType": A2UI_MEDIA_TYPE},
         )
         message = Message.user([a2ui_part])
-        # A2A fails closed without a verifiable identity (security fix, code
-        # review CRITICAL finding on this feature) — mirror the identity
-        # claim shape `_extract_identity` reads from `message.metadata`.
-        message.metadata = {"user_id": "u-1"}
+        # A2A operations need a verified caller (FEAT-1102); the middleware above supplies it together
+        # with the bound end user. Body claims no longer select a user on network paths.
         payload = {"message": message.to_dict()}
         resp = await client.post(f"{server.base_path}/message:send", json=payload)
         assert resp.status == 200
