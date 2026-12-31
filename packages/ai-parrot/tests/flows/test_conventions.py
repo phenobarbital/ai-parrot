@@ -103,14 +103,14 @@ def scoped_rules(rules_worktree: Path) -> Path:
     """Provide marked and unmarked sections in an isolated checkout."""
     rule = rules_worktree / ".agent" / "rules" / "codebase-conventions.md"
     rule.write_text(
-        'Introduction\n'
+        "Introduction\n"
         '<!-- standing:section applies_to="**/*.pyx,**/*.pxd" -->\n'
-        '## Cython\nCython rules\n'
-        '## General\nGeneral rules\n'
+        "## Cython\nCython rules\n"
+        "## General\nGeneral rules\n"
         '<!-- standing:section applies_to="**/*.py" -->\n'
         '<!-- standing:section applies_to="**/*.svelte" -->\n'
-        '## Svelte\nSvelte rules\n'
-        '## Closing\nClosing rules\n',
+        "## Svelte\nSvelte rules\n"
+        "## Closing\nClosing rules\n",
         encoding="utf-8",
     )
     return rules_worktree
