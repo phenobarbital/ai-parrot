@@ -133,13 +133,41 @@ def pane_row(
     pid: str = "100",
     activity: str = "1000",
     path: str = "/repo/a",
+    created: str = "0",
 ) -> str:
     """Build one tmux listing row in the column order the supervisor requests."""
-    return "\t".join((session_id, name, path, pane_id, dead, pid, activity))
+    return "\t".join((session_id, name, path, pane_id, dead, pid, activity, created))
 
 
 LIST_ARGV = supervision._LIST_PANES
 GOOD_ROW = pane_row("$1", "sdd-feat-a", "%1")
+
+
+def test_stale_transcript_is_ignored(fake_run: FakeRun, tmp_path: Path) -> None:
+    """A transcript older than the session leaves pane output as the signal until Claude writes."""
+    env = {"HOME": str(tmp_path / "worker-home")}
+    transcript = Path(env["HOME"]) / ".claude" / "projects" / "-repo-a" / "main.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.touch()
+    supervision.os.utime(transcript, ns=(1_000_000_000, 1_000_000_000))
+    write_proc(tmp_path, 100)
+
+    def poll(activity: str) -> supervision.WorkerSample:
+        fake_run.expect(LIST_ARGV, stdout=pane_row("$1", "sdd-feat-a", "%1", activity=activity, created="2"))
+        [sample] = supervision.sample_workers(fake_run, proc_root=tmp_path, env=env)
+        return sample
+
+    first, second = poll("1000"), poll("1001")
+    assert first.transcript_mtime is None
+    last_active = {"$1": 0.0}
+    assert supervision.observe(last_active, {"$1": first}, [second], now=30.0, elapsed=30.0) == {"$1": "output"}
+    assert last_active == {"$1": 30.0}
+
+    supervision.os.utime(transcript, ns=(2_000_000_000, 2_000_000_000))  # written at creation: current
+    third = poll("1001")
+    assert third.transcript_mtime == 2_000_000_000
+    assert supervision.observe(last_active, {"$1": second}, [third], now=60.0, elapsed=30.0) == {"$1": None}
+    assert last_active == {"$1": 60.0}
 
 
 def test_sample_workers_keeps_only_worker_sessions(fake_run: FakeRun, tmp_path: Path) -> None:
@@ -180,9 +208,9 @@ def test_transcript_lookup(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytes
     slug = "".join(char if char.isascii() and char.isalnum() else "-" for char in str(worktree.resolve()))
     env = {"HOME": str(tmp_path / "worker-home")}
     project = Path(env["HOME"]) / ".claude" / "projects" / slug
-    assert supervision.transcript_mtime(session_path, env=env) is None
+    assert supervision.transcript_mtime(session_path, since=0, env=env) is None
     project.mkdir(parents=True)
-    assert supervision.transcript_mtime(session_path, env=env) is None
+    assert supervision.transcript_mtime(session_path, since=0, env=env) is None
 
     write_proc(tmp_path, 100)
     row = pane_row("$1", "sdd-feat-a", "%1", path=str(session_path))
@@ -201,7 +229,7 @@ def test_transcript_lookup(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytes
     fake_run.expect(LIST_ARGV, stdout=row)
     [with_transcript] = supervision.sample_workers(fake_run, proc_root=tmp_path, env=env)
     assert with_transcript.transcript_mtime == 2_000_000_002
-    assert supervision.transcript_mtime(session_path) is None  # The explicitly supplied HOME differs.
+    assert supervision.transcript_mtime(session_path, since=0) is None  # The explicitly supplied HOME differs.
 
     last_active = {"$1": 0.0}
     for before, after, now in ((without, with_transcript, 30.0), (with_transcript, without, 60.0)):
@@ -218,7 +246,7 @@ def test_transcript_lookup(fake_run: FakeRun, tmp_path: Path, monkeypatch: pytes
 
     with monkeypatch.context() as scoped:
         scoped.setattr(Path, "stat", vanished)
-        assert supervision.transcript_mtime(session_path, env=env) == 1_000_000_001
+        assert supervision.transcript_mtime(session_path, since=0, env=env) == 1_000_000_001
 
     def unreadable(path: Path, *, follow_symlinks: bool = True) -> supervision.os.stat_result:
         """Simulate an inaccessible transcript independent of test-user privileges."""
@@ -942,7 +970,7 @@ class Host:
             out = "/repo/.git\n"
         elif argv in (identity_argv("%1"), identity_argv("%2")):
             for worker in self.workers:
-                session, name, _, pane, dead, pid, _ = worker.split("\t")
+                session, name, _, pane, dead, pid, *_ = worker.split("\t")
                 if argv == identity_argv(pane):
                     out = "\t".join((session, name, pane, dead, pid)) + "\n"
                     break

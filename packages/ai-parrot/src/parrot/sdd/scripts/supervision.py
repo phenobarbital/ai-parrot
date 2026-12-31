@@ -38,7 +38,7 @@ BUSY_CPU_PERCENT = 5.0  # of one core, averaged between two polls
 SUSPEND_COMMAND = ("systemctl", "suspend")
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
-_PANE_FIELDS = 7
+_PANE_FIELDS = 8
 _PANE_FORMAT = "\t".join(
     (
         "#{session_id}",
@@ -48,6 +48,7 @@ _PANE_FORMAT = "\t".join(
         "#{pane_dead}",
         "#{pane_pid}",
         "#{window_activity}",
+        "#{session_created}",
     )
 )
 # -u: without a UTF-8 locale tmux replaces the tab separators (and non-ASCII paths) with "_".
@@ -109,6 +110,7 @@ class _Group:
     path: str
     panes: dict[str, tuple[int, int]]  # live pane ID -> (PID, window activity)
     dead: list[str]  # dead pane IDs in listing order
+    created: int  # session creation, epoch seconds
 
 
 @dataclass(frozen=True)
@@ -254,13 +256,13 @@ def tree_cpu_ticks(pid: int, *, proc_root: Path = Path("/proc")) -> int:
     raise OSError(f"process tree of {pid} unavailable after {_TREE_ATTEMPTS} attempts: {last_error}") from last_error
 
 
-def _validate_row(fields: Sequence[str]) -> tuple[str, str, str, str, str, str, str]:
+def _validate_row(fields: Sequence[str]) -> tuple[str, str, str, str, str, str, str, str]:
     """Check one worker row. Every field must be well-formed; nothing is guessed.
 
     Raises:
         OSError: Any field is malformed or ambiguous.
     """
-    session_id, name, path, pane_id, dead, pid_text, activity = fields
+    session_id, name, path, pane_id, dead, pid_text, activity, created = fields
     if not (session_id.startswith("$") and _is_decimal(session_id[1:])):
         raise OSError(f"malformed session id in worker row: {session_id!r}")
     if not (pane_id.startswith("%") and _is_decimal(pane_id[1:])):
@@ -271,23 +273,26 @@ def _validate_row(fields: Sequence[str]) -> tuple[str, str, str, str, str, str, 
         raise OSError(f"malformed session path in worker row: {path!r}")
     if not _is_decimal(activity):
         raise OSError(f"malformed window activity in worker row: {activity!r}")
+    if not _is_decimal(created):
+        raise OSError(f"malformed session creation time in worker row: {created!r}")
     if dead == "0":
         if not _is_decimal(pid_text) or int(pid_text) <= 0:
             raise OSError(f"malformed pane PID in live worker row: {pid_text!r}")
     elif pid_text and not _is_decimal(pid_text):
         raise OSError(f"malformed pane PID in dead worker row: {pid_text!r}")
-    return session_id, name, path, pane_id, dead, pid_text, activity
+    return session_id, name, path, pane_id, dead, pid_text, activity, created
 
 
-def transcript_mtime(worktree: Path, *, env: Mapping[str, str] | None = None) -> int | None:
+def transcript_mtime(worktree: Path, *, since: int, env: Mapping[str, str] | None = None) -> int | None:
     """Return the newest Claude transcript mtime in nanoseconds using only file metadata.
 
     Args:
         worktree: Session path used to derive the Claude project directory.
+        since: The tmux session's creation, epoch seconds. Older transcripts belong to earlier work.
         env: Environment containing HOME. Defaults to ``os.environ``.
 
     Returns:
-        The newest mtime, or ``None`` if there are no transcripts.
+        The newest mtime at or after ``since``, or ``None`` if there is none.
 
     Raises:
         OSError: A directory or transcript's metadata is unreadable.
@@ -311,7 +316,9 @@ def transcript_mtime(worktree: Path, *, env: Mapping[str, str] | None = None) ->
                             info = Path(entry.path).stat()
                         except FileNotFoundError:
                             continue
-                        if stat.S_ISREG(info.st_mode) and (newest is None or info.st_mtime_ns > newest):
+                        if not stat.S_ISREG(info.st_mode) or info.st_mtime_ns < since * 1_000_000_000:
+                            continue
+                        if newest is None or info.st_mtime_ns > newest:
                             newest = info.st_mtime_ns
         except FileNotFoundError:
             continue  # The project directory is absent, or a subdirectory disappeared.
@@ -354,13 +361,13 @@ def sample_workers(
             raise OSError(f"unclassifiable tmux row with {len(fields)} fields: {line!r}")
         if fields[1] == SESSION_NAME or not fields[1].startswith(WORKER_PREFIX):
             continue
-        session_id, name, path, pane_id, dead, pid_text, activity = _validate_row(fields)
+        session_id, name, path, pane_id, dead, pid_text, activity, created = _validate_row(fields)
         if pane_id in seen_panes:
             raise OSError(f"duplicate pane {pane_id} in tmux listing")
         seen_panes.add(pane_id)
-        group = groups.setdefault(session_id, _Group(name=name, path=path, panes={}, dead=[]))
-        if group.name != name or group.path != path:
-            raise OSError(f"ambiguous worker session {session_id}: name or path differs between rows")
+        group = groups.setdefault(session_id, _Group(name=name, path=path, panes={}, dead=[], created=int(created)))
+        if group.name != name or group.path != path or group.created != int(created):
+            raise OSError(f"ambiguous worker session {session_id}: name, path or creation differs between rows")
         if dead == "1":
             group.dead.append(pane_id)
         else:
@@ -384,7 +391,7 @@ def sample_workers(
                 path=path,
                 panes=panes,
                 dead_pane_ids=tuple(group.dead),
-                transcript_mtime=transcript_mtime(path, env=env),
+                transcript_mtime=transcript_mtime(path, since=group.created, env=env),
             )
         )
     return samples

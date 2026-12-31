@@ -840,4 +840,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.2 | 2026-12-30 | Jesus Lara | Transcript age replaces pane output for Claude sessions after the failed host dry run (§2, §3, §4, AC5, §7, §8) |
 | 0.2 | 2026-12-30 | Codex | Require reliable polls, owned launch and cancellation, worker guards, reaped CPU accounting, complete report history and durable suspend errors. |
 | 0.3 | 2026-12-31 | Jesus Lara | Owner approved two test-only edits in the M3 packaging task: the asset count in `tests/sdd_scripts/test_check_asset_sync.py` and repository-root paths in `packages/ai-parrot/tests/sdd/test_installer.py` (§4). |
-| 0.4 | 2026-12-31 | Claude (proposed, awaiting owner approval) | Only transcripts modified since the tmux session was created count, so an old Claude transcript cannot hide a Codex or AGY worker's output (issue:d69b31c31068; §2, §3, §4, AC5, §7). |
+| 0.4 | 2026-12-31 | Jesus Lara | Only transcripts modified since the tmux session was created count, so an old Claude transcript cannot hide a Codex or AGY worker's output (issue:d69b31c31068; §2, §3, §4, AC5, §7). |

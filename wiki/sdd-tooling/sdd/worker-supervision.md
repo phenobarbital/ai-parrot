@@ -145,12 +145,16 @@ That is the only access control the supervisor adds; review the text before you 
   without `--dry-run` will call `systemctl suspend`. Only dry runs have been measured on a host: the second
   one passed on 2026-12-31 (`sdd/specs/sdd-supervision.spec.md`, §8). Run a full dry run on the machine you
   intend to use before you arm for real.
-- **Two signals, one per session.** For a Claude session that has a transcript, activity is a change in
+- **Two signals, one per session.** For a Claude session with a transcript modified since its tmux session was created, activity is a change in
   the newest transcript modification time. Pane redraws are ignored, because an idle Claude Code screen
   keeps changing. For any other session, or a Claude worker that has not written a transcript yet, activity
   is a change in the pane's window activity. Process-tree CPU counts for every session: a pane whose tree
   (including reaped children) uses at least 5% of one core over the actual interval resets its quiet
-  window. Only modification times of transcript files are read, never their contents.
+  window. Older transcripts belong to earlier work
+  and are ignored. Only modification times of transcript files are read, never their contents.
+- **A current transcript still hides pane output.** Age is judged against the tmux session, not the process.
+  If another Claude session writes in the same worktree, or a Claude worker is replaced by another tool
+  inside one tmux session, that worker's output is ignored.
 - **A silent low-CPU tool call can be suspended through.** While a command runs, the transcript is not
   written and the process tree uses little CPU. A call that lasts longer than the quiet window and uses
   less than 5% of a core (a network wait, a `sleep`) does not hold suspension back. Suspension does not kill
