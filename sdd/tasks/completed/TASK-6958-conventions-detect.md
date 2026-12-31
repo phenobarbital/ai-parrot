@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -235,4 +235,14 @@ Covers: AC9, AC10
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6958
+- Feature: memory-design-standing
+- Implementation SHA: ea58b720042f3c27224ffeca8783232f831d7c73
+- Closed at (UTC): 2026-12-31T19:49:42+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.1-terra · Backend: codex · Model: gpt-6.1-terra · Attempts: 1 · Duration: 172s · Tokens: n/a |
