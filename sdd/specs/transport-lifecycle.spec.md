@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-1102
 **Date**: 2026-12-31
 **Author**: AI-Parrot maintainers (draft by Codex)
-**Status**: draft
+**Status**: approved
 **Target version**: Next coordinated security release
 
 **Distribution**: Private pending coordinated disclosure. Keep this draft, implementation, tests and review evidence in restricted storage until release authorization.
@@ -264,6 +264,7 @@ tests:
 - packages/ai-parrot-server/tests/unit/test_a2a_identity.py
 - packages/ai-parrot-server/tests/unit/test_a2a_credential_gate.py
 - packages/ai-parrot-server/tests/handlers/test_a2a_unverified_caller.py
+- packages/ai-parrot/tests/sdd/test_techwiki_check.py
 markers: none
 
 ### Test Data / Fixtures
@@ -515,3 +516,4 @@ Status: skipped (direct incident analysis supplied the requirements. No accepted
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-31 | Codex | Private draft for maintainer review |
+| 0.2 | 2026-12-31 | Claude | Approved by the maintainer; documentation gate test added to the Validation Contract |
