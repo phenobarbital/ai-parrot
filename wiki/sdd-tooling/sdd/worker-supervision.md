@@ -142,10 +142,9 @@ That is the only access control the supervisor adds; review the text before you 
 ## Gotchas
 
 - **Real suspension has not been exercised.** This release has the real-suspend gate enabled, so `arm`
-  without `--dry-run` will call `systemctl suspend`. The spec's dry-run record (`sdd/specs/sdd-supervision.spec.md`,
-  §8) lists run 1 as failed and run 2 as still required; no passing run is recorded there. Only dry runs
-  have been measured on a host. Run a full dry run on the machine you intend to use before you arm for
-  real.
+  without `--dry-run` will call `systemctl suspend`. Only dry runs have been measured on a host: the second
+  one passed on 2026-12-31 (`sdd/specs/sdd-supervision.spec.md`, §8). Run a full dry run on the machine you
+  intend to use before you arm for real.
 - **Two signals, one per session.** For a Claude session that has a transcript, activity is a change in
   the newest transcript modification time. Pane redraws are ignored, because an idle Claude Code screen
   keeps changing. For any other session, or a Claude worker that has not written a transcript yet, activity
