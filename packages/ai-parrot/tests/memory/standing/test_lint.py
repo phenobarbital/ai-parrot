@@ -12,9 +12,7 @@ def _write(root: Path, name: str, rule: str, extra: str = "", filename: str = ""
     """Write a note fixture."""
     notes = root / "notes"
     notes.mkdir(parents=True, exist_ok=True)
-    (notes / f"{filename or name}.md").write_text(
-        f"---\nid: {name}\nrule: '{rule}'\n{extra}---\n", encoding="utf-8"
-    )
+    (notes / f"{filename or name}.md").write_text(f"---\nid: {name}\nrule: '{rule}'\n{extra}---\n", encoding="utf-8")
 
 
 def _sync(store: StandingStore) -> str:
