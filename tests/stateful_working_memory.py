@@ -114,9 +114,9 @@ class HttpDriver:
         assert isinstance(envelope, dict), f"{call}: expected a JSON-RPC object"
         assert envelope.get("jsonrpc") == "2.0", f"{call}: expected JSON-RPC 2.0"
         response_id = envelope.get("id")
-        assert type(response_id) is int and response_id == request_id, (
-            f"{call}: response ID {response_id!r} does not match request ID {request_id}"
-        )
+        assert (
+            type(response_id) is int and response_id == request_id
+        ), f"{call}: response ID {response_id!r} does not match request ID {request_id}"
         assert "error" not in envelope, f"{call}: JSON-RPC error {envelope['error']!r}"
         result = envelope.get("result")
         assert isinstance(result, dict), f"{call}: expected a result object"
@@ -150,9 +150,9 @@ class HttpDriver:
     async def store(self, key: str, value: dict[str, int]) -> None:
         """Require a stored status."""
         result = await self._call("wm_store_result", {"key": key, "data": value})
-        assert isinstance(result, dict) and result.get("status") == "stored", (
-            f"wm_store_result({key!r}): expected stored status, got {result!r}"
-        )
+        assert (
+            isinstance(result, dict) and result.get("status") == "stored"
+        ), f"wm_store_result({key!r}): expected stored status, got {result!r}"
 
     async def drop(self, key: str) -> bool:
         """Check the echoed key and both recognized statuses."""
@@ -178,9 +178,9 @@ class HttpDriver:
         assert isinstance(entries, list), "wm_list_stored(): expected entries list"
         keys: set[str] = set()
         for entry in entries:
-            assert isinstance(entry, dict) and isinstance(entry.get("key"), str), (
-                f"wm_list_stored(): invalid listing entry {entry!r}"
-            )
+            assert isinstance(entry, dict) and isinstance(
+                entry.get("key"), str
+            ), f"wm_list_stored(): invalid listing entry {entry!r}"
             keys.add(entry["key"])
         return keys
 
