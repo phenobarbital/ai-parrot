@@ -2757,6 +2757,14 @@ wiki.add_command(
 )
 wiki.add_command(
     LazyGroup(
+        name="standing",
+        import_path="parrot.memory.standing.cli",
+        attr="standing",
+        help="Standing notes: index and lint.",
+    )
+)
+wiki.add_command(
+    LazyGroup(
         name="entity",
         import_path="parrot.knowledge.wiki.entity_cli",
         attr="entity",
