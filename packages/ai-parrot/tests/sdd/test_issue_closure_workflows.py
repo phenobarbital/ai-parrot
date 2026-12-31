@@ -40,6 +40,7 @@ LANE_TOKENS: dict[str, tuple[str, ...]] = {
         "no_eligible_issues",
     ),
     "fix": (
+        "--action claim",
         "--action bind-claim",
         "--action record-resolution",
         "--action prepare",
@@ -49,7 +50,13 @@ LANE_TOKENS: dict[str, tuple[str, ...]] = {
         "handoff_pending",
         "tmux ls",
     ),
-    "brief": ("--action bind-claim", "--action record-resolution", "--action release-claim", "--owner-binding"),
+    "brief": (
+        "--action claim",
+        "--action bind-claim",
+        "--action record-resolution",
+        "--action release-claim",
+        "--owner-binding",
+    ),
 }
 #: Gates that existed before FEAT-1031 and must survive it.
 DONE_GATES = ("ledger blockers", "ledger outbox prepare", "ledger outbox integrate", "push-protection", "--merge")

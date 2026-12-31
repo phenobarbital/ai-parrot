@@ -59,7 +59,9 @@ def test_hand_off_launches_worker_by_default() -> None:
     assert "[--inline]" in text
     assert "--max-severity <severity> --kind <kind>" in text
     assert "claim_actor: <ACTOR>" in text
+    assert "--action claim" in text
     assert "--action bind-claim" in text
+    assert "adopt-worker" in hand_off
     assert "--owner-binding" in text
     assert "--action record-resolution" in text
     assert "launch_pending" in hand_off and "handed_off" in hand_off

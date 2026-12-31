@@ -79,35 +79,23 @@ source title or text.
 ### 4. Claim a Ledger Source
 
 For a ledger source only, claim the issue before research. Mint this session's actor ONCE,
-`ACTOR=agent:sdd-brief:<8 hex>` (`od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`), and reuse that literal string:
+`ACTOR=agent:sdd-brief:<8 hex>` (`od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`), and reuse that literal string.
 
-```bash
-wikitoolkit ledger claim <id> --actor <ACTOR>
-```
-
-**Bind the claim immediately (FEAT-1031).** A binding records which process owns this exact claim, so recovery
-never guesses. `<root>` is the main checkout, `<execution-key>` is `BRIEF-<KEY>`, and `<supervisor-pid>` is this
-agent session's own long-lived process (`$PPID` in a tool-run shell; check with `ps -o pid,comm -p $PPID`):
+**Claim and bind in one step (FEAT-1101).** The first binding is written only by the action that makes the claim. A
+binding records which process owns this exact claim, so recovery never guesses. `<root>` is the main checkout,
+`<execution-key>` is `BRIEF-<KEY>`, and `<supervisor-pid>` is this agent session's own long-lived process (`$PPID`
+in a tool-run shell; check with `ps -o pid,comm -p $PPID`):
 
 ```bash
 DIR="<root>/sdd/state/.brief/claims-<8 hex>"; mkdir -p "$DIR"      # git-ignored
-parrot sdd closeout resolve-issues --action audit-claims --root <root> > "$DIR/audit.json"   # exit 4 is normal here
-SUP=<supervisor-pid>; STAT=$(cat "/proc/$SUP/stat")
-# SESSION and PANE stay empty except for a handed-off tmux worker.
-sed -n '/^{/,$p' "$DIR/audit.json" | jq -e --arg issue <id> --arg actor <ACTOR> --arg key <execution-key> \
-  --arg phase running --arg session "" --arg pane "" --argjson pid "$SUP" \
-  --arg start "$(awk '{print $20}' <<<"${STAT##*) }")" --arg host "$(uname -n)" \
-  --arg boot "$(cat /proc/sys/kernel/random/boot_id)" '
-  [.audits[] | select(.issue_id == $issue and .expectation.claimed_by == $actor)]
-  | if length == 1 then .[0] else error("this session does not own the claim") end
-  | {issue_id: $issue, expectation, execution_key: $key, phase: $phase, host_id: $host, boot_id: $boot,
-     pid: $pid, process_start: $start, tmux_session: (if $session == "" then null else $session end),
-     tmux_pane: (if $pane == "" then null else $pane end)}' > "$DIR/binding.json"
-parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file "$DIR/binding.json"
+parrot sdd closeout resolve-issues --action claim --root <root> --issue <id> --actor <ACTOR> \
+    --execution-key <execution-key> --supervisor-pid <supervisor-pid> --binding-file "$DIR/binding.json"
 ```
 
 `<id>` is the full `issue:<12 hex>` form; `$DIR` does not survive into a later tool call, so reuse the literal path.
-Binding runs on the host only. If it fails, report the claim as unbound.
+The binding file must not exist yet. The action claims only an open issue, and a non-zero exit means this session
+holds no usable claim: report its output. Claiming runs on the host only. Later transitions edit the phase in the
+saved binding and use `--action bind-claim`; never use `bind-claim` to create a first binding.
 
 **Voluntary withdrawal.** Every abort after the claim and before delegation (including step 8 onwards and *Cancel*)
 withdraws it, and only the running supervisor bound above may do so:
@@ -336,8 +324,9 @@ Report the worktree path, brief path (the plan path with `--plan`) and materiali
 was given, launch the worker yourself, detached.
 
 For a ledger source, hand the binding over with the launch (FEAT-1031). Check `command -v tmux` first. Before
-launching, persist `launch_pending` for each claimed issue (step 4 recipe, phase `launch_pending`, same execution
-key and supervisor, then `--action bind-claim`):
+launching, persist `launch_pending` for each claimed issue (same execution key and supervisor): set `.phase` to
+`launch_pending` in its saved binding (`jq`, written to a new file) and run
+`parrot sdd closeout resolve-issues --action bind-claim --root <root> --binding-file <new file>`:
 
 ```bash
 parrot sdd launch worker <KEY> --host google --tmux --detach
@@ -348,10 +337,15 @@ run the same command once without `--host google`. That starts a Claude worker, 
 domains; report that a Claude worker is building, and treat a failure of that launch like any other launch failure.
 Never remove or override the configured domains to get an agy worker.
 
-Once it succeeded, bind the worker for the same claim: read `tmux list-panes -t <session> -F '#{pane_id} #{pane_pid}'`
-and run the recipe with that pane PID, phase `handed_off`, the session and the pane ID (`%<n>`), then
-`--action bind-claim`. A failed launch leaves the binding `launch_pending`, which no automatic path releases:
-giving the issue back then is the owner's manual decision.
+Once it succeeded, bind the worker for the same claim: read `tmux list-panes -t <session> -F '#{pane_id} #{pane_pid}'`,
+then in the saved binding set `.phase` to `handed_off`, `.pid` to the pane PID, `.process_start` to that process's
+start time (`STAT=$(cat /proc/<pane_pid>/stat); awk '{print $20}' <<<"${STAT##*) }"`), `.tmux_session` to the session
+and `.tmux_pane` to the pane ID (`%<n>`), and run `--action bind-claim` with it. A failed launch leaves the binding
+`launch_pending`, which no automatic path releases. If the owner then starts a worker by hand, the owner records
+the hand-off with:
+`parrot sdd closeout resolve-issues --action adopt-worker --root <root> --issue <id> \
+    --expected-revision <lifecycle_event_id> --tmux-session <session> --reason "<why>"`.
+Adoption must prove the live worker belongs to the binding's execution; a refusal leaves the claim in place.
 
 **12a. Assertions.** Whoever implements records one explicit assertion per owned issue (`resolved`, `partial` or
 `deferred`) once the task is closed, and keeps partial and deferred ones:
