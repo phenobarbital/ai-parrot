@@ -117,7 +117,7 @@ Use the activated shared environment with worktree sources first on PYTHONPATH. 
 
 ### Steps (in order)
 
-1. Find or file one production ledger record for both observed leaks because issue:742ecec3f7fb covers only the spec review. Use the actual ID in both reasons.
+1. The production ledger record for both leaks is **`issue:6f13e42a0e90`** (already filed by the orchestrator in the shared ledger; it will not appear in `sdd/ledger/*.jsonl` of this checkout, so do not search for it or file another). Cite it in both xfail reasons. `issue:742ecec3f7fb` covers only the spec review.
 2. Use a fresh directory per example because the constructor writes registry files. Never instantiate the bot classes.
 3. Verify each precondition and successful removal using ordinary assertions before raising a specific private exception. This keeps fixture and setup errors visible.
 
