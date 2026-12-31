@@ -1,0 +1,18 @@
+name: python
+version: 1
+title: Python
+detect:
+  signals: ["python"]
+  any_files: []
+applies_to: ["**/*.py"]
+params: {"line_length": "120", "format_command": "black", "lint_command": "ruff check", "test_command": "pytest"}
+notes:
+  - id: python-style
+    rule: Use Google-style documentation, strict typing, project naming conventions, and safe resource handling.
+    body: >-
+      Add Google-style docstrings and strict type hints to every function and class. Use snake_case for
+      functions and variables, PascalCase for classes, and a $line_length-column limit with PEP 8 otherwise.
+      Use context managers for resources, async with and await for I/O, and multiprocessing rather than
+      threads for CPU-bound work. Keep secrets in environment variables, never in code or committed files.
+      Produce complete working files without TODOs or stubs, keep diffs minimal and focused, and use
+      $format_command for formatting, $lint_command for linting, and $test_command for tests.

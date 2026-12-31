@@ -1,0 +1,17 @@
+name: cython
+version: 1
+title: Cython
+detect:
+  signals: ["cython"]
+  any_files: []
+applies_to: ["**/*.pyx", "**/*.pxd", "**/*.pxi"]
+params: {}
+notes:
+  - id: cython-style
+    rule: Use typed Cython syntax and ship declarations for reusable modules.
+    body: >-
+      Prefer cimport over import for anything exposed via a .pxd, such as from libc.math cimport sqrt.
+      Use Cython syntax (cdef, cpdef, struct) rather than pure-Python-mode decorators; statically type
+      variables, functions, and class attributes with cdef; and call C functions directly. Ship a .pxd
+      for every reusable module so others can cimport it. Build through the module's setup.py, and follow
+      PEP 8 naming and style.

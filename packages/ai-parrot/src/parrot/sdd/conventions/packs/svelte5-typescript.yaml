@@ -1,0 +1,17 @@
+name: svelte5-typescript
+version: 1
+title: TypeScript + Svelte
+detect:
+  signals: ["svelte5", "typescript"]
+  any_files: []
+applies_to: ["**/*.svelte", "**/*.ts"]
+params: {}
+notes:
+  - id: svelte5-typescript-style
+    rule: Use Svelte 5 runes with strict TypeScript and portable component conventions.
+    body: >-
+      Use Svelte 5 runes only ($$state, $$derived, $$props, $$effect); never use export let or other
+      Svelte 4 patterns. Keep shared reactive state in .svelte.ts files. Use strict TypeScript, explicit
+      types on component props and exported functions, import through the $$lib alias, and use $$app/*
+      through the framework's shims. Use Tailwind 4 utilities for styling, pnpm for package management,
+      vitest and @testing-library/svelte for tests, and pnpm build for builds.
