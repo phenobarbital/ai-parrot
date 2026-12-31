@@ -319,7 +319,8 @@ class TestMSAgentBotO365:
             chatbot_id="agent",
             o365_client_id="cid",
             o365_client_secret="csecret",
-            redirect_uri="http://localhost/callback", api_key=_API_KEY
+            redirect_uri="http://localhost/callback",
+            api_key=_API_KEY,
         )
 
         result = {}
@@ -365,7 +366,8 @@ class TestMSAgentBotO365:
                 chatbot_id="agent",
                 o365_client_id="cid",
                 o365_client_secret="csecret",
-                redirect_uri="http://localhost/callback", api_key=_API_KEY
+                redirect_uri="http://localhost/callback",
+                api_key=_API_KEY,
             )
 
         with patch.dict(
