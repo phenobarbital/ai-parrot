@@ -27,7 +27,9 @@ from __future__ import annotations
 from typing import Dict, Iterator, List, Optional, Any, Union, TYPE_CHECKING
 import uuid
 import json
+import hashlib
 import contextlib
+import contextvars
 import asyncio
 from aiohttp import web
 from navconfig.logging import logging
@@ -57,6 +59,7 @@ from parrot.a2a.models import (
     parse_task_state,
     A2A_ERROR_CODES,
 )
+from parrot.a2a.security import CallerIdentity, get_request_identity
 from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
 from parrot.outputs.a2ui.runtime.adapters import ConversationMemorySurfaceStore, ToolManagerExecutor
 from parrot.outputs.a2ui.runtime.dispatch import A2UIRuntime
@@ -66,6 +69,10 @@ if TYPE_CHECKING:
     from parrot.bots.abstract import AbstractBot
     from parrot.tools.abstract import AbstractTool
     from parrot.a2a.push_notifications import PushNotificationStore
+
+
+# A task in one of these states never changes again.
+_TERMINAL_STATES = frozenset({TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED, TaskState.REJECTED})
 
 
 class _A2ARpcError(Exception):
@@ -186,6 +193,10 @@ class A2AServer:
 
         # Runtime state
         self._tasks: Dict[str, Task] = {}
+        # FEAT-1102 — task id → owner key. Kept beside the registry, outside every wire model.
+        self._task_owners: Dict[str, tuple] = {}
+        # FEAT-1102 — task id → background processing handle (returnImmediately only).
+        self._task_workers: Dict[str, "asyncio.Task"] = {}
         self._app: Optional[web.Application] = None
         self._url: Optional[str] = None
         self._agent_card: Optional[AgentCard] = None
@@ -205,9 +216,9 @@ class A2AServer:
         self._suspended_store: Optional[Any] = suspended_store
         # AuditLedger — kept for backward-compat callers; broker uses its own ref.
         self._audit_ledger: Optional[Any] = audit_ledger
-        # Nonce → interaction_id map (for OAuth callback resume, TASK-1645)
+        # Nonce → (owner key, task id, session id), for OAuth callback resume (TASK-1645, FEAT-1102).
         # The nonce is embedded in the consent URL; the callback correlates it.
-        self._a2a_nonce_map: Dict[str, str] = {}
+        self._a2a_nonce_map: Dict[str, tuple] = {}
 
         # FEAT-264 — credential broker (authoritative gate).
         # credential_resolvers= is a backward-compat shim: build a broker from the dict.
@@ -229,7 +240,40 @@ class A2AServer:
         # CanonicalIdentityMapper for cross-surface identity normalisation (TASK-1671).
         self._identity_mapper: Optional[Any] = identity_mapper
 
+        # FEAT-1102 — verified caller of the request being served. Per server instance, never on the agent.
+        self._caller_var: contextvars.ContextVar[Optional[CallerIdentity]] = contextvars.ContextVar(
+            f"a2a_caller_{id(self)}", default=None
+        )
+
         self.logger = logging.getLogger(f"A2A.{agent.name}")
+
+    def _require_a2a_identity(self, request: web.Request) -> CallerIdentity:
+        """Return the validated identity of the request or raise ``HTTPUnauthorized`` before execution."""
+        identity = get_request_identity(request)
+        if not isinstance(identity, CallerIdentity):
+            self.logger.info("A2A request rejected (401): no verified caller for %s", request.path)
+            raise web.HTTPUnauthorized(
+                text=json.dumps({"error": {"code": "Unauthorized", "message": "Authentication required"}}),
+                content_type="application/json",
+            )
+        return identity
+
+    def _current_caller(self) -> Optional[CallerIdentity]:
+        """Return the verified caller bound to the current request, or ``None`` outside a network request."""
+        return self._caller_var.get()
+
+    def _guard(self, handler: Any) -> Any:
+        """Wrap an operation handler so it only runs for a verified caller."""
+
+        async def guarded(request: web.Request) -> web.StreamResponse:
+            identity = self._require_a2a_identity(request)
+            token = self._caller_var.set(identity.model_copy(deep=True))
+            try:
+                return await handler(request)
+            finally:
+                self._caller_var.reset(token)
+
+        return guarded
 
     def setup(
         self,
@@ -291,42 +335,42 @@ class A2AServer:
                 app[a2a_wk_key] = True
 
         # A2A HTTP+JSON Binding endpoints (v0.3 compat surface).
-        app.router.add_post(f"{bp}/message/send", self._handle_send_message)
-        app.router.add_post(f"{bp}/message/stream", self._handle_stream_message)
-        app.router.add_get(f"{bp}/tasks/{{task_id}}", self._handle_get_task)
-        app.router.add_get(f"{bp}/tasks", self._handle_list_tasks)
-        app.router.add_post(f"{bp}/tasks/{{task_id}}/cancel", self._handle_cancel_task)
-        app.router.add_get(f"{bp}/tasks/{{task_id}}/subscribe", self._handle_subscribe)
+        app.router.add_post(f"{bp}/message/send", self._guard(self._handle_send_message))
+        app.router.add_post(f"{bp}/message/stream", self._guard(self._handle_stream_message))
+        app.router.add_get(f"{bp}/tasks/{{task_id}}", self._guard(self._handle_get_task))
+        app.router.add_get(f"{bp}/tasks", self._guard(self._handle_list_tasks))
+        app.router.add_post(f"{bp}/tasks/{{task_id}}/cancel", self._guard(self._handle_cancel_task))
+        app.router.add_get(f"{bp}/tasks/{{task_id}}/subscribe", self._guard(self._handle_subscribe))
 
         # A2A v1.0 REST-binding routes (colon-suffixed method style). aiohttp
         # treats the colon as a literal in a fixed path segment.
-        app.router.add_post(f"{bp}/message:send", self._handle_send_message)
-        app.router.add_post(f"{bp}/message:stream", self._handle_stream_message)
-        app.router.add_post(f"{bp}/tasks/{{task_id}}:cancel", self._handle_cancel_task)
-        app.router.add_post(f"{bp}/tasks/{{task_id}}:subscribe", self._handle_subscribe)
+        app.router.add_post(f"{bp}/message:send", self._guard(self._handle_send_message))
+        app.router.add_post(f"{bp}/message:stream", self._guard(self._handle_stream_message))
+        app.router.add_post(f"{bp}/tasks/{{task_id}}:cancel", self._guard(self._handle_cancel_task))
+        app.router.add_post(f"{bp}/tasks/{{task_id}}:subscribe", self._guard(self._handle_subscribe))
 
         # Push notification config CRUD (v1.0). Registered only when the agent
         # advertises push_notifications (a store is present).
         if self._push_store is not None:
             app.router.add_post(
                 f"{bp}/tasks/{{task_id}}/pushNotificationConfigs",
-                self._handle_push_config_create,
+                self._guard(self._handle_push_config_create),
             )
             app.router.add_get(
                 f"{bp}/tasks/{{task_id}}/pushNotificationConfigs/{{config_id}}",
-                self._handle_push_config_get,
+                self._guard(self._handle_push_config_get),
             )
             app.router.add_get(
                 f"{bp}/tasks/{{task_id}}/pushNotificationConfigs",
-                self._handle_push_config_list,
+                self._guard(self._handle_push_config_list),
             )
             app.router.add_delete(
                 f"{bp}/tasks/{{task_id}}/pushNotificationConfigs/{{config_id}}",
-                self._handle_push_config_delete,
+                self._guard(self._handle_push_config_delete),
             )
 
         # JSON-RPC binding (alternative)
-        app.router.add_post(f"{bp}/rpc", self._handle_jsonrpc)
+        app.router.add_post(f"{bp}/rpc", self._guard(self._handle_jsonrpc))
 
         self.logger.info(f"A2A server mounted for agent '{self.agent.name}' at {self.base_path}")
 
@@ -546,8 +590,9 @@ class A2AServer:
         """
         from parrot.auth.permission import build_principal_context
 
-        user_id = self._extract_identity(message)
-        session_id = message.context_id or str(uuid.uuid4())
+        user_id = self._network_user(message)
+        session_id = message.context_id or str(uuid.uuid4())  # public id
+        scoped_session = self._session_for(session_id)  # internal id: surfaces and renderer queue
 
         if user_id is None:
             # Fail closed (spec §8 threat model): every transport must
@@ -576,7 +621,7 @@ class A2AServer:
         ctx = A2UICallContext(
             agent_id=self.agent.name,
             user_id=user_id,
-            session_id=session_id,
+            session_id=scoped_session,
             transport="a2a",
             streaming=streaming,
             permission_context=permission_context,
@@ -586,8 +631,6 @@ class A2AServer:
 
         task = Task.create(context_id=session_id)
         task.history.append(message)
-        task.status = TaskStatus(state=TaskState.COMPLETED)
-
         parts = [
             Part(data=env, metadata={"mimeType": A2UI_MEDIA_TYPE, "extensionUri": A2UI_EXTENSION_URI})
             for env in result.messages
@@ -597,10 +640,10 @@ class A2AServer:
         # streaming turn that closed before the renderer could be reached)
         # rides the NEXT message/send response instead — drained here so the
         # SAME PendingCallRegistry entry is never delivered twice.
-        parts.extend(await self._drain_queued_renderer_calls(store, session_id))
+        parts.extend(await self._drain_queued_renderer_calls(store, scoped_session))
 
-        if parts:
-            task.artifacts.append(Artifact(artifact_id=str(uuid.uuid4()), name="a2ui-response", parts=parts))
+        artifact = Artifact(artifact_id=str(uuid.uuid4()), name="a2ui-response", parts=parts) if parts else None
+        task._transition_terminal(TaskStatus(state=TaskState.COMPLETED), artifact)
         return task
 
     async def _drain_queued_renderer_calls(self, store: ConversationMemorySurfaceStore, session_id: str) -> list[Part]:
@@ -789,13 +832,15 @@ class A2AServer:
             interaction_id,
         )
 
+        session_id = self._session_for(task.context_id or task.id)
+
         # Persist the suspended execution (requires a SuspendedExecutionStore)
         if self._suspended_store is not None:
             from parrot.human.suspended_store import SuspendedExecution
 
             suspended = SuspendedExecution(
                 interaction_id=interaction_id,
-                session_id=task.context_id or task.id,
+                session_id=session_id,
                 user_id=user_id,
                 agent_name=self.agent.name,
                 tool_call_id=tool_name,
@@ -805,7 +850,7 @@ class A2AServer:
             self.logger.debug("A2AServer: suspended execution saved interaction_id=%s", interaction_id)
 
         # Track nonce → interaction_id for resume (TASK-1645)
-        self._a2a_nonce_map[interaction_id] = interaction_id
+        self._a2a_nonce_map[interaction_id] = (self._task_owners.get(task.id), task.id, session_id)
 
         # Return task with INPUT_REQUIRED status and TEXT consent link.
         # INVARIANT: consent_url may contain the auth URL; it does NOT
@@ -813,6 +858,8 @@ class A2AServer:
         consent_text = (
             f"To use {tool_name!r} you need to authorise {provider!r}.\n" f"Please visit this link: {consent_url}"
         )
+        if task.status.state in _TERMINAL_STATES:
+            return task
         task.status = TaskStatus(state=TaskState.INPUT_REQUIRED)
         task.artifacts.append(
             Artifact(
@@ -864,25 +911,40 @@ class A2AServer:
             )
             return
 
-        self.logger.info(
-            "A2AServer.resume_from_oauth_callback: resuming session=%s user=%s",
-            suspended.session_id,
-            suspended.user_id,
-        )
+        # Claiming the binding is synchronous, so only one callback can resume an interaction.
+        owner, task_id, session_id = self._a2a_nonce_map.pop(interaction_id, (None, None, None))
+        task = self._tasks.get(task_id)
+        if (
+            owner is None
+            or task is None
+            or self._task_owners.get(task_id) != owner
+            or task.status.state not in (TaskState.INPUT_REQUIRED, TaskState.AUTH_REQUIRED)
+            or suspended.session_id != session_id
+        ):
+            self.logger.warning(
+                "A2AServer.resume_from_oauth_callback: stale or unbound interaction_id=%s", interaction_id
+            )
+            # Without a binding here, another process may own the record: deny, but leave it to expire.
+            if owner is not None:
+                await self._suspended_store.delete(interaction_id)
+            return
+
+        self.logger.info("A2AServer.resume_from_oauth_callback: resuming interaction_id=%s", interaction_id)
 
         try:
-            if hasattr(self.agent, "resume"):
-                await self.agent.resume(
-                    suspended.session_id,
-                    user_input,
-                    {"interaction_id": interaction_id, "user_id": suspended.user_id},
-                )
-            else:
-                self.logger.warning(
-                    "A2AServer.resume_from_oauth_callback: agent %s has no resume(); " "re-asking instead",
-                    self.agent.name,
-                )
-                await self.agent.ask(user_input, session_id=suspended.session_id)
+            with self._unverified_caller(suspended.user_id):
+                if hasattr(self.agent, "resume"):
+                    await self.agent.resume(
+                        suspended.session_id,
+                        user_input,
+                        {"interaction_id": interaction_id, "user_id": suspended.user_id},
+                    )
+                else:
+                    self.logger.warning(
+                        "A2AServer.resume_from_oauth_callback: agent %s has no resume(); " "re-asking instead",
+                        self.agent.name,
+                    )
+                    await self.agent.ask(user_input, session_id=suspended.session_id, user_id=suspended.user_id)
         except Exception:
             self.logger.exception(
                 "A2AServer.resume_from_oauth_callback: resume failed for " "interaction_id=%s",
@@ -890,11 +952,57 @@ class A2AServer:
             )
         finally:
             await self._suspended_store.delete(interaction_id)
-            self._a2a_nonce_map.pop(interaction_id, None)
 
     # ─────────────────────────────────────────────────────────────
     # Core Message Processing (delegates to Agent)
     # ─────────────────────────────────────────────────────────────
+
+    def _owner_key(self) -> Optional[tuple]:
+        """Return the owner key of the verified caller, or ``None`` outside a network request."""
+        caller = self._current_caller()
+        if caller is None:
+            return None
+        subject = caller.principal_subject or caller.certificate_fingerprint or caller.agent_name
+        scheme = caller.auth_scheme.value if caller.auth_scheme is not None else ""
+        return (self.agent.name, scheme, caller.principal_issuer or "", subject)
+
+    def _register_owned_task(self, task: Task) -> None:
+        """Associate the authenticated owner before publication.
+
+        Raises:
+            ValueError: When the id is already registered to another owner.
+        """
+        owner = self._owner_key()
+        if task.id in self._tasks and self._task_owners.get(task.id) != owner:
+            raise ValueError("task already registered")
+        self._tasks[task.id] = task
+        if owner is not None:
+            self._task_owners[task.id] = owner
+            for message in task.history:
+                message.context_id = message.context_id or task.context_id
+
+    def _owned_task(self, task_id: Optional[str]) -> Optional[Task]:
+        """Return a task only for its owner. Missing, foreign and unowned entries look identical."""
+        owner = self._owner_key()
+        if owner is None or not isinstance(task_id, str) or self._task_owners.get(task_id) != owner:
+            return None
+        return self._tasks.get(task_id)
+
+    def _owned_tasks(self) -> List[Task]:
+        """Return the caller's tasks in registration order."""
+        owner = self._owner_key()
+        if owner is None:
+            return []
+        return [t for tid, t in self._tasks.items() if self._task_owners.get(tid) == owner]
+
+    def _references_owned(self, message: Message) -> bool:
+        """Return whether every task the message refers to belongs to the caller."""
+        references = message.reference_task_ids or []
+        if not isinstance(references, list):
+            return False
+        if message.task_id:
+            references = [message.task_id, *references]
+        return all(self._owned_task(task_id) is not None for task_id in references)
 
     async def process_message(self, message: Message, task: Optional[Task] = None) -> Task:
         """Process an A2A message by delegating to the wrapped agent.
@@ -912,19 +1020,31 @@ class A2AServer:
         processor share the same task object). When omitted a new task is
         created and registered.
         """
+        if task is not None:
+            # A supplied task must belong to whoever is bound now; unregistered ones are direct in-process work.
+            registered = self._tasks.get(task.id)
+            if registered is None:
+                allowed = self._owner_key() is None
+            else:
+                allowed = registered is task and self._task_owners.get(task.id) == self._owner_key()
+            if not allowed:
+                raise ValueError("task is not owned by the caller")
+
         if task is None:
             task = Task.create(context_id=message.context_id)
             task.history.append(message)
-            self._tasks[task.id] = task
+            self._register_owned_task(task)
 
         try:
             # TASK-1643: extract the per-user identity (fail-closed gate seam).
             # Kept inside the try so a malformed message (e.g. non-dict metadata)
             # fails the task instead of escaping — critical for the
             # returnImmediately background path where there is no outer handler.
-            user_id: Optional[str] = self._extract_identity(message)
+            user_id: Optional[str] = self._network_user(message)
 
             task.working(f"Processing with {self.agent.name}...")
+            if task.status.state in _TERMINAL_STATES:
+                return task
 
             # Extract the question/input from message
             question = strip_format_characters(message.get_text())
@@ -956,6 +1076,9 @@ class A2AServer:
                 response = await self._ask_agent(question, message, user_id=user_id)
                 task.complete(response)
 
+        except asyncio.CancelledError:
+            # Cancellation won: the task is already CANCELED. Do not record a failure.
+            raise
         except Exception as e:
             self.logger.error("Error processing message: %s", e, exc_info=True)
             task.fail(str(e))
@@ -1003,6 +1126,10 @@ class A2AServer:
         # FEAT-264: check if this tool declares a credential requirement.
         provider: Optional[str] = getattr(tool, "credential_provider", None)
 
+        if provider and user_id is None and self._current_caller() is not None:
+            task.fail("Identity required to use this tool.")
+            return False
+
         if provider and self._broker is not None:
             # FEAT-264 broker path — surface-agnostic gating.
             from parrot.auth.credentials import NeedsAuth
@@ -1032,6 +1159,9 @@ class A2AServer:
                     f"No credential resolver for provider={provider!r}. "
                     "Cannot run a per-user tool without a resolver."
                 )
+                return False
+
+            if task.status.state in _TERMINAL_STATES:
                 return False
 
             if isinstance(result, NeedsAuth):
@@ -1083,6 +1213,34 @@ class A2AServer:
         with request_caller(pctx):
             yield
 
+    def _a2a_session_id(self, context_id: str) -> str:
+        """Encode the verified owner and public context deterministically.
+
+        Raises:
+            PermissionError: When no verified network caller is bound (fail closed).
+        """
+        owner = self._owner_key()
+        if owner is None:
+            raise PermissionError("no verified caller")
+        raw = json.dumps([list(owner), context_id], separators=(",", ":"))
+        return "a2a:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _session_for(self, context_id: Optional[str]) -> Optional[str]:
+        """Return the session id for a dispatch: scoped on network paths, unchanged in-process."""
+        if self._owner_key() is None or not context_id:
+            return context_id
+        return self._a2a_session_id(context_id)
+
+    def _network_user(self, message: Message) -> Optional[str]:
+        """Return the end user for a dispatch. Body claims never select a user on network paths."""
+        caller = self._current_caller()
+        if caller is None:
+            return self._extract_identity(message)
+        if message.metadata is not None and not isinstance(message.metadata, dict):
+            raise ValueError("message metadata must be an object")
+        verified = caller.metadata.get("verified_user")
+        return verified if isinstance(verified, str) and verified.strip() else None
+
     async def _ask_agent(
         self,
         question: str,
@@ -1105,7 +1263,7 @@ class A2AServer:
 
         # Pass context_id as session_id if available
         if message.context_id:
-            kwargs["session_id"] = message.context_id
+            kwargs["session_id"] = self._session_for(message.context_id)
 
         # Thread user_id so the credential gate (TASK-1644) can act on it.
         # AbstractBot.ask accepts **kwargs and may forward extra keys.
@@ -1261,6 +1419,29 @@ class A2AServer:
         task.add_done_callback(self._background_tasks.discard)
         return task
 
+    def _track_worker(self, task: Task, worker: "asyncio.Task") -> None:
+        """Record the processing handle of ``task`` and release it when the worker exits."""
+        self._task_workers[task.id] = worker
+        worker.add_done_callback(lambda _w, tid=task.id: self._task_workers.pop(tid, None))
+
+    def _cancel_owned_task(self, task_id: Optional[str]) -> Task:
+        """Authorize, then cancel. Distinguish an unavailable task from an owned terminal task.
+
+        Raises:
+            LookupError: The task is missing, foreign or unowned.
+            RuntimeError: The task is owned but already terminal.
+        """
+        task = self._owned_task(task_id)
+        if task is None:
+            raise LookupError("task not found")
+        # Mark before signalling: a result racing the signal is already refused.
+        if not task._transition_terminal(TaskStatus(state=TaskState.CANCELED)):
+            raise RuntimeError("task not cancelable")
+        worker = self._task_workers.get(task.id)
+        if worker is not None and not worker.done():
+            worker.cancel()
+        return task
+
     # ─────────────────────────────────────────────────────────────
     # HTTP Handlers
     # ─────────────────────────────────────────────────────────────
@@ -1278,6 +1459,8 @@ class A2AServer:
             data = await request.json()
             message = Message.from_dict(data.get("message", {}))
             config = SendMessageConfiguration.from_dict(data.get("configuration") or {})
+            if not self._references_owned(message):
+                return self._a2a_http_error("TaskNotFoundError")
 
             # An A2UI envelope is an RPC, not a conversational turn — dispatch
             # it synchronously and return, bypassing `returnImmediately`
@@ -1297,8 +1480,8 @@ class A2AServer:
                 # process it in the background on the SAME task object.
                 task = Task.create(context_id=message.context_id)
                 task.history.append(message)
-                self._tasks[task.id] = task
-                self._spawn_background(self.process_message(message, task=task))
+                self._register_owned_task(task)
+                self._track_worker(task, self._spawn_background(self.process_message(message, task=task)))
             else:
                 task = await self.process_message(message)
 
@@ -1324,6 +1507,13 @@ class A2AServer:
         # A2A-Version must return HTTP 400 (-32009), which is impossible once
         # the SSE stream headers have been flushed.
         version = self._get_request_version(request)
+
+        try:
+            referenced = Message.from_dict((await request.json()).get("message", {}))
+        except Exception:  # noqa: BLE001 — a malformed body is reported on the stream below
+            referenced = None
+        if referenced is not None and not self._references_owned(referenced):
+            return self._a2a_http_error("TaskNotFoundError")
 
         response = web.StreamResponse(
             headers={
@@ -1364,7 +1554,7 @@ class A2AServer:
         RPC is dispatched synchronously, never streamed token-by-token.
         """
         task = await self._dispatch_a2ui_message(message, part, streaming=True)
-        self._tasks[task.id] = task
+        self._register_owned_task(task)
 
         await self._send_sse(response, {"task": task.to_dict(version)})
 
@@ -1381,16 +1571,19 @@ class A2AServer:
                 },
             )
 
+        await self._send_final_status(response, task, version)
+
+    async def _send_final_status(self, response: web.StreamResponse, task: Task, version: str) -> None:
+        """Send the one final ``statusUpdate``, taken from the stored task state."""
+        status: Dict[str, Any] = {"state": serialize_task_state(task.status.state, version)}
+        if task.status.state == TaskState.FAILED and task.status.message is not None:
+            status["message"] = {
+                "role": serialize_role(Role.AGENT, version),
+                "parts": [{"text": task.status.message.get_text()}],
+            }
         await self._send_sse(
             response,
-            {
-                "statusUpdate": {
-                    "taskId": task.id,
-                    "contextId": task.context_id,
-                    "status": {"state": serialize_task_state(TaskState.COMPLETED, version)},
-                    "final": True,
-                }
-            },
+            {"statusUpdate": {"taskId": task.id, "contextId": task.context_id, "status": status, "final": True}},
         )
 
     async def _emit_message_stream(
@@ -1419,13 +1612,16 @@ class A2AServer:
         # Create task
         task = Task.create(context_id=message.context_id)
         task.history.append(message)
-        self._tasks[task.id] = task
+        self._register_owned_task(task)
 
         # Send initial task
         await self._send_sse(response, {"task": task.to_dict(version)})
 
         # Send working status
         task.working(f"Processing with {self.agent.name}...")
+        if task.status.state in _TERMINAL_STATES:
+            await self._send_final_status(response, task, version)
+            return
         await self._send_sse(
             response,
             {
@@ -1437,6 +1633,9 @@ class A2AServer:
                 }
             },
         )
+        if task.status.state in _TERMINAL_STATES:
+            await self._send_final_status(response, task, version)
+            return
 
         # Process with streaming
         try:
@@ -1451,21 +1650,8 @@ class A2AServer:
 
         except Exception as e:
             self.logger.error("Error in streaming: %s", e, exc_info=True)
-            task.fail(str(e))
-            await self._send_sse(
-                response,
-                {
-                    "statusUpdate": {
-                        "taskId": task.id,
-                        "contextId": task.context_id,
-                        "status": {
-                            "state": serialize_task_state(TaskState.FAILED, version),
-                            "message": {"role": serialize_role(Role.AGENT, version), "parts": [{"text": str(e)}]},
-                        },
-                        "final": True,
-                    }
-                },
-            )
+            task.fail(str(e))  # ignored when the task is already terminal
+            await self._send_final_status(response, task, version)
 
     async def _stream_with_ask_stream(
         self,
@@ -1478,11 +1664,13 @@ class A2AServer:
         """Stream using agent's ask_stream method with light buffering."""
         kwargs = {}
         if message.context_id:
-            kwargs["session_id"] = message.context_id
+            kwargs["session_id"] = self._session_for(message.context_id)
         # Prompt-level lever: the mode's system prompt asks the model for
         # plain text, so streamed chunks come out markdown-free.
         if self._output_mode != OutputMode.DEFAULT:
             kwargs["output_mode"] = self._output_mode
+        if self._current_caller() is not None and (user_id := self._network_user(message)) is not None:
+            kwargs["user_id"] = user_id
 
         collected_text = []
         artifact_id = str(uuid.uuid4())
@@ -1496,6 +1684,9 @@ class A2AServer:
 
         async def flush_buffer():
             nonlocal buffer, buffer_size, last_flush
+            if task.status.state in _TERMINAL_STATES:
+                buffer, buffer_size = [], 0  # nothing buffered survives a terminal state
+                return
             if buffer:
                 chunk_text = "".join(buffer)
                 collected_text.append(chunk_text)
@@ -1524,6 +1715,8 @@ class A2AServer:
         try:
             with self._unverified_caller(kwargs.get("user_id")):
                 async for chunk in self.agent.ask_stream(question, **kwargs):
+                    if task.status.state in _TERMINAL_STATES:
+                        break
                     chunk_text = self._extract_chunk_text(chunk)
 
                     if chunk_text:
@@ -1547,7 +1740,9 @@ class A2AServer:
             if self._output_mode == OutputMode.TEXT:
                 full_text = markdown_to_plain(full_text)
             artifact = Artifact(artifact_id=artifact_id, name="response", parts=[Part.from_text(full_text)])
-            task.artifacts.append(artifact)
+            if not task._transition_terminal(TaskStatus(state=TaskState.COMPLETED), artifact):
+                await self._send_final_status(response, task, version)
+                return
 
             await self._send_sse(
                 response,
@@ -1562,18 +1757,7 @@ class A2AServer:
                 },
             )
 
-            task.status = TaskStatus(state=TaskState.COMPLETED)
-            await self._send_sse(
-                response,
-                {
-                    "statusUpdate": {
-                        "taskId": task.id,
-                        "contextId": task.context_id,
-                        "status": {"state": serialize_task_state(TaskState.COMPLETED, version)},
-                        "final": True,
-                    }
-                },
-            )
+            await self._send_final_status(response, task, version)
 
         except Exception as e:
             self.logger.error("Streaming error: %s", e, exc_info=True)
@@ -1588,11 +1772,13 @@ class A2AServer:
         version: str = "0.3",
     ) -> None:
         """Fallback when streaming is not available - use regular ask."""
-        result = await self._ask_agent(question, message)
+        user_id = self._network_user(message) if self._current_caller() is not None else None
+        result = await self._ask_agent(question, message, user_id=user_id)
 
-        # Send artifact
         artifact = Artifact.from_response(result)
-        task.artifacts.append(artifact)
+        if not task._transition_terminal(TaskStatus(state=TaskState.COMPLETED), artifact):
+            await self._send_final_status(response, task, version)
+            return
         await self._send_sse(
             response,
             {
@@ -1604,20 +1790,7 @@ class A2AServer:
                 }
             },
         )
-
-        # Send completed
-        task.status = TaskStatus(state=TaskState.COMPLETED)
-        await self._send_sse(
-            response,
-            {
-                "statusUpdate": {
-                    "taskId": task.id,
-                    "contextId": task.context_id,
-                    "status": {"state": serialize_task_state(TaskState.COMPLETED, version)},
-                    "final": True,
-                }
-            },
-        )
+        await self._send_final_status(response, task, version)
 
     @staticmethod
     def _coerce_output_mode(value: Union[OutputMode, str, None]) -> OutputMode:
@@ -1652,7 +1825,7 @@ class A2AServer:
 
         # Pass context_id as session_id
         if message.context_id:
-            kwargs["session_id"] = message.context_id
+            kwargs["session_id"] = self._session_for(message.context_id)
 
         # Request the configured output mode (TEXT by default so Copilot and
         # other A2A consumers get markdown-free plain text).
@@ -1697,10 +1870,10 @@ class A2AServer:
         """GET /a2a/tasks/{task_id}"""
         version = self._get_request_version(request)
         task_id = request.match_info["task_id"]
-        if task := self._tasks.get(task_id):
+        if task := self._owned_task(task_id):
             return self._versioned_response(task.to_dict(version), version)
 
-        return self._a2a_http_error("TaskNotFoundError", f"Task {task_id} not found")
+        return self._a2a_http_error("TaskNotFoundError")
 
     async def _handle_list_tasks(self, request: web.Request) -> web.Response:
         """GET /a2a/tasks"""
@@ -1709,7 +1882,7 @@ class A2AServer:
         state = request.query.get("status")
         page_size = int(request.query.get("pageSize", 50))
 
-        tasks = list(self._tasks.values())
+        tasks = self._owned_tasks()
 
         if context_id:
             tasks = [t for t in tasks if t.context_id == context_id]
@@ -1734,23 +1907,19 @@ class A2AServer:
         """POST /a2a/tasks/{task_id}:cancel (v1.0) or /a2a/tasks/{task_id}/cancel (v0.3)."""
         version = self._get_request_version(request)
         task_id = request.match_info["task_id"]
-        task = self._tasks.get(task_id)
-
-        if not task:
+        try:
+            task = self._cancel_owned_task(task_id)
+        except LookupError:
             return self._a2a_http_error("TaskNotFoundError")
-
-        terminal_states = {TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED}
-        if task.status.state in terminal_states:
+        except RuntimeError:
             return self._a2a_http_error("TaskNotCancelableError")
-
-        task.status = TaskStatus(state=TaskState.CANCELED)
         return self._versioned_response(task.to_dict(version), version)
 
     async def _handle_subscribe(self, request: web.Request) -> web.StreamResponse:
         """GET/POST /a2a/tasks/{task_id}:subscribe (v1.0) or .../subscribe (v0.3)."""
         version = self._get_request_version(request)
         task_id = request.match_info["task_id"]
-        task = self._tasks.get(task_id)
+        task = self._owned_task(task_id)
 
         if not task:
             return self._a2a_http_error("TaskNotFoundError")
@@ -1775,6 +1944,8 @@ class A2AServer:
         if self._push_store is None:
             return self._a2a_http_error("PushNotificationNotSupportedError")
         task_id = request.match_info["task_id"]
+        if self._owned_task(task_id) is None:
+            return self._a2a_http_error("TaskNotFoundError")
         try:
             body = await request.json()
         except json.JSONDecodeError:
@@ -1784,7 +1955,9 @@ class A2AServer:
             )
         # Accept either the bare config or a `{pushNotificationConfig: {...}}` wrap.
         payload = body.get("pushNotificationConfig", body)
-        payload.setdefault("taskId", task_id)
+        if any(source.get(key) not in (None, task_id) for source in (body, payload) for key in ("taskId", "task_id")):
+            return web.json_response({"error": {"code": -32602, "message": "Conflicting task id"}}, status=400)
+        payload["taskId"] = task_id
         try:
             config = TaskPushNotificationConfig.from_dict(payload)
             created = await self._push_store.create(config)
@@ -1801,6 +1974,8 @@ class A2AServer:
             return self._a2a_http_error("PushNotificationNotSupportedError")
         task_id = request.match_info["task_id"]
         config_id = request.match_info["config_id"]
+        if self._owned_task(task_id) is None:
+            return self._a2a_http_error("TaskNotFoundError")
         config = await self._push_store.get(task_id, config_id)
         if config is None:
             return self._a2a_http_error("TaskNotFoundError")
@@ -1812,6 +1987,8 @@ class A2AServer:
         if self._push_store is None:
             return self._a2a_http_error("PushNotificationNotSupportedError")
         task_id = request.match_info["task_id"]
+        if self._owned_task(task_id) is None:
+            return self._a2a_http_error("TaskNotFoundError")
         configs = await self._push_store.list_for_task(task_id)
         return self._versioned_response({"configs": [c.to_dict(version) for c in configs]}, version)
 
@@ -1822,6 +1999,8 @@ class A2AServer:
             return self._a2a_http_error("PushNotificationNotSupportedError")
         task_id = request.match_info["task_id"]
         config_id = request.match_info["config_id"]
+        if self._owned_task(task_id) is None:
+            return self._a2a_http_error("TaskNotFoundError")
         deleted = await self._push_store.delete(task_id, config_id)
         if not deleted:
             return self._a2a_http_error("TaskNotFoundError")
@@ -1882,6 +2061,12 @@ class A2AServer:
 
         # Streaming binding: SSE response rather than a unary JSON-RPC envelope.
         if method in self._JSONRPC_STREAMING_METHODS:
+            try:
+                referenced = Message.from_dict(params.get("message", {}))
+            except Exception:  # noqa: BLE001 — a malformed message is reported on the stream
+                referenced = None
+            if referenced is not None and not self._references_owned(referenced):
+                return self._jsonrpc_error(req_id, A2A_ERROR_CODES["TaskNotFoundError"][0], "TaskNotFoundError")
             return await self._rpc_stream_message(request, params, version)
 
         handler_name = self._JSONRPC_METHODS.get(method)
@@ -1952,11 +2137,13 @@ class A2AServer:
     async def _rpc_send_message(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         message = Message.from_dict(params.get("message", {}))
         config = SendMessageConfiguration.from_dict(params.get("configuration") or {})
+        if not self._references_owned(message):
+            raise _A2ARpcError("TaskNotFoundError")
         if config.return_immediately:
             task = Task.create(context_id=message.context_id)
             task.history.append(message)
-            self._tasks[task.id] = task
-            self._spawn_background(self.process_message(message, task=task))
+            self._register_owned_task(task)
+            self._track_worker(task, self._spawn_background(self.process_message(message, task=task)))
         else:
             task = await self.process_message(message)
         result = task.to_dict(version)
@@ -1966,13 +2153,13 @@ class A2AServer:
         return result
 
     async def _rpc_get_task(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
-        task = self._tasks.get(params.get("id"))
+        task = self._owned_task(params.get("id"))
         if task is None:
-            raise _A2ARpcError("TaskNotFoundError", f"Task {params.get('id')} not found")
+            raise _A2ARpcError("TaskNotFoundError")
         return task.to_dict(version)
 
     async def _rpc_list_tasks(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
-        tasks = list(self._tasks.values())
+        tasks = self._owned_tasks()
         context_id = params.get("contextId")
         state = params.get("status") or params.get("state")
         if context_id:
@@ -1989,19 +2176,18 @@ class A2AServer:
         }
 
     async def _rpc_cancel_task(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
-        task = self._tasks.get(params.get("id"))
-        if task is None:
-            raise _A2ARpcError("TaskNotFoundError", f"Task {params.get('id')} not found")
-        terminal = {TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED}
-        if task.status.state in terminal:
-            raise _A2ARpcError("TaskNotCancelableError")
-        task.status = TaskStatus(state=TaskState.CANCELED)
+        try:
+            task = self._cancel_owned_task(params.get("id"))
+        except LookupError as exc:
+            raise _A2ARpcError("TaskNotFoundError") from exc
+        except RuntimeError as exc:
+            raise _A2ARpcError("TaskNotCancelableError") from exc
         return task.to_dict(version)
 
     async def _rpc_subscribe_task(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
-        task = self._tasks.get(params.get("id"))
+        task = self._owned_task(params.get("id"))
         if task is None:
-            raise _A2ARpcError("TaskNotFoundError", f"Task {params.get('id')} not found")
+            raise _A2ARpcError("TaskNotFoundError")
         return task.to_dict(version)
 
     def _require_push_store(self) -> "PushNotificationStore":
@@ -2015,12 +2201,20 @@ class A2AServer:
         config_id = params.get("pushNotificationConfigId") or params.get("configId") or params.get("id")
         return task_id, config_id
 
+    def _require_owned_push_task(self, *sources: Dict[str, Any]) -> str:
+        """Resolve the single task id named by ``sources`` and require that the caller owns it."""
+        ids = [source[key] for source in sources for key in ("taskId", "task_id") if source.get(key)]
+        if any(task_id != ids[0] for task_id in ids):
+            raise _A2ARpcError("InvalidParams", "Conflicting task id", code=-32602)
+        if not ids or self._owned_task(ids[0]) is None:
+            raise _A2ARpcError("TaskNotFoundError")
+        return ids[0]
+
     async def _rpc_push_create(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         store = self._require_push_store()
         payload = params.get("pushNotificationConfig") or params
         payload = dict(payload)
-        if params.get("taskId"):
-            payload.setdefault("taskId", params["taskId"])
+        payload["taskId"] = self._require_owned_push_task(params, payload)
         try:
             config = TaskPushNotificationConfig.from_dict(payload)
             created = await store.create(config)
@@ -2030,7 +2224,8 @@ class A2AServer:
 
     async def _rpc_push_get(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         store = self._require_push_store()
-        task_id, config_id = self._push_ids(params)
+        _, config_id = self._push_ids(params)
+        task_id = self._require_owned_push_task(params)
         config = await store.get(task_id, config_id)
         if config is None:
             raise _A2ARpcError("TaskNotFoundError")
@@ -2038,13 +2233,14 @@ class A2AServer:
 
     async def _rpc_push_list(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         store = self._require_push_store()
-        task_id = params.get("taskId") or params.get("task_id")
+        task_id = self._require_owned_push_task(params)
         configs = await store.list_for_task(task_id)
         return {"configs": [c.to_dict(version) for c in configs]}
 
     async def _rpc_push_delete(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         store = self._require_push_store()
-        task_id, config_id = self._push_ids(params)
+        _, config_id = self._push_ids(params)
+        task_id = self._require_owned_push_task(params)
         deleted = await store.delete(task_id, config_id)
         if not deleted:
             raise _A2ARpcError("TaskNotFoundError")

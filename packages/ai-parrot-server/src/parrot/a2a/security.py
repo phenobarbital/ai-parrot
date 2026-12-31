@@ -147,6 +147,12 @@ class CallerIdentity(BaseModel):
     roles: List[str] = Field(
         default_factory=list, description="Role-based access control roles"
     )
+    principal_subject: Optional[str] = Field(
+        None, description="Verified credential subject (JWT `sub`). Set only by an authenticator."
+    )
+    principal_issuer: Optional[str] = Field(
+        None, description="Verified credential issuer (JWT `iss`). Set only by an authenticator."
+    )
 
     model_config = {"use_enum_values": False}
 
@@ -1159,6 +1165,12 @@ class JWTAuthenticator:
                 **kwargs,
             )
 
+            subject = payload["sub"]
+            if not isinstance(subject, str) or not subject.strip():
+                self.logger.warning("JWT token rejected: unusable subject")
+                return None
+            issuer = payload.get("iss")
+
             return CallerIdentity(
                 agent_name=payload.get("agent_name") or payload["sub"],
                 agent_url=payload.get("agent_url"),
@@ -1167,6 +1179,8 @@ class JWTAuthenticator:
                 scopes=payload.get("scopes", []),
                 metadata=payload.get("metadata", {}),
                 auth_scheme=AuthScheme.BEARER,
+                principal_subject=subject,
+                principal_issuer=issuer if isinstance(issuer, str) else None,
                 issued_at=datetime.fromtimestamp(payload["iat"], tz=timezone.utc),
                 expires_at=datetime.fromtimestamp(payload["exp"], tz=timezone.utc),
             )

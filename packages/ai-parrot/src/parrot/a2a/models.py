@@ -468,6 +468,9 @@ class Artifact:
         }
 
 
+_TERMINAL_STATES = frozenset({TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED, TaskState.REJECTED})
+
+
 @dataclass
 class Task:
     """Unit of work with lifecycle."""
@@ -487,17 +490,34 @@ class Task:
             status=TaskStatus(state=TaskState.SUBMITTED),
         )
 
+    def _transition_terminal(self, status: TaskStatus, artifact: Optional[Artifact] = None) -> bool:
+        """Commit one terminal outcome and its artifact atomically.
+
+        Returns:
+            True when this call set the terminal state, False when the task was already terminal.
+        """
+        if self.status.state in _TERMINAL_STATES:
+            return False
+        if artifact is not None:
+            self.artifacts.append(artifact)
+        self.status = status
+        return True
+
     def working(self, message: Optional[str] = None) -> "Task":
-        self.status = TaskStatus(state=TaskState.WORKING, message=Message.agent(message) if message else None)
+        """Mark the task as working. A terminal task is left unchanged."""
+        if self.status.state not in _TERMINAL_STATES:
+            self.status = TaskStatus(state=TaskState.WORKING, message=Message.agent(message) if message else None)
         return self
 
     def complete(self, response: Any) -> "Task":
-        self.status = TaskStatus(state=TaskState.COMPLETED)
-        self.artifacts.append(Artifact.from_response(response))
+        """Record the result only when completion wins. A terminal task is left unchanged."""
+        if self.status.state not in _TERMINAL_STATES:
+            self._transition_terminal(TaskStatus(state=TaskState.COMPLETED), Artifact.from_response(response))
         return self
 
     def fail(self, error: str) -> "Task":
-        self.status = TaskStatus(state=TaskState.FAILED, message=Message.agent(error))
+        """Record a failure only on a live task."""
+        self._transition_terminal(TaskStatus(state=TaskState.FAILED, message=Message.agent(error)))
         return self
 
     def to_dict(self, version: str = "1.0") -> Dict[str, Any]:

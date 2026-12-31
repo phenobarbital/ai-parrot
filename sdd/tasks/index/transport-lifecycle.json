@@ -1,0 +1,277 @@
+{
+  "feature": "transport-lifecycle",
+  "feature_id": "FEAT-1102",
+  "spec": "sdd/specs/transport-lifecycle.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-31T15:40:51Z",
+  "completed_at": "2026-12-31T17:43:15+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/test_a2a_v1_models.py",
+          "packages/ai-parrot-server/tests/unit/test_a2a_v1_server.py",
+          "packages/ai-parrot-server/tests/unit/test_a2a_v1_jsonrpc.py",
+          "packages/ai-parrot-server/tests/unit/test_a2a_push_notifications.py",
+          "packages/ai-parrot-server/tests/unit/test_a2a_inbound_text.py",
+          "packages/ai-parrot-server/tests/test_a2a_a2ui_dispatch.py",
+          "packages/ai-parrot-server/tests/integration/test_a2a_v1_roundtrip.py",
+          "tests/integrations/test_a2a_config.py",
+          "tests/integrations/test_a2a_startup.py",
+          "tests/integrations/test_msagent_startup.py",
+          "tests/integrations/test_a2a_discovery.py",
+          "packages/ai-parrot-server/tests/unit/test_a2a_resume_trigger.py",
+          "packages/ai-parrot-server/tests/unit/test_a2a_identity.py",
+          "packages/ai-parrot-server/tests/unit/test_a2a_credential_gate.py",
+          "packages/ai-parrot-server/tests/handlers/test_a2a_unverified_caller.py",
+          "packages/ai-parrot/tests/sdd/test_techwiki_check.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:156f5073f26ee64e1b8a9c7b358364d6bf1f43ba166d19cb66efa9b5c8677590"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "a184ad4131365dc0c87147eb30b642641910caf23b324c351561804cd7a7ec23",
+  "tasks": [
+    {
+      "id": "TASK-6936",
+      "slug": "a2a-verified-subject-issuer",
+      "title": "Carry the verified JWT subject and issuer on CallerIdentity",
+      "feature_id": "FEAT-1102",
+      "feature": "transport-lifecycle",
+      "spec": "sdd/specs/transport-lifecycle.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits only security.py and test_a2a_identity.py, which no earlier task touches.",
+      "assigned_to": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
+      "completed_at": "2026-12-31T16:26:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6936-a2a-verified-subject-issuer.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6937",
+      "slug": "a2a-task-terminal-guard",
+      "title": "Make terminal task states absorbing in the core Task model",
+      "feature_id": "FEAT-1102",
+      "feature": "transport-lifecycle",
+      "spec": "sdd/specs/transport-lifecycle.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC12"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits only core a2a/models.py and test_a2a_v1_models.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
+      "completed_at": "2026-12-31T16:26:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6937-a2a-task-terminal-guard.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6938",
+      "slug": "a2a-listener-host-setting",
+      "title": "Add the dedicated-listener host setting to A2AAgentConfig",
+      "feature_id": "FEAT-1102",
+      "feature": "transport-lifecycle",
+      "spec": "sdd/specs/transport-lifecycle.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC4"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits only integrations a2a/models.py and tests/integrations/test_a2a_config.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
+      "completed_at": "2026-12-31T16:27:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6938-a2a-listener-host-setting.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6939",
+      "slug": "a2a-operation-guard",
+      "title": "Require a verified caller on every A2A operation route",
+      "feature_id": "FEAT-1102",
+      "feature": "transport-lifecycle",
+      "spec": "sdd/specs/transport-lifecycle.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6936"
+      ],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC16"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs CallerIdentity.principal_subject / principal_issuer from TASK-6936 (a2a/security.py) for the bound caller snapshot and the test identity helper.",
+      "assigned_to": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
+      "completed_at": "2026-12-31T16:30:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6939-a2a-operation-guard.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6940",
+      "slug": "a2a-mount-validation",
+      "title": "Validate A2A mounts before registration and bind dedicated listeners to the configured host",
+      "feature_id": "FEAT-1102",
+      "feature": "transport-lifecycle",
+      "spec": "sdd/specs/transport-lifecycle.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6938",
+        "TASK-6939"
+      ],
+      "acceptance_criteria": [
+        "AC4",
+        "AC5",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Reads A2AAgentConfig.host from TASK-6938 (integrations/a2a/models.py); relies on the guarded A2AServer.setup contract from TASK-6939 (a2a/server.py) so a mounted agent always has security wired.",
+      "assigned_to": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
+      "completed_at": "2026-12-31T16:32:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6940-a2a-mount-validation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6941",
+      "slug": "a2a-task-ownership",
+      "title": "Bind tasks and push configuration to the caller that created them",
+      "feature_id": "FEAT-1102",
+      "feature": "transport-lifecycle",
+      "spec": "sdd/specs/transport-lifecycle.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6939"
+      ],
+      "acceptance_criteria": [
+        "AC6",
+        "AC7",
+        "AC8"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Calls A2AServer._current_caller added by TASK-6939 and modifies the same files (a2a/server.py, test_a2a_v1_server.py, test_a2a_v1_jsonrpc.py, test_a2a_push_notifications.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
+      "completed_at": "2026-12-31T16:34:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6941-a2a-task-ownership.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6942",
+      "slug": "a2a-session-isolation",
+      "title": "Scope A2A conversations to the verified caller",
+      "feature_id": "FEAT-1102",
+      "feature": "transport-lifecycle",
+      "spec": "sdd/specs/transport-lifecycle.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6941"
+      ],
+      "acceptance_criteria": [
+        "AC9",
+        "AC10",
+        "AC11"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Calls A2AServer._owner_key added by TASK-6941 and modifies the same file (a2a/server.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
+      "completed_at": "2026-12-31T16:36:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6942-a2a-session-isolation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6943",
+      "slug": "a2a-terminal-cancellation",
+      "title": "Make cancellation final on the server and stop late output",
+      "feature_id": "FEAT-1102",
+      "feature": "transport-lifecycle",
+      "spec": "sdd/specs/transport-lifecycle.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6937",
+        "TASK-6942"
+      ],
+      "acceptance_criteria": [
+        "AC12",
+        "AC13",
+        "AC14",
+        "AC15",
+        "AC16",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Calls Task._transition_terminal from TASK-6937 (core a2a/models.py) and A2AServer._owned_task from TASK-6941; serialized after TASK-6942 because both modify a2a/server.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
+      "completed_at": "2026-12-31T16:38:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6943-a2a-terminal-cancellation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6944",
+      "slug": "a2a-migration-guide",
+      "title": "Documentation — wiki/architecture/02-a2a.md",
+      "feature_id": "FEAT-1102",
+      "feature": "transport-lifecycle",
+      "spec": "sdd/specs/transport-lifecycle.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6940",
+        "TASK-6943"
+      ],
+      "acceptance_criteria": [
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents mount validation and the host setting landed by TASK-6940 (integrations/manager.py) and the guard, isolation and cancellation behaviour complete after TASK-6943 (a2a/server.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
+      "completed_at": "2026-12-31T16:38:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6944-a2a-migration-guide.md",
+      "verification": "verified"
+    }
+  ]
+}
