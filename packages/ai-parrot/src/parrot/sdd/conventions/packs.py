@@ -13,7 +13,6 @@ from parrot.flows.conventions import _glob_match
 from parrot.memory.standing import StandingNote
 from .detect import StackProfile
 
-
 USER_PACKS_DIR: Path = Path.home() / ".parrot" / "rules" / "packs"
 
 
@@ -65,7 +64,9 @@ def load_packs(user_dir: Path | None = USER_PACKS_DIR) -> tuple[list[RulePack], 
     warnings: list[str] = []
     try:
         package_dir = files("parrot.sdd.conventions") / "packs"
-        package_files = sorted((item for item in package_dir.iterdir() if item.name.endswith(".yaml")), key=lambda p: p.name)
+        package_files = sorted(
+            (item for item in package_dir.iterdir() if item.name.endswith(".yaml")), key=lambda p: p.name
+        )
     except (OSError, ImportError, ModuleNotFoundError) as exc:
         package_files = []
         warnings.append(f"Cannot load packaged packs: {exc}")
@@ -95,9 +96,7 @@ def load_packs(user_dir: Path | None = USER_PACKS_DIR) -> tuple[list[RulePack], 
     return sorted(loaded.values(), key=lambda pack: pack.name), warnings
 
 
-def select_packs(
-    packs: Sequence[RulePack], profile: StackProfile, tracked_files: Sequence[str]
-) -> list[RulePack]:
+def select_packs(packs: Sequence[RulePack], profile: StackProfile, tracked_files: Sequence[str]) -> list[RulePack]:
     """Select packs matching all signals and at least one optional file pattern."""
     return sorted(
         (
