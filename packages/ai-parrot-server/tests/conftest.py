@@ -69,6 +69,31 @@ if "parrot.utils.parsers.toml" not in sys.modules:
 
 _WORKTREE_ROOT = Path(__file__).parents[3].resolve()  # .../feat-204-hitl_web/
 
+
+def _load_stateful_support() -> types.ModuleType:
+    """Reuse the cached support module or load it from this checkout.
+
+    Returns:
+        The ``tests/stateful_support.py`` module shared by every conftest.
+    """
+    name = "parrot_stateful_support"
+    cached = sys.modules.get(name)
+    if cached is not None:
+        return cached
+    path = _WORKTREE_ROOT / "tests" / "stateful_support.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError(f"cannot load the test helper {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# FEAT-1103: the E2E runner starts pytest where only this conftest may be loaded.
+_stateful = _load_stateful_support()
+stateful_support = _stateful.stateful_support
+
 # ai-parrot-server worktree src
 _THIS_PKG_SRC = (Path(__file__).parent.parent / "src").resolve()
 if str(_THIS_PKG_SRC) not in sys.path:
