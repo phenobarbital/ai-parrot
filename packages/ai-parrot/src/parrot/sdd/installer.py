@@ -1913,8 +1913,12 @@ def install_sdd_integration(
     dangerous_guard: bool = True,
     sdd_coder: bool = True,
     agy_permissions: bool = True,
+    regenerate_conventions: bool = False,
 ) -> list[str]:
     """Deploy packaged SDD assets for ``hosts`` into ``root``, replacing older or hand-edited copies.
+
+    Generated conventions targets are planned once (validated snapshot), previewed, and applied from that same
+    snapshot after the seeds exist; they are never written through the manifest asset writer.
 
     Args:
         root: Target repository root (need not be a Python project).
@@ -1939,18 +1943,22 @@ def install_sdd_integration(
         push_base: C31 — also ``git push -u origin <base_branch>`` when origin lacks it.
         hotfix_base: C31 — seed ``sdd/config.json`` with this hotfix branch (when absent). Needed when
             ``base_branch`` is ``main`` (the default hotfix branch): the two must differ.
+        regenerate_conventions: Replace edited or hand-written conventions rule files when the render is valid
+            and non-empty. It does not bypass validation or path protection.
 
     Returns:
         Human-readable action log; skipped conflicts and audit findings start with ``warning:``;
-        dry-run lines start with ``plan:``.
+        dry-run lines start with ``plan:``, followed by any conventions ``warning:`` lines.
 
     Raises:
-        ValueError: unknown host; ``SddConfigError`` (a ``ValueError``) for a malformed existing
-            ``sdd/config.json``, raised before anything is written.
+        ValueError: unknown host or blocking standing-store lint findings; ``SddConfigError`` (a ``ValueError``)
+            for a malformed existing ``sdd/config.json`` or invalid conventions destinations. All are raised
+            before anything is written.
         RuntimeError: packaged manifest missing/unsupported.
         LegacyWorktreesError: worktrees are still registered under .claude/worktrees/ (nothing is written).
     """
     from parrot.sdd.config import LegacyWorktreesError, legacy_migration_recipe, legacy_worktrees
+    from parrot.sdd.conventions.generate import _apply_conventions
 
     legacy = legacy_worktrees(root)
     if legacy:
@@ -1973,7 +1981,7 @@ def install_sdd_integration(
         if not (root / "sdd/config.json").exists():
             seed = config
     hook, form = guard_hook_command(portable=portable, root=root)
-    plan = plan_install(
+    plan, projection = _plan_install(
         root,
         hosts,
         keep_edits=keep_edits,
@@ -1982,13 +1990,24 @@ def install_sdd_integration(
         dangerous_guard=dangerous_guard,
         sdd_coder=sdd_coder,
         agy_permissions=agy_permissions,
+        regenerate_conventions=regenerate_conventions,
     )
     if dry_run:
-        return [str(step) for step in plan]
+        return [str(step) for step in plan] + projection.warnings
     receipt = load_receipt(root)
     by_target = {e["target"]: e for e in load_manifest()}
     actions: list[str] = []
     for step in plan:
+        # Projection verbs belong to _apply_conventions: _apply_asset writes manifest bytes before its verb lookup.
+        if step.action in {
+            "generate",
+            "skip-generated",
+            "skip-empty",
+            "skip-too-large",
+            "retire-generated",
+            "refresh-index",
+        }:
+            continue
         if step.target in by_target:
             actions.append(_apply_asset(root, by_target[step.target], step, receipt, hook))
         elif step.action == "gitignore":
@@ -2015,6 +2034,7 @@ def install_sdd_integration(
             actions.extend(_install_toolkits_step(root, hosts, receipt, portable=portable))
         elif step.action == "procedure-index":
             actions.extend(_install_procedure_index_step(root, receipt))
+    actions.extend(_apply_conventions(root, projection, receipt))
     _save_receipt(root, receipt)
     actions.append(f"{RECEIPT_PATH} — written; commit it with the installed files (it drives upgrades and uninstall)")
     actions.append(_test_command_warning(config) or "")
