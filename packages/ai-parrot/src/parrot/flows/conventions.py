@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from importlib.resources import files
 from pathlib import Path
 from typing import Sequence
@@ -58,10 +59,51 @@ def _package_rule(name: str) -> str:
     return (files("parrot.flows") / "_rules_data" / f"{name}.md").read_text(encoding="utf-8")
 
 
+def _glob_match(path: str, pattern: str) -> bool:
+    """Match POSIX paths, with stars bounded by segments and recursive directories."""
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            parts.append("(?:[^/]+/)*")
+            index += 3
+        elif pattern[index] == "*":
+            parts.append("[^/]*")
+            index += 1
+        else:
+            parts.append(re.escape(pattern[index]))
+            index += 1
+    return re.fullmatch("".join(parts), path) is not None
+
+
+def _scope_sections(text: str, files: Sequence[str]) -> str:
+    """Remove section markers and omit marked sections that do not match files."""
+    marker = re.compile(r'^\s*<!-- standing:section applies_to="([^"]*)" -->\s*$')
+    output: list[str] = []
+    keep = True
+    awaiting_heading = False
+    for line in text.splitlines(keepends=True):
+        match = marker.match(line)
+        if match:
+            patterns = [pattern.strip() for pattern in match.group(1).split(",") if pattern.strip()]
+            keep = not files or any(_glob_match(path, pattern) for path in files for pattern in patterns)
+            awaiting_heading = True
+            continue
+        if line.startswith("## "):
+            if awaiting_heading:
+                awaiting_heading = False
+            else:
+                keep = True
+        if keep:
+            output.append(line)
+    return "".join(output)
+
+
 def load_project_conventions(
     cwd: str | os.PathLike[str] | None = None,
     *,
     names: Sequence[str] = CODER_RULE_NAMES,
+    files: Sequence[str] | None = None,
 ) -> str:
     """Return the coder rule set as ONE Markdown block for prompt injection.
 
@@ -69,7 +111,8 @@ def load_project_conventions(
     and the file is missing, the neutral ``_NEUTRAL_RULE`` text (never the package copy, which holds
     ai-parrot's own conventions) and one WARNING log. With ``cwd=None``, the package copy.
     Frontmatter is stripped; each rule becomes ``## Project rule: <name>\\n\\n<body>``; blocks
-    are joined by ``\\n\\n---\\n\\n``.
+    are joined by ``\\n\\n---\\n\\n``. Section markers are removed, and marked sections
+    are filtered against ``files`` when it is non-empty.
 
     Raises:
         ValueError: ``name`` not in ``CODER_RULE_NAMES``.
@@ -91,7 +134,8 @@ def load_project_conventions(
                 path = f"{RULES_DIRNAME}/{name}.md"
                 _logger.warning("%s missing in %s; using the neutral conventions block", path, cwd)
                 text = _NEUTRAL_RULE.format(path=path)
-        blocks.append(f"## Project rule: {name}\n\n{_strip_frontmatter(text).strip()}")
+        body = _scope_sections(_strip_frontmatter(text), files or ()).strip()
+        blocks.append(f"## Project rule: {name}\n\n{body}")
     return _SEPARATOR.join(blocks)
 
 
