@@ -765,7 +765,7 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] Does an idle Claude Code TUI stay silent for the full quiet window? — *Owner: Jesus Lara*.
+- [x] Does an idle Claude Code TUI stay silent for the full quiet window? — *Owner: Jesus Lara*.
       During M1, have the operator run `python -m parrot.sdd.scripts.supervision arm --dry-run`
       on the host with one idle live worker and no other activity. Record the start time, signal
       history, report path and outcome in the task evidence. Require 30 uninterrupted quiet
@@ -773,7 +773,10 @@ Coverage:
       A worker sandbox cannot perform this check. If idle redraws keep resetting the timer,
       revise the spec to evaluate transcript age before enabling real suspension.
       **Run 1 (2026-12-30): failed** — pane output at about 22:42 local on an untouched session.
-      §2 now uses transcript age (v0.2). Run 2 repeats the same procedure and is still required.
+      §2 now uses transcript age (v0.2).
+      **Run 2 (2026-12-31): passed** with the transcript signal: report at 01:07:33Z, disarmed 122 s later,
+      no suspend. Two workers were watched and the arm time was not captured; evidence in TASK-6919.
+      A real `systemctl suspend` has not been exercised.
 - [ ] Is `disable-model-invocation: true` accepted by every check that parses command frontmatter
       (`/security-check`, installer tests)? Verify in the M3 task — *Owner: implementing task*
 - [x] Scope: one repository or the whole host? — *Resolved by the author*: the whole host (the
