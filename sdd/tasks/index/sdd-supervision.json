@@ -324,7 +324,7 @@
       "feature": "sdd-supervision",
       "feature_id": "FEAT-1097",
       "spec": "sdd/specs/sdd-supervision.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -339,8 +339,9 @@
       "parallelism_notes": "TASK-6919 defines main and the run lifecycle, TASK-6920 mounts its CLI verbs and TASK-6923 ships the command and skill documented here.",
       "assigned_to": null,
       "started_at": "2026-12-30T15:12:17+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6926-supervision-docs.md"
+      "completed_at": "2026-12-31T02:53:26+00:00",
+      "file": "sdd/tasks/completed/TASK-6926-supervision-docs.md",
+      "verification": "verified"
     }
   ]
 }
