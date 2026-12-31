@@ -275,10 +275,11 @@ def prefill_seed(seed_text: str, profile: StackProfile) -> str:
 def _classify_seed(root: Path, profile: StackProfile, recorded: dict[str, Any]) -> _Step | None:
     """Plan a pre-fill only while the seed is unedited or still holds the previous pre-fill."""
     dest = _safe_dest(root, SEED_TARGET)
-    if dest is None or not dest.is_file():
+    if dest is None or (dest.exists() and not dest.is_file()):
         return None
     packaged = _packaged_seed()
-    current = _digest(dest)
+    # An absent seed may be written by the same install before apply, so plan against the packaged bytes.
+    current = _digest(dest) or _hash_bytes(packaged)
     if current not in (_hash_bytes(packaged), recorded.get(SEED_TARGET)):
         return None
     content = prefill_seed(packaged.decode("utf-8"), profile).encode("utf-8")
@@ -440,6 +441,8 @@ def _apply_conventions(root: Path, projection: _ProjectionPlan, receipt: dict[st
     failures: dict[str, str] = {}
     prefilled: list[str] = []
     for step in projection.steps:
+        if step.kind == "prefill" and not (root / step.target).exists():
+            continue  # nothing seeded the file; only the installer creates it
         failure = _apply_step(root, step, generated)
         if failure is not None:
             failures[step.target] = failure

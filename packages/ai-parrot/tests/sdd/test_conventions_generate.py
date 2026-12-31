@@ -367,3 +367,26 @@ def _profile(root: Path) -> StackProfile:
     from parrot.sdd.conventions.detect import detect_stack, tracked_files
 
     return detect_stack(root, files=tracked_files(root))
+
+
+def test_prefill_seed_created_after_planning(tmp_path: Path) -> None:
+    """A seed written by the same install, after planning, is pre-filled; without one nothing is created."""
+    root = _repo(tmp_path, python=True)
+    _note(root)
+    seed = root / SEED_TARGET
+    receipt = load_receipt(root)
+
+    lines = generate_conventions(root, HOSTS, receipt, user_packs=None)
+    assert not seed.exists()
+    assert SEED_TARGET not in receipt["generated"]
+    assert f"prefill {SEED_TARGET}" not in lines
+
+    projection = _plan_conventions(root, HOSTS, receipt, user_packs=None)
+    packaged = (_assets_root() / "sdd" / "CONVENTIONS.md").read_bytes()
+    seed.parent.mkdir(parents=True, exist_ok=True)
+    seed.write_bytes(packaged)
+    lines = _apply_conventions(root, projection, receipt)
+
+    assert seed.read_bytes() != packaged
+    assert receipt["generated"][SEED_TARGET] == _digest(seed.read_bytes())
+    assert f"prefill {SEED_TARGET}" in lines
