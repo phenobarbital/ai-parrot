@@ -42,7 +42,10 @@ def test_conventions_without_repo_rule_use_neutral_block(tmp_path):
 
 def test_conventions_without_cwd_use_package_copy():
     """No working directory: still the package copy."""
-    assert "AI-Parrot codebase conventions" in load_project_conventions(None)
+    text = load_project_conventions(None)
+    assert "# Codebase conventions" in text
+    assert "navigator-api" in text
+    assert "<!-- standing:section" not in text
 
 
 def test_conventions_missing_rule_logs_warning(tmp_path, rules_worktree, caplog):

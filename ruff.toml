@@ -120,7 +120,7 @@ ignore = [
     "C408",
 ]
 
-# FEAT-553: forbidden modules (TID251). Substitutes are named in .agent/rules/codebase-conventions.md.
+# TID251 enforces forbidden imports. Each banned-api entry names its replacement.
 # One entry per top-level name — banned-api has no globs, so `langchain` does NOT cover `langchain_core`.
 [lint.flake8-tidy-imports.banned-api]
 "requests".msg            = "Use aiohttp (parrot.interfaces.http) — requests is synchronous and banned."
