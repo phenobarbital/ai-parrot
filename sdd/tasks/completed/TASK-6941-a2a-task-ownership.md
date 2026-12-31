@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1102 — A2A caller isolation and terminal task integrity
 **Spec**: `sdd/specs/transport-lifecycle.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6939
@@ -325,8 +325,15 @@ See the blueprint.
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-31
+**Notes**: Tasks and push config are owner-scoped on both bindings; `taskId` / `referenceTaskIds` inside messages are
+checked on every send path before SSE preparation. `self._tasks` is used in `__init__`, the helper methods and the
+supplied-task ownership check in `process_message`.
+Reuse Assessment | task access | A2AServer._tasks, _current_caller | every handler and push route
+Decision | R7 | no owner predicate existed | private helpers
+Close | omitted: none | unverified: none | residual: no tenant in the owner key (CallerIdentity has no tenant field)
 
-**Deviations from spec**: none
+**Deviations from spec**: `tests/integration/test_a2a_v1_roundtrip.py` was also edited (not in this task's list, but
+in spec §6 and §4): its push test used a task id nobody owns. A task passed to `process_message` must now belong to
+the bound caller even for direct calls.
