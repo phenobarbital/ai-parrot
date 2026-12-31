@@ -1,6 +1,7 @@
 {
   "claim_id": "8c694c0e69b4d44f102fa2b3",
   "identity": "stateful-test-hypothesis",
+  "key": "NAV-11111",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
