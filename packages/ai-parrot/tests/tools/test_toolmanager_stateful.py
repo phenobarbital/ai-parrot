@@ -93,8 +93,7 @@ def make_toolmanager_machine() -> type[RuleBasedStateMachine]:
             names = set(TOOL_NAMES) | {SYNC_ONLY_NAME} | set(self.model) | set(self.tm.list_tools())
             for n in names:
                 assert self.tm.get_tool(n) is self.model.get(n)
-            # Production category gap: no ToolManager lifecycle operation populates _categories.
-            # The ledger issue ID is pending filing by the orchestrator; cite it here once assigned.
+            # Production category gap (issue:5e6c872c1cef): no lifecycle operation populates _categories.
             assert self.tm.list_categories() == []
 
     return Machine
