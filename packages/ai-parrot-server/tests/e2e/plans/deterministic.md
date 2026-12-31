@@ -57,6 +57,15 @@ scenarios:
     timeout_s: 120
     assertions:
       - "Owned browser navigation against the admin UI reports console/network invariants (or an explicit, visible BLOCKED when the browser lane is not provisioned)"
+  - id: mcp-http-working-memory-machine
+    tier: deterministic
+    target_ids: []
+    required: false
+    node_ids:
+      - packages/ai-parrot-server/tests/e2e/test_mcp_http_stateful.py::test_working_memory_machine_over_http
+    timeout_s: 120
+    assertions:
+      - "A generated working-memory state machine agrees with its model on every step over the real HTTP MCP target"
 run_timeout_s: 1800
 ---
 
