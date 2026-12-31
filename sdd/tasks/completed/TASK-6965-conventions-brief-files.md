@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: none
@@ -144,4 +144,14 @@ Covers: AC22
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6965
+- Feature: memory-design-standing
+- Implementation SHA: e1a370eff6c44f7df21ce64874ad383834dcced0
+- Closed at (UTC): 2026-12-31T19:53:09+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: unknown · Tokens: n/a |
