@@ -1789,7 +1789,8 @@ def project_conventions_gaps(root: Path) -> tuple[str, str] | None:
 
     Causes: ``.agent/rules/codebase-conventions.md`` is missing; ``sdd/CONVENTIONS.md`` is missing or its
     text equals the seed shipped at ``_assets_root() / "sdd" / "CONVENTIONS.md"`` (line endings normalized
-    to ``\\n``, trailing whitespace stripped). Read-only and never raises: an OSError returns None.
+    to ``\\n``, trailing whitespace stripped); or the selected pack metadata differs from the receipt.
+    The check is read-only and returns None if the conventions files cannot be read.
 
     Returns:
         A ``(cause, fix)`` pair with any causes joined by ``" and "``, or None if no gap is detected.
@@ -1809,7 +1810,16 @@ def project_conventions_gaps(root: Path) -> tuple[str, str] | None:
             current = conventions.read_text(encoding="utf-8")
             if current.replace("\r\n", "\n").rstrip() == seed.replace("\r\n", "\n").rstrip():
                 causes.append("sdd/CONVENTIONS.md is still the unfilled template")
-    except OSError as exc:
+
+        from parrot.sdd.conventions.detect import detect_stack, tracked_files
+        from parrot.sdd.conventions.packs import load_packs, select_packs
+
+        paths = tracked_files(root)
+        selected = select_packs(load_packs()[0], detect_stack(root, files=paths), paths or ())
+        selected_metadata = {pack.name: {"version": pack.version, "origin": pack.origin} for pack in selected}
+        if selected_metadata != load_receipt(root)["packs"]:
+            causes.append("the detected stack differs from the generated conventions")
+    except (OSError, UnicodeError) as exc:
         logger.debug("project conventions check skipped: %s", exc)
         return None
     if not causes:
