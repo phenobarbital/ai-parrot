@@ -74,9 +74,7 @@ def test_extra_targets_reject_absolute_and_parent(tmp_path: Path, entry: str) ->
 
     root = _repo(tmp_path, {"conventions_extra_targets": targets})
     assert load_sdd_config(root).conventions_extra_targets == targets
-    (root / "sdd" / "config.json").write_text(
-        json.dumps({"conventions_extra_targets": [entry]}), encoding="utf-8"
-    )
+    (root / "sdd" / "config.json").write_text(json.dumps({"conventions_extra_targets": [entry]}), encoding="utf-8")
     with pytest.raises(SddConfigError) as error:
         load_sdd_config(root)
     assert repr(entry) in str(error.value)
