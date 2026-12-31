@@ -7,7 +7,7 @@ from aiohttp import web
 
 from parrot.a2a.security import A2ASecurityMiddleware, CallerIdentity, JWTAuthenticator, SecurityPolicy
 from parrot.a2a.server import A2AServer
-from parrot.a2a.models import AgentCapabilities
+from parrot.a2a.models import AgentCapabilities, Message
 
 
 TEST_CALLER_HEADER = "X-Test-Caller"
@@ -297,3 +297,75 @@ class TestOperationRequiresVerifiedIdentity:
         assert resp.status == 200
         assert seen == ["alice"]
         assert server._current_caller() is None
+
+
+ALICE = {TEST_CALLER_HEADER: "alice"}
+BOB = {TEST_CALLER_HEADER: "bob"}
+
+
+async def _create(client, headers, context_id=None) -> str:
+    message = {"messageId": "m1", "role": "user", "parts": [{"text": "hi"}], "contextId": context_id}
+    resp = await client.post("/a2a/message/send", headers=headers, json={"message": message})
+    assert resp.status == 200
+    return (await resp.json())["id"]
+
+
+class TestTaskOwnership:
+    """Tasks are private to the caller that created them."""
+
+    async def test_task_scope_precedes_pagination(self, aiohttp_client, a2a_app):
+        client = await aiohttp_client(a2a_app)
+        for _ in range(3):
+            await _create(client, ALICE, "ctx-alice")
+        bob_ids = {await _create(client, BOB, "ctx-bob") for _ in range(2)}
+
+        data = await (await client.get("/a2a/tasks?pageSize=2", headers=BOB)).json()
+        assert {t["id"] for t in data["tasks"]} == bob_ids
+        assert data["totalSize"] == 2
+        data = await (await client.get("/a2a/tasks?contextId=ctx-alice", headers=BOB)).json()
+        assert data["tasks"] == [] and data["totalSize"] == 0
+
+    @pytest.mark.parametrize(
+        "method,suffix",
+        [("get", ""), ("post", "/cancel"), ("post", ":cancel"), ("get", "/subscribe"), ("post", ":subscribe")],
+    )
+    async def test_foreign_task_looks_absent(self, aiohttp_client, a2a_app, method, suffix):
+        client = await aiohttp_client(a2a_app)
+        task_id = await _create(client, ALICE)
+        before = await (await client.get(f"/a2a/tasks/{task_id}", headers=ALICE)).json()
+
+        seen = []
+        for target in (task_id, "00000000-0000-0000-0000-000000000000"):
+            resp = await getattr(client, method)(f"/a2a/tasks/{target}{suffix}", headers=BOB)
+            seen.append((resp.status, resp.content_type, await resp.text()))
+
+        assert seen[0] == seen[1]
+        assert seen[0][0] == 404 and seen[0][1] != "text/event-stream"
+        assert await (await client.get(f"/a2a/tasks/{task_id}", headers=ALICE)).json() == before
+
+    @pytest.mark.parametrize("field", ["taskId", "referenceTaskIds"])
+    @pytest.mark.parametrize("path", ["/a2a/message/send", "/a2a/message/stream"])
+    async def test_foreign_continuation_is_rejected(self, aiohttp_client, a2a_app, mock_agent, path, field):
+        client = await aiohttp_client(a2a_app)
+        task_id = await _create(client, ALICE)
+        mock_agent.ask.reset_mock()
+        message = {"messageId": "m2", "role": "user", "parts": [{"text": "more"}]}
+        message[field] = task_id if field == "taskId" else [task_id]
+
+        resp = await client.post(path, headers=BOB, json={"message": message})
+
+        assert resp.status == 404
+        assert resp.content_type != "text/event-stream"
+        mock_agent.ask.assert_not_called()
+        resp = await client.post(path, headers=ALICE, json={"message": message})
+        assert resp.status == 200
+
+    async def test_unowned_task_is_invisible(self, aiohttp_client, mock_agent):
+        app = web.Application(middlewares=[_test_identity_middleware])
+        server = A2AServer(mock_agent)
+        server.setup(app)
+        task = await server.process_message(Message.user("direct"))
+        client = await aiohttp_client(app)
+
+        assert (await client.get(f"/a2a/tasks/{task.id}", headers=ALICE)).status == 404
+        assert (await (await client.get("/a2a/tasks", headers=ALICE)).json())["tasks"] == []

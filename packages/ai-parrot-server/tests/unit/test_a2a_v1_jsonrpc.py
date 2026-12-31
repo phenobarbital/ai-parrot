@@ -109,22 +109,26 @@ class TestJsonRpcV1Methods:
 
     async def test_push_config_via_rpc(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
+        send = await client.post(
+            "/a2a/rpc", json={"jsonrpc": "2.0", "id": 0, "method": "SendMessage", "params": _msg()}, headers=AUTH
+        )
+        task_id = (await send.json())["result"]["id"]
         # Create
         create = await client.post("/a2a/rpc", json={
             "jsonrpc": "2.0", "id": 1, "method": "CreateTaskPushNotificationConfig",
-            "params": {"taskId": "t1", "pushNotificationConfig": {"url": "https://ex.com/h"}}}, headers=AUTH)
+            "params": {"taskId": task_id, "pushNotificationConfig": {"url": "https://ex.com/h"}}}, headers=AUTH)
         cfg = (await create.json())["result"]
-        assert cfg["taskId"] == "t1"
+        assert cfg["taskId"] == task_id
         cfg_id = cfg["id"]
         # List
         lst = await client.post("/a2a/rpc", json={
             "jsonrpc": "2.0", "id": 2, "method": "ListTaskPushNotificationConfigs",
-            "params": {"taskId": "t1"}}, headers=AUTH)
+            "params": {"taskId": task_id}}, headers=AUTH)
         assert len((await lst.json())["result"]["configs"]) == 1
         # Delete
         dele = await client.post("/a2a/rpc", json={
             "jsonrpc": "2.0", "id": 3, "method": "DeleteTaskPushNotificationConfig",
-            "params": {"taskId": "t1", "pushNotificationConfigId": cfg_id}}, headers=AUTH)
+            "params": {"taskId": task_id, "pushNotificationConfigId": cfg_id}}, headers=AUTH)
         assert (await dele.json())["result"]["deleted"] is True
 
 
@@ -153,4 +157,45 @@ async def test_rpc_method_requires_verified_identity(aiohttp_client, a2a_app, mo
     resp = await client.post("/a2a/rpc", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": _msg()})
     assert resp.status == 401
     assert resp.headers.get("Content-Type", "").startswith("application/json")
+    mock_agent.ask.assert_not_called()
+
+
+_BOB = {TEST_CALLER_HEADER: "bob"}
+
+
+async def _rpc(client, method, params, headers):
+    body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    resp = await client.post("/a2a/rpc", headers=headers, json=body)
+    return await resp.json()
+
+
+@pytest.mark.parametrize(
+    "method", ["GetTask", "tasks/get", "CancelTask", "tasks/cancel", "SubscribeToTask"]
+)
+async def test_rpc_foreign_task_looks_absent(aiohttp_client, a2a_app, method):
+    client = await aiohttp_client(a2a_app)
+    task_id = (await _rpc(client, "SendMessage", _msg(), AUTH))["result"]["id"]
+    foreign = await _rpc(client, method, {"id": task_id}, _BOB)
+    absent = await _rpc(client, method, {"id": "00000000-0000-0000-0000-000000000000"}, _BOB)
+    assert foreign == absent
+    assert foreign["error"]["code"] == -32001
+
+
+@pytest.mark.parametrize("method", ["ListTasks", "tasks/list"])
+async def test_rpc_list_is_owner_scoped(aiohttp_client, a2a_app, method):
+    client = await aiohttp_client(a2a_app)
+    await _rpc(client, "SendMessage", _msg(), AUTH)
+    data = await _rpc(client, method, {}, _BOB)
+    assert data["result"]["tasks"] == [] and data["result"]["totalSize"] == 0
+
+
+@pytest.mark.parametrize("method", ["SendMessage", "message/send", "SendStreamingMessage", "message/stream"])
+async def test_rpc_foreign_continuation_is_rejected(aiohttp_client, a2a_app, mock_agent, method):
+    client = await aiohttp_client(a2a_app)
+    task_id = (await _rpc(client, "SendMessage", _msg(), AUTH))["result"]["id"]
+    mock_agent.ask.reset_mock()
+    params = _msg()
+    params["message"]["taskId"] = task_id
+    data = await _rpc(client, method, params, _BOB)
+    assert data["error"]["code"] == -32001
     mock_agent.ask.assert_not_called()

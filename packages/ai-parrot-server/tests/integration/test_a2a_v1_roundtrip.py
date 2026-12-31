@@ -136,14 +136,16 @@ class TestV1Roundtrip:
 class TestPushRoundtrip:
     async def test_push_crud(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
-        create = await client.post("/a2a/tasks/t1/pushNotificationConfigs",
+        send = await client.post("/a2a/message:send", headers={**AUTH, "A2A-Version": "1.0"}, json=_v1_msg())
+        task_id = (await send.json())["id"]
+        create = await client.post(f"/a2a/tasks/{task_id}/pushNotificationConfigs",
                                    headers={**AUTH, "A2A-Version": "1.0"},
                                    json={"url": "https://example.com/hook"})
         cfg_id = (await create.json())["id"]
-        lst = await client.get("/a2a/tasks/t1/pushNotificationConfigs",
+        lst = await client.get(f"/a2a/tasks/{task_id}/pushNotificationConfigs",
                                headers={**AUTH, "A2A-Version": "1.0"})
         assert len((await lst.json())["configs"]) == 1
-        dele = await client.delete(f"/a2a/tasks/t1/pushNotificationConfigs/{cfg_id}",
+        dele = await client.delete(f"/a2a/tasks/{task_id}/pushNotificationConfigs/{cfg_id}",
                                    headers={**AUTH, "A2A-Version": "1.0"})
         assert (await dele.json())["deleted"] is True
 

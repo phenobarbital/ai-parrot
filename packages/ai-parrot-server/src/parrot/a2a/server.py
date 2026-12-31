@@ -188,6 +188,8 @@ class A2AServer:
 
         # Runtime state
         self._tasks: Dict[str, Task] = {}
+        # FEAT-1102 — task id → owner key. Kept beside the registry, outside every wire model.
+        self._task_owners: Dict[str, tuple] = {}
         self._app: Optional[web.Application] = None
         self._url: Optional[str] = None
         self._agent_card: Optional[AgentCard] = None
@@ -931,6 +933,51 @@ class A2AServer:
     # Core Message Processing (delegates to Agent)
     # ─────────────────────────────────────────────────────────────
 
+    def _owner_key(self) -> Optional[tuple]:
+        """Return the owner key of the verified caller, or ``None`` outside a network request."""
+        caller = self._current_caller()
+        if caller is None:
+            return None
+        subject = caller.principal_subject or caller.certificate_fingerprint or caller.agent_name
+        scheme = caller.auth_scheme.value if caller.auth_scheme is not None else ""
+        return (self.agent.name, scheme, caller.principal_issuer or "", subject)
+
+    def _register_owned_task(self, task: Task) -> None:
+        """Associate the authenticated owner before publication.
+
+        Raises:
+            ValueError: When the id is already registered to another owner.
+        """
+        owner = self._owner_key()
+        if task.id in self._tasks and self._task_owners.get(task.id) != owner:
+            raise ValueError("task already registered")
+        self._tasks[task.id] = task
+        if owner is not None:
+            self._task_owners[task.id] = owner
+
+    def _owned_task(self, task_id: Optional[str]) -> Optional[Task]:
+        """Return a task only for its owner. Missing, foreign and unowned entries look identical."""
+        owner = self._owner_key()
+        if owner is None or not isinstance(task_id, str) or self._task_owners.get(task_id) != owner:
+            return None
+        return self._tasks.get(task_id)
+
+    def _owned_tasks(self) -> List[Task]:
+        """Return the caller's tasks in registration order."""
+        owner = self._owner_key()
+        if owner is None:
+            return []
+        return [t for tid, t in self._tasks.items() if self._task_owners.get(tid) == owner]
+
+    def _references_owned(self, message: Message) -> bool:
+        """Return whether every task the message refers to belongs to the caller."""
+        references = message.reference_task_ids or []
+        if not isinstance(references, list):
+            return False
+        if message.task_id:
+            references = [message.task_id, *references]
+        return all(self._owned_task(task_id) is not None for task_id in references)
+
     async def process_message(self, message: Message, task: Optional[Task] = None) -> Task:
         """Process an A2A message by delegating to the wrapped agent.
 
@@ -947,10 +994,20 @@ class A2AServer:
         processor share the same task object). When omitted a new task is
         created and registered.
         """
+        if task is not None:
+            # A supplied task must belong to whoever is bound now; unregistered ones are direct in-process work.
+            registered = self._tasks.get(task.id)
+            if registered is None:
+                allowed = self._owner_key() is None
+            else:
+                allowed = registered is task and self._task_owners.get(task.id) == self._owner_key()
+            if not allowed:
+                raise ValueError("task is not owned by the caller")
+
         if task is None:
             task = Task.create(context_id=message.context_id)
             task.history.append(message)
-            self._tasks[task.id] = task
+            self._register_owned_task(task)
 
         try:
             # TASK-1643: extract the per-user identity (fail-closed gate seam).
@@ -1313,6 +1370,8 @@ class A2AServer:
             data = await request.json()
             message = Message.from_dict(data.get("message", {}))
             config = SendMessageConfiguration.from_dict(data.get("configuration") or {})
+            if not self._references_owned(message):
+                return self._a2a_http_error("TaskNotFoundError")
 
             # An A2UI envelope is an RPC, not a conversational turn — dispatch
             # it synchronously and return, bypassing `returnImmediately`
@@ -1332,7 +1391,7 @@ class A2AServer:
                 # process it in the background on the SAME task object.
                 task = Task.create(context_id=message.context_id)
                 task.history.append(message)
-                self._tasks[task.id] = task
+                self._register_owned_task(task)
                 self._spawn_background(self.process_message(message, task=task))
             else:
                 task = await self.process_message(message)
@@ -1359,6 +1418,13 @@ class A2AServer:
         # A2A-Version must return HTTP 400 (-32009), which is impossible once
         # the SSE stream headers have been flushed.
         version = self._get_request_version(request)
+
+        try:
+            referenced = Message.from_dict((await request.json()).get("message", {}))
+        except Exception:  # noqa: BLE001 — a malformed body is reported on the stream below
+            referenced = None
+        if referenced is not None and not self._references_owned(referenced):
+            return self._a2a_http_error("TaskNotFoundError")
 
         response = web.StreamResponse(
             headers={
@@ -1399,7 +1465,7 @@ class A2AServer:
         RPC is dispatched synchronously, never streamed token-by-token.
         """
         task = await self._dispatch_a2ui_message(message, part, streaming=True)
-        self._tasks[task.id] = task
+        self._register_owned_task(task)
 
         await self._send_sse(response, {"task": task.to_dict(version)})
 
@@ -1454,7 +1520,7 @@ class A2AServer:
         # Create task
         task = Task.create(context_id=message.context_id)
         task.history.append(message)
-        self._tasks[task.id] = task
+        self._register_owned_task(task)
 
         # Send initial task
         await self._send_sse(response, {"task": task.to_dict(version)})
@@ -1732,10 +1798,10 @@ class A2AServer:
         """GET /a2a/tasks/{task_id}"""
         version = self._get_request_version(request)
         task_id = request.match_info["task_id"]
-        if task := self._tasks.get(task_id):
+        if task := self._owned_task(task_id):
             return self._versioned_response(task.to_dict(version), version)
 
-        return self._a2a_http_error("TaskNotFoundError", f"Task {task_id} not found")
+        return self._a2a_http_error("TaskNotFoundError")
 
     async def _handle_list_tasks(self, request: web.Request) -> web.Response:
         """GET /a2a/tasks"""
@@ -1744,7 +1810,7 @@ class A2AServer:
         state = request.query.get("status")
         page_size = int(request.query.get("pageSize", 50))
 
-        tasks = list(self._tasks.values())
+        tasks = self._owned_tasks()
 
         if context_id:
             tasks = [t for t in tasks if t.context_id == context_id]
@@ -1769,7 +1835,7 @@ class A2AServer:
         """POST /a2a/tasks/{task_id}:cancel (v1.0) or /a2a/tasks/{task_id}/cancel (v0.3)."""
         version = self._get_request_version(request)
         task_id = request.match_info["task_id"]
-        task = self._tasks.get(task_id)
+        task = self._owned_task(task_id)
 
         if not task:
             return self._a2a_http_error("TaskNotFoundError")
@@ -1785,7 +1851,7 @@ class A2AServer:
         """GET/POST /a2a/tasks/{task_id}:subscribe (v1.0) or .../subscribe (v0.3)."""
         version = self._get_request_version(request)
         task_id = request.match_info["task_id"]
-        task = self._tasks.get(task_id)
+        task = self._owned_task(task_id)
 
         if not task:
             return self._a2a_http_error("TaskNotFoundError")
@@ -1810,6 +1876,8 @@ class A2AServer:
         if self._push_store is None:
             return self._a2a_http_error("PushNotificationNotSupportedError")
         task_id = request.match_info["task_id"]
+        if self._owned_task(task_id) is None:
+            return self._a2a_http_error("TaskNotFoundError")
         try:
             body = await request.json()
         except json.JSONDecodeError:
@@ -1819,7 +1887,9 @@ class A2AServer:
             )
         # Accept either the bare config or a `{pushNotificationConfig: {...}}` wrap.
         payload = body.get("pushNotificationConfig", body)
-        payload.setdefault("taskId", task_id)
+        if any(payload.get(key) not in (None, task_id) for key in ("taskId", "task_id")):
+            return web.json_response({"error": {"code": -32602, "message": "Conflicting task id"}}, status=400)
+        payload["taskId"] = task_id
         try:
             config = TaskPushNotificationConfig.from_dict(payload)
             created = await self._push_store.create(config)
@@ -1836,6 +1906,8 @@ class A2AServer:
             return self._a2a_http_error("PushNotificationNotSupportedError")
         task_id = request.match_info["task_id"]
         config_id = request.match_info["config_id"]
+        if self._owned_task(task_id) is None:
+            return self._a2a_http_error("TaskNotFoundError")
         config = await self._push_store.get(task_id, config_id)
         if config is None:
             return self._a2a_http_error("TaskNotFoundError")
@@ -1847,6 +1919,8 @@ class A2AServer:
         if self._push_store is None:
             return self._a2a_http_error("PushNotificationNotSupportedError")
         task_id = request.match_info["task_id"]
+        if self._owned_task(task_id) is None:
+            return self._a2a_http_error("TaskNotFoundError")
         configs = await self._push_store.list_for_task(task_id)
         return self._versioned_response({"configs": [c.to_dict(version) for c in configs]}, version)
 
@@ -1857,6 +1931,8 @@ class A2AServer:
             return self._a2a_http_error("PushNotificationNotSupportedError")
         task_id = request.match_info["task_id"]
         config_id = request.match_info["config_id"]
+        if self._owned_task(task_id) is None:
+            return self._a2a_http_error("TaskNotFoundError")
         deleted = await self._push_store.delete(task_id, config_id)
         if not deleted:
             return self._a2a_http_error("TaskNotFoundError")
@@ -1917,6 +1993,12 @@ class A2AServer:
 
         # Streaming binding: SSE response rather than a unary JSON-RPC envelope.
         if method in self._JSONRPC_STREAMING_METHODS:
+            try:
+                referenced = Message.from_dict(params.get("message", {}))
+            except Exception:  # noqa: BLE001 — a malformed message is reported on the stream
+                referenced = None
+            if referenced is not None and not self._references_owned(referenced):
+                return self._jsonrpc_error(req_id, A2A_ERROR_CODES["TaskNotFoundError"][0], "TaskNotFoundError")
             return await self._rpc_stream_message(request, params, version)
 
         handler_name = self._JSONRPC_METHODS.get(method)
@@ -1987,10 +2069,12 @@ class A2AServer:
     async def _rpc_send_message(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         message = Message.from_dict(params.get("message", {}))
         config = SendMessageConfiguration.from_dict(params.get("configuration") or {})
+        if not self._references_owned(message):
+            raise _A2ARpcError("TaskNotFoundError")
         if config.return_immediately:
             task = Task.create(context_id=message.context_id)
             task.history.append(message)
-            self._tasks[task.id] = task
+            self._register_owned_task(task)
             self._spawn_background(self.process_message(message, task=task))
         else:
             task = await self.process_message(message)
@@ -2001,13 +2085,13 @@ class A2AServer:
         return result
 
     async def _rpc_get_task(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
-        task = self._tasks.get(params.get("id"))
+        task = self._owned_task(params.get("id"))
         if task is None:
-            raise _A2ARpcError("TaskNotFoundError", f"Task {params.get('id')} not found")
+            raise _A2ARpcError("TaskNotFoundError")
         return task.to_dict(version)
 
     async def _rpc_list_tasks(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
-        tasks = list(self._tasks.values())
+        tasks = self._owned_tasks()
         context_id = params.get("contextId")
         state = params.get("status") or params.get("state")
         if context_id:
@@ -2024,9 +2108,9 @@ class A2AServer:
         }
 
     async def _rpc_cancel_task(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
-        task = self._tasks.get(params.get("id"))
+        task = self._owned_task(params.get("id"))
         if task is None:
-            raise _A2ARpcError("TaskNotFoundError", f"Task {params.get('id')} not found")
+            raise _A2ARpcError("TaskNotFoundError")
         terminal = {TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED}
         if task.status.state in terminal:
             raise _A2ARpcError("TaskNotCancelableError")
@@ -2034,9 +2118,9 @@ class A2AServer:
         return task.to_dict(version)
 
     async def _rpc_subscribe_task(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
-        task = self._tasks.get(params.get("id"))
+        task = self._owned_task(params.get("id"))
         if task is None:
-            raise _A2ARpcError("TaskNotFoundError", f"Task {params.get('id')} not found")
+            raise _A2ARpcError("TaskNotFoundError")
         return task.to_dict(version)
 
     def _require_push_store(self) -> "PushNotificationStore":
@@ -2050,12 +2134,20 @@ class A2AServer:
         config_id = params.get("pushNotificationConfigId") or params.get("configId") or params.get("id")
         return task_id, config_id
 
+    def _require_owned_push_task(self, *sources: Dict[str, Any]) -> str:
+        """Resolve the single task id named by ``sources`` and require that the caller owns it."""
+        ids = [source[key] for source in sources for key in ("taskId", "task_id") if source.get(key)]
+        if any(task_id != ids[0] for task_id in ids):
+            raise _A2ARpcError("InvalidParams", "Conflicting task id", code=-32602)
+        if not ids or self._owned_task(ids[0]) is None:
+            raise _A2ARpcError("TaskNotFoundError")
+        return ids[0]
+
     async def _rpc_push_create(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         store = self._require_push_store()
         payload = params.get("pushNotificationConfig") or params
         payload = dict(payload)
-        if params.get("taskId"):
-            payload.setdefault("taskId", params["taskId"])
+        payload["taskId"] = self._require_owned_push_task(params, payload)
         try:
             config = TaskPushNotificationConfig.from_dict(payload)
             created = await store.create(config)
@@ -2065,7 +2157,8 @@ class A2AServer:
 
     async def _rpc_push_get(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         store = self._require_push_store()
-        task_id, config_id = self._push_ids(params)
+        _, config_id = self._push_ids(params)
+        task_id = self._require_owned_push_task(params)
         config = await store.get(task_id, config_id)
         if config is None:
             raise _A2ARpcError("TaskNotFoundError")
@@ -2073,13 +2166,14 @@ class A2AServer:
 
     async def _rpc_push_list(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         store = self._require_push_store()
-        task_id = params.get("taskId") or params.get("task_id")
+        task_id = self._require_owned_push_task(params)
         configs = await store.list_for_task(task_id)
         return {"configs": [c.to_dict(version) for c in configs]}
 
     async def _rpc_push_delete(self, params: Dict[str, Any], version: str) -> Dict[str, Any]:
         store = self._require_push_store()
-        task_id, config_id = self._push_ids(params)
+        _, config_id = self._push_ids(params)
+        task_id = self._require_owned_push_task(params)
         deleted = await store.delete(task_id, config_id)
         if not deleted:
             raise _A2ARpcError("TaskNotFoundError")
