@@ -8,12 +8,16 @@ Tests:
 """
 from __future__ import annotations
 
+import secrets
+import time
 from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock
 
+import jwt
 import pytest
 
 from parrot.a2a.models import Message
+from parrot.a2a.security import CallerIdentity, JWTAuthenticator
 from parrot.a2a.server import A2AServer
 
 
@@ -155,3 +159,46 @@ class TestProcessMessageThreadsUserId:
         msg = _make_message({"user_id": "eve@example.com"})
         await server.process_message(msg)
         assert called_with_user_id == ["eve@example.com"]
+
+
+# ---------------------------------------------------------------------------
+# TestVerifiedSubject — TASK-6936
+# ---------------------------------------------------------------------------
+
+
+def _signed_token(secret: str, sub: str, *, agent_name: str = "shared-name") -> str:
+    """Sign a token whose ``sub`` differs from its display name (``create_token`` cannot)."""
+    now = int(time.time())
+    claims = {"iss": "a2a", "sub": sub, "agent_name": agent_name, "iat": now, "exp": now + 60}
+    return jwt.encode(claims, secret, algorithm="HS256")
+
+
+class TestVerifiedSubject:
+    """Verified subject and issuer are preserved on the identity."""
+
+    @pytest.mark.asyncio
+    async def test_same_agent_name_distinct_subjects(self) -> None:
+        secret = secrets.token_urlsafe(32)
+        auth = JWTAuthenticator(secret_key=secret)
+        first = await auth.validate_token(_signed_token(secret, "subject-a"))
+        second = await auth.validate_token(_signed_token(secret, "subject-b"))
+        assert first.agent_name == second.agent_name == "shared-name"
+        assert (first.principal_subject, second.principal_subject) == ("subject-a", "subject-b")
+
+    @pytest.mark.asyncio
+    async def test_issuer_is_preserved(self) -> None:
+        auth = JWTAuthenticator(secret_key=secrets.token_urlsafe(32), issuer="issuer-x")
+        identity = await auth.validate_token(auth.create_token("svc"))
+        assert identity.principal_issuer == "issuer-x"
+        assert identity.principal_subject == "svc"
+
+    @pytest.mark.asyncio
+    async def test_blank_subject_is_rejected(self) -> None:
+        secret = secrets.token_urlsafe(32)
+        auth = JWTAuthenticator(secret_key=secret)
+        assert await auth.validate_token(_signed_token(secret, "  ")) is None
+
+    def test_fields_default_to_none(self) -> None:
+        identity = CallerIdentity(agent_name="svc")
+        assert identity.principal_subject is None
+        assert identity.principal_issuer is None

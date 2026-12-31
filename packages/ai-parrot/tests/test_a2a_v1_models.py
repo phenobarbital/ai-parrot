@@ -1,4 +1,6 @@
 """Unit tests for A2A v1.0 data models (FEAT-272 TASK-1712 / TASK-1713)."""
+import pytest
+
 from parrot.a2a.models import (
     TaskState, Role, Part, Message, Task, TaskStatus,
     AgentSkill, AgentCapabilities, AgentInterface, AgentProvider,
@@ -249,3 +251,37 @@ class TestAgentCardV1:
         card = self._card()
         card.url = None  # must not raise, must not clobber
         assert card.url == "https://a.com/a2a"
+
+
+_TERMINAL = [TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED, TaskState.REJECTED]
+
+
+class TestTerminalStateIsAbsorbing:
+    """The first terminal outcome is final."""
+
+    @pytest.mark.parametrize("state", _TERMINAL)
+    @pytest.mark.parametrize("writer", ["working", "complete", "fail"])
+    def test_terminal_state_is_absorbing(self, state, writer) -> None:
+        task = Task.create()
+        assert task._transition_terminal(TaskStatus(state=state)) is True
+        status, artifacts, history = task.status, list(task.artifacts), list(task.history)
+        assert getattr(task, writer)("late result") is task
+        assert task.status is status
+        assert task.artifacts == artifacts
+        assert task.history == history
+
+    def test_second_terminal_transition_returns_false(self) -> None:
+        task = Task.create()
+        assert task._transition_terminal(TaskStatus(state=TaskState.CANCELED)) is True
+        late = Task.create().complete("late").artifacts[0]
+        assert task._transition_terminal(TaskStatus(state=TaskState.COMPLETED), late) is False
+        assert task.status.state == TaskState.CANCELED
+        assert task.artifacts == []
+
+    @pytest.mark.parametrize("state", [TaskState.INPUT_REQUIRED, TaskState.AUTH_REQUIRED])
+    def test_resumable_states_are_not_terminal(self, state) -> None:
+        task = Task.create()
+        task.status = TaskStatus(state=state)
+        task.complete("done")
+        assert task.status.state == TaskState.COMPLETED
+        assert len(task.artifacts) == 1

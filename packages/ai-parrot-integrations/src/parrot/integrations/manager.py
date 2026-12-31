@@ -576,6 +576,51 @@ class IntegrationBotManager:
     # authenticated routes of the agent it belongs to — see ``_wire_a2a_security``.
     _A2A_PROTECTED_SEGMENTS: Tuple[str, ...] = ("message", "tasks", "rpc")
 
+    def _validate_a2a_mount(self, config: A2AAgentConfig | MSAgentIntegrationConfig) -> None:
+        """Raise ``ValueError`` before registration for absent, disabled or unusable authentication.
+
+        A credential only counts when the security middleware can resolve a caller
+        from it under the effective policy. Basic credentials are never registered
+        with the credential provider, so they cannot authenticate a mount.
+
+        Args:
+            config: The effective A2A or MSAgent integration config (after environment fallback).
+
+        Raises:
+            ValueError: With a safe reason; never contains credential material.
+        """
+        from parrot.a2a.security import AuthScheme, SecurityPolicy
+
+        # A dedicated listener serves plain TCP, so it never sees a client certificate.
+        dedicated = bool(getattr(config, "port", None))
+        providers = {
+            "jwt_secret": AuthScheme.BEARER,
+            "api_key": AuthScheme.API_KEY,
+            "hmac_secret": AuthScheme.HMAC,
+            "mtls_ca_cert": None if dedicated else AuthScheme.MTLS,
+        }
+        configured = set()
+        for field_name, scheme in providers.items():
+            value = getattr(config, field_name, None)
+            if not value:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"'{field_name}' is blank or not a string")
+            if scheme is not None:
+                configured.add(scheme)
+
+        try:
+            policy = SecurityPolicy(**(getattr(config, "security_policy", None) or {}))
+        except (TypeError, ValueError):
+            raise ValueError("security_policy is invalid") from None
+        if not policy.require_auth:
+            raise ValueError("authentication is disabled by security_policy")
+        if AuthScheme.NONE in policy.allowed_schemes:
+            raise ValueError("security_policy allows unauthenticated access")
+        # A non-loopback ``host`` needs nothing more: a usable credential is required for every mount.
+        if not configured.intersection(policy.allowed_schemes):
+            raise ValueError("no usable authentication is configured")
+
     def _wire_a2a_security(self, app: web.Application, config: Any, base_path: str) -> None:
         """Build and attach a path-scoped ``A2ASecurityMiddleware`` for an A2A agent.
 
@@ -729,7 +774,8 @@ class IntegrationBotManager:
         agent with ``A2AServer``, mounts it on the shared aiohttp app (or a
         dedicated ``TCPSite`` when ``config.port`` is set), registers its
         ``AgentCard`` in the in-process discovery registry, and wires
-        ``A2ASecurityMiddleware`` when any security field is configured.
+        ``A2ASecurityMiddleware``. A config without usable authentication is
+        not mounted at all (see :meth:`_validate_a2a_mount`).
 
         Args:
             name: Agent name as declared in the YAML config.
@@ -746,6 +792,13 @@ class IntegrationBotManager:
                 "Cannot start A2A bot '%s': ai-parrot-server is not installed.",
                 name,
             )
+            return
+
+        # Validate before anything below touches the shared app: a rejected mount leaves no trace.
+        try:
+            self._validate_a2a_mount(config)
+        except ValueError as exc:
+            self.logger.error("A2A bot '%s' not mounted: %s", name, exc)
             return
 
         # Build credential broker if enabled. Parse defensively so a single
@@ -798,10 +851,6 @@ class IntegrationBotManager:
             output_mode=getattr(config, "output_mode", "text"),
         )
 
-        has_security = bool(
-            config.jwt_secret or config.api_key or config.mtls_ca_cert or config.hmac_secret or config.basic_credentials
-        )
-
         if config.port:
             # Dedicated port: mount on a standalone sub-application. Security
             # middleware and routes MUST be registered before ``runner.setup()``
@@ -810,13 +859,12 @@ class IntegrationBotManager:
             # ``/.well-known/agent.json`` card route.
             target_app = web.Application()
             target_app["a2a_discovery_registry"] = app["a2a_discovery_registry"]
-            if has_security:
-                self._wire_a2a_security(target_app, config, base_path)
+            self._wire_a2a_security(target_app, config, base_path)
             a2a_server.setup(target_app, url=config.url, register_well_known=True)
             runner = web.AppRunner(target_app)
             await runner.setup()
             try:
-                site = web.TCPSite(runner, "0.0.0.0", config.port)
+                site = web.TCPSite(runner, config.host, config.port)
                 await site.start()
                 self._a2a_runners.append(runner)
             except OSError as exc:
@@ -839,8 +887,7 @@ class IntegrationBotManager:
             # (spec §"Known Risks"). Registering it more than once would leave
             # a redundant, unreachable second route on the shared router.
             target_app = app
-            if has_security:
-                self._wire_a2a_security(target_app, config, base_path)
+            self._wire_a2a_security(target_app, config, base_path)
             register_well_known = not app.get("a2a_well_known_registered", False)
             a2a_server.setup(
                 target_app,
@@ -921,8 +968,9 @@ class IntegrationBotManager:
         builds a ``CredentialBroker`` from the inline ``credentials`` list
         and an O365 OAuth2 SSO manager when ``o365_client_id`` is set,
         constructs the ``MSAgentSDKWrapper`` (which registers its HTTP
-        route(s) on construction), and always mounts a companion A2A surface
-        sharing the same broker (registered in the discovery registry).
+        route(s) on construction), and mounts a companion A2A surface sharing
+        the same broker (registered in the discovery registry) when the config
+        carries usable A2A authentication.
 
         Args:
             name: Agent name as declared in the YAML config.
@@ -981,9 +1029,11 @@ class IntegrationBotManager:
         )
         self.msagent_bots[name] = wrapper
 
-        # Companion A2A surface (always-on per spec)
+        # Companion A2A surface, only with usable authentication
         try:
             from parrot.a2a.server import A2AServer
+
+            self._validate_a2a_mount(config)
 
             app.setdefault("a2a_discovery_registry", {})
             if not app.get("a2a_directory_registered"):
@@ -1001,13 +1051,7 @@ class IntegrationBotManager:
                 if pattern not in exclude_list:
                     exclude_list.append(pattern)
 
-            # Wire security when ANY auth field is configured — not just
-            # ``jwt_secret``. ``MSAgentIntegrationConfig`` carries ``jwt_secret``
-            # and ``api_key``; gating on ``jwt_secret`` alone would leave an
-            # ``api_key``-only companion surface unauthenticated.
-            companion_has_security = bool(config.jwt_secret or config.api_key)
-            if companion_has_security:
-                self._wire_a2a_security(app, config, companion_path)
+            self._wire_a2a_security(app, config, companion_path)
 
             a2a_server = A2AServer(
                 agent=agent,
@@ -1024,6 +1068,9 @@ class IntegrationBotManager:
             card = a2a_server.get_agent_card()
             app["a2a_discovery_registry"][name] = card
             self.a2a_bots[name] = a2a_server
+        except ValueError as exc:
+            # Only the companion is skipped; the primary MSAgent bot keeps running.
+            self.logger.error("A2A companion for '%s' not mounted: %s", name, exc)
         except ImportError:
             self.logger.warning(
                 "ai-parrot-server not installed — A2A companion skipped for '%s'",

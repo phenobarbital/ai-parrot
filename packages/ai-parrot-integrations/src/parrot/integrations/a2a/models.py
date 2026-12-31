@@ -2,6 +2,7 @@
 Data models for exposing AI-Parrot agents as A2A (Agent-to-Agent) services.
 """
 from dataclasses import dataclass, field
+import ipaddress
 from typing import Dict, Any, List, Optional
 from navconfig import config
 
@@ -46,6 +47,8 @@ class A2AAgentConfig:
             ``credentials`` and pass it to ``A2AServer``.
         credentials: Inline list of provider credential dicts (raw, parsed
             into ``ProviderCredentialConfig`` at startup time).
+        host: IP address the dedicated listener binds to (used with ``port``).
+            Defaults to loopback; never derived from ``url``.
     """
 
     name: str
@@ -71,6 +74,9 @@ class A2AAgentConfig:
     # Credential broker
     enable_credential_broker: bool = False
     credentials: List[Dict[str, Any]] = field(default_factory=list)
+
+    # Dedicated listener
+    host: str = "127.0.0.1"
 
     def __post_init__(self) -> None:
         """
@@ -101,6 +107,13 @@ class A2AAgentConfig:
         Returns:
             Fully initialised ``A2AAgentConfig`` instance.
         """
+        host = data.get("host", "127.0.0.1")
+        if not isinstance(host, str) or not host.strip():
+            raise ValueError(f"A2A agent '{name}': 'host' must be a non-empty IP address")
+        try:
+            ipaddress.ip_address(host.strip())
+        except ValueError as exc:
+            raise ValueError(f"A2A agent '{name}': 'host' is not a valid IP address") from exc
         return cls(
             name=name,
             chatbot_id=data.get("chatbot_id", name),
@@ -120,4 +133,5 @@ class A2AAgentConfig:
             security_policy=data.get("security_policy"),
             enable_credential_broker=data.get("enable_credential_broker", False),
             credentials=data.get("credentials", []),
+            host=host.strip(),
         )
