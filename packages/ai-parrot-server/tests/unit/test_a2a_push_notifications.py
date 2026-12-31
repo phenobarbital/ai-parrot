@@ -146,21 +146,23 @@ class TestPushConfigRoutes:
         cfg_id = created["id"]
         assert created["taskId"] == task_id
         # List
-        lst = await client.get(f"/a2a/tasks/{task_id}/pushNotificationConfigs",
-                               headers={**AUTH, "A2A-Version": "1.0"})
+        lst = await client.get(f"/a2a/tasks/{task_id}/pushNotificationConfigs", headers={**AUTH, "A2A-Version": "1.0"})
         assert len((await lst.json())["configs"]) == 1
         # Get
-        got = await client.get(f"/a2a/tasks/{task_id}/pushNotificationConfigs/{cfg_id}",
-                               headers={**AUTH, "A2A-Version": "1.0"})
+        got = await client.get(
+            f"/a2a/tasks/{task_id}/pushNotificationConfigs/{cfg_id}", headers={**AUTH, "A2A-Version": "1.0"}
+        )
         assert got.status == 200
         # Delete
-        dele = await client.delete(f"/a2a/tasks/{task_id}/pushNotificationConfigs/{cfg_id}",
-                                   headers={**AUTH, "A2A-Version": "1.0"})
+        dele = await client.delete(
+            f"/a2a/tasks/{task_id}/pushNotificationConfigs/{cfg_id}", headers={**AUTH, "A2A-Version": "1.0"}
+        )
         assert dele.status == 200
         assert (await dele.json())["deleted"] is True
         # Get after delete -> 404
-        missing = await client.get(f"/a2a/tasks/{task_id}/pushNotificationConfigs/{cfg_id}",
-                                   headers={**AUTH, "A2A-Version": "1.0"})
+        missing = await client.get(
+            f"/a2a/tasks/{task_id}/pushNotificationConfigs/{cfg_id}", headers={**AUTH, "A2A-Version": "1.0"}
+        )
         assert missing.status == 404
 
 
