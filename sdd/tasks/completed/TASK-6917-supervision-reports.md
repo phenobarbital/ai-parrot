@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
 **Spec**: `sdd/specs/sdd-supervision.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6916
@@ -202,4 +202,14 @@ At this stage assert the propagated write failure. TASK-6919 extends that case t
 
 ## Completion Note
 
-Reserved for the SDD finalizer.
+- Task: TASK-6917
+- Feature: sdd-supervision
+- Implementation SHA: 57240c84b4a705a7d08c4a11b04a90fef6bdac40
+- Closed at (UTC): 2026-12-30T15:33:58+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 140s · Tokens: 122241 total |

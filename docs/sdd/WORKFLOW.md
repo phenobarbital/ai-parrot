@@ -196,6 +196,7 @@ and tasks), run `parrot sdd launch worker <KEY|FEAT-ID> --tmux --detach` and sto
 | `/sdd-explain <target>` | Code-grounded architecture map or trace |
 | `/sdd-insight` | Collaboration and SDD-adherence report |
 | `/remove-worktree` | Safely remove stale or finished worktrees |
+| `/sdd-supervision` | Arm, inspect or cancel host suspension after all SDD workers are quiet |
 
 Codex uses the same workflow via `.agents/skills/sdd-*` (`$sdd-*`).
 

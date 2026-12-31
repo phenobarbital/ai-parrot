@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
 **Spec**: `sdd/specs/sdd-supervision.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6918
@@ -226,6 +226,94 @@ Also extend `test_report_failure_prevents_suspend` to check exit 1 and zero disp
 3. Apply the blueprint, resolve every marked decision and run the checks above. Stage only declared changes.
 4. Commit the implementation. Use `parrot sdd task finalize` with the implementation HEAD and actual completion evidence for closeout.
 
+## Current Work: v0.2 Transcript-Age Signal (approved by the owner 2026-12-30)
+
+Steps 1-4 of the blueprint are already merged. **Implement only this section**, in the same two files.
+Do not do step 5 (operator) or step 6: `_HOST_SUSPEND_ENABLED` stays `False`.
+This section overrides the "no changes to the signal policy" line under Scope. Read spec §2 and §7 (v0.2).
+
+1. Add `transcript_mtime(worktree: Path, *, env: Mapping[str, str] | None = None) -> int | None`.
+   Directory: `<env HOME>/.claude/projects/<slug>/` (`env` defaults to `os.environ`), where `<slug>` is
+   `re.sub(r"[^A-Za-z0-9]", "-", str(worktree.resolve()))`. Return the largest `st_mtime_ns` of every
+   `*.jsonl` below it, recursively (subagent files included). Absent directory or no file: `None`.
+   A file that vanishes during the scan is skipped. Any other read error raises `OSError`.
+   Never open a transcript.
+2. `WorkerSample` gains a last field `transcript_mtime: int | None = None`.
+3. `sample_workers(run, *, proc_root=..., env=None)` fills it from the session path. Every caller that has
+   an `env` passes it. An `OSError` here makes the poll incomplete, as for proc data.
+4. `observe`: for a session whose previous and current samples both have a transcript, the progress signal
+   is `"transcript"` when the mtime differs, and window activity is ignored. With no transcript in either,
+   window activity gives `"output"` as today. A change between `None` and not `None` restarts the full
+   window. CPU stays unchanged for every session. A dead-only session still cannot signal.
+5. `_stronger` ranks `transcript`, `output`, `cpu`, none. `last_signal` may be `transcript` in state,
+   status and reports; check no validation or formatting assumes only `output`/`cpu`.
+6. Tests: add `test_redraw_does_not_reset_transcript_session` (changed window activity alone does not
+   reset; a changed mtime does) and `test_transcript_lookup` (slug, newest of main and subagent files,
+   absent directory gives `None`, unreadable entry makes the poll incomplete, source change restarts the
+   window). No test may read the real `~/.claude`: point `HOME` at a temporary directory for the whole
+   module (autouse fixture).
+
+## Current Work: Enable Real Suspension (blueprint step 6)
+
+Dry run 2 passed (below). **Implement only this section**, in the same two files. It replaces the v0.2 section above,
+which is already merged.
+
+1. Tests first: add an autouse fixture that fails any test reaching a real `SUSPEND_COMMAND` process
+   (the dispatch path uses `subprocess.Popen` directly, not `run`). No test may arm a real supervisor or touch a
+   live tmux server, desktop or power manager, with the flag on or off.
+2. Update the test that expects `main(["arm"])` and `main(["watch", ...])` without `--dry-run` to return 2: keep the
+   refusal covered by setting `_HOST_SUSPEND_ENABLED` to `False` inside that test.
+3. Then set `_HOST_SUSPEND_ENABLED = True` and correct the comment above it (AC24 dry run passed 2026-12-31).
+   Keep the gate and `--dry-run` behaviour otherwise unchanged.
+
+## Pending Host Verification
+
+### Dry run 2 result (2026-12-31): PASSED
+
+- `arm --dry-run`, 30 min quiet + 120 s grace. The arm time and run_id were not captured (state is removed on
+  success); inferred arm at about 00:36Z from the quiet time below.
+- Watched two workers, not one: `sdd-feat-1097-sdd-supervision` (idle throughout) and
+  `sdd-feat-1101-scripts-issue-claims-fixes` (finished about 00:37Z, then idle).
+- Report `~/.local/state/parrot-sdd/supervision/report-20261231T010733992419Z.md`, generated 01:07:33Z: quiet 1870 s
+  and 1810 s.
+- Operator's `status` loop (UTC+1): phase `grace`, quiet 1962 s, `last signal transcript`; `not armed` at 02:10:25.
+  The state directory last changed at 02:09:35, 122 s after the report.
+- Zero suspend calls: the dispatch gate was off, and the system journal (readable, 1180 lines for 23:50-02:30)
+  has no suspend entry.
+
+### Earlier notes
+
+v0.2 implemented: attempt `c80c088cd11b451c841a60d9922bb0b9` (codex gpt-6.2-sol), merge `7640058526`, merge tier 157 passed,
+reviewed with no fixes. Dry run 2 is the open item.
+
+Code merged and merge-tier green (150 passed); attempt `8567eefd0c38491ebabef9442c31ead9` (codex gpt-6.2-sol).
+Open: blueprint step 5 (host dry run, AC24), then step 6 (set `_HOST_SUSPEND_ENABLED = True`).
+Do not close this task before the dry run evidence is recorded here.
+The watcher imports the main checkout unless the tmux server has `PYTHONPATH=<worktree>/packages/ai-parrot/src`.
+Related ledger issues: issue:48331d46c0c9 (major), issue:b93f0985a823 (minor).
+
+### Dry run result (2026-12-30): FAILED
+
+- `arm --dry-run`, armed 2026-12-30T16:46:38Z, run_id `4c192e0608035f50d142b23e60c4d60d`, 30 min quiet + 120 s grace.
+  Five workers at arm time; from about 19:30Z only this feature's session was live.
+- Operator's `status` loop (local time, UTC+1): quiet 723 s at 22:54:00, climbing about 60 s per minute to 1385 s at
+  23:05:01, `last signal output`. So the pane last produced output at about 22:42.
+- The session log has no entries between 20:36 and 23:06, and the operator states they did not touch the laptop.
+  Inferred cause (not observed directly): the idle Claude Code screen redrew.
+- No report was written and the run had not finished, so AC24 is not met. No host suspend: dry run, and
+  `_HOST_SUSPEND_ENABLED` stays `False`.
+- Spec v0.2 (transcript age) approved by the owner. Repeat the dry run after it is implemented.
+
 ## Completion Note
 
-Reserved for the SDD finalizer.
+- Task: TASK-6919
+- Feature: sdd-supervision
+- Implementation SHA: 2226858a7f292c8fb3faeacf3ca0c71f0b3aff75
+- Closed at (UTC): 2026-12-31T02:00:10+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet (step 6; earlier rounds gpt-6.2-sol) · Backend: native · Model: sonnet · Attempts: 1 · Duration: 124s · Tokens: 151757 |

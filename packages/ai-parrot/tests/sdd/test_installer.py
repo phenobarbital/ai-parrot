@@ -732,13 +732,14 @@ def test_shared_skill_headers_name_both_host_contracts(empty_repo: Path, host: s
 
 def test_packaged_skills_match_repo() -> None:
     """Packaged skill copies are byte-identical to the repo."""
+    repo_root = Path(__file__).resolve().parents[4]
     manifest = load_manifest()
     for entry in manifest:
         if entry["target"].startswith(".agents/skills/"):
-            repo_path = Path(entry["target"])
+            repo_path = repo_root / entry["target"]
             # Assets are stored under "agents/skills/" not ".agents/skills/"
             asset_rel_path = entry["target"].lstrip(".")
-            asset_path = Path("packages/ai-parrot/src/parrot/sdd/_assets") / asset_rel_path
+            asset_path = repo_root / "packages/ai-parrot/src/parrot/sdd/_assets" / asset_rel_path
             assert repo_path.is_file(), f"Repo file missing: {repo_path}"
             assert asset_path.is_file(), f"Asset file missing: {asset_path}"
             assert repo_path.read_bytes() == asset_path.read_bytes(), f"Mismatch: {repo_path}"

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
 **Spec**: `sdd/specs/sdd-supervision.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6921
@@ -170,4 +170,14 @@ Resolve all three links in the checkout, then inspect guardrails and argv for pa
 
 ## Completion Note
 
-Reserved for the SDD finalizer.
+- Task: TASK-6922
+- Feature: sdd-supervision
+- Implementation SHA: b2a73375fcaf266e0abe691981375539a94874aa
+- Closed at (UTC): 2026-12-31T02:15:44+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 54s · Tokens: 71361 |
