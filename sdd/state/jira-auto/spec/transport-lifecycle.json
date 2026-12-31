@@ -1,0 +1,7 @@
+{
+  "identity": "transport-lifecycle",
+  "issue_type": "New Feature",
+  "namespace": "spec",
+  "project": "NAV",
+  "source": "sdd/specs/transport-lifecycle.spec.md"
+}
