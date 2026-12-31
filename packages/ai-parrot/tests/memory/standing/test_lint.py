@@ -118,3 +118,15 @@ def test_lint_models_forbid_extra_fields() -> None:
         StandingLintReport(extra_field=True)
     with pytest.raises(ValueError):
         LintFinding(code="stale-glob", severity="warning", message="x", extra_field=True)
+
+
+def test_lint_glob_matches_nested_files(tmp_path: Path) -> None:
+    """`**/` spans any number of directories, as in the conventions loader."""
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "nested.md").write_text(
+        '---\nid: nested\nrule: Keep nested sources typed.\napplies_to: ["packages/**/*.py"]\n---\n',
+        encoding="utf-8",
+    )
+    report = lint_store(StandingStore(tmp_path), tracked_files=["packages/a/src/x/y.py"])
+    assert "stale-glob" not in {finding.code for finding in report.findings}

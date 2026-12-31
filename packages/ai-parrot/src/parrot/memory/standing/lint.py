@@ -2,10 +2,12 @@
 
 from collections.abc import Callable, Collection, Sequence
 import re
-from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
+
+from parrot.flows.conventions import _glob_match
+
 from .models import parse_note
 from .render import estimate_index_tokens, render_index
 from .store import StandingStore
@@ -144,10 +146,7 @@ def lint_store(
                 )
         if tracked_files is not None:
             for pattern in note.applies_to:
-                if not any(
-                    Path(path).match(pattern) or ("**/" in pattern and Path(path).match(pattern.replace("**/", "")))
-                    for path in tracked_files
-                ):
+                if not any(_glob_match(path, pattern) for path in tracked_files):
                     report.findings.append(
                         LintFinding(
                             code="stale-glob",
