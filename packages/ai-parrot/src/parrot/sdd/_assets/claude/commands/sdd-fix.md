@@ -71,6 +71,9 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
    ```
    The action claims only an open issue and writes its first binding at the same lifecycle revision.
    The claim is authoritative: a non-zero exit DROPS that issue and continues.
+   `<supervisor-pid>` is this agent session's own long-lived process (`$PPID` in a tool-run shell; check with
+   `ps -o pid,comm -p $PPID`). Give every issue its own new binding file, such as `binding-<issue-short-id>.json`:
+   the action refuses a file that already exists.
    The execution key is `inline:<run_id>` for a Fast-lane group built in this session
    (choose the fresh UUID `<run_id>` first) and `BRIEF-<issue-short-id>` for a delegated brief. For later transitions,
    edit the phase in the saved binding and use `--action bind-claim`; never use it to create a first binding. For an
