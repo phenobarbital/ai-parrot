@@ -47,6 +47,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, model_validator
 from parrot.memory.standing import StandingNote
+from parrot.flows.conventions import _glob_match  # conventions.py:62 — match `detect.any_files` globs with this
 from .detect import StackProfile
 import pytest
 from parrot.sdd.conventions.packs import RulePack, load_packs, select_packs
