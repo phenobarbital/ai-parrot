@@ -19,7 +19,7 @@ docs:
 **Feature ID**: FEAT-1104
 **Date**: 2026-12-31
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 > Spec 1 of 2 from `sdd/proposals/memory-design-standing.proposal.md`. This spec covers the store
@@ -65,7 +65,8 @@ There is also no store for the repository's own rules that a tool can read, lint
 - **G7** `load_project_conventions(files=...)` drops the sections that apply to none of the task's
   files, and the four dispatchers that inject conventions pass the task's files.
 - **G8** `wikitoolkit standing index` and `wikitoolkit standing lint`.
-- **G9** `sdd/standing/` is protected from coder writes.
+- **G9** Coder file tools refuse writes under `sdd/standing/`. The engine refuses to stage
+  or merge changes there, including moves out of the directory.
 - **G10** ai-parrot's own conventions file is migrated: language sections become packs, repository
   sections become project notes, and the import rows of the "Forbidden" table leave the prompt.
 - **G11** `sdd/CONVENTIONS.md` is pre-filled from the detected stack while it is still the
@@ -102,7 +103,7 @@ There is also no store for the repository's own rules that a tool can read, lint
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:51eef47476c5208f2cfc0f103e37d4afb7ea5a49e80c3d2bdbd18279549ebc4b evaluation_digest=sha256:e98d52930573658392e67a8fbc912a3b536b8153ddaa87dfd6615aa8cdd40a6d rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:1c40a34afc6a39044aa598240a2ae66bb6cb2fba6210319ac1ddf76a59379e8a evaluation_digest=sha256:97932add4702ac7275e348011edd73fda91ec53bca69099da8f965957cc7456b rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -154,23 +155,29 @@ enforces on the package copy.
 | on-disk hash differs from the recorded hash (edited) | skip and warn |
 | exists and was never recorded (hand-written) | skip and warn |
 
-`--regenerate-conventions` replaces an edited or hand-written file. The global `keep_edits` policy
-for packaged assets is untouched. When nothing is detected and there are no project notes, nothing
-is written and the neutral block keeps its role.
+`--regenerate-conventions` replaces an edited or hand-written conventions file only with a
+valid, non-empty render. The global `keep_edits` policy for packaged assets is untouched.
+An empty render on first install creates no rules. On reinstall, retire only unchanged,
+receipt-owned rules in the selected targets. This restores the neutral fallback when the
+last rule disappears. Preserve edited and unrecorded files, even with the flag.
 
 Targets: `.agent/rules/codebase-conventions.md` always, `.claude/rules/codebase-conventions.md`
 when the `claude` host is selected, and every path in the new `conventions_extra_targets` list of
-`sdd/config.json`. ai-parrot lists its package copy there, so the three copies stay byte-identical.
+`sdd/config.json` that passes M10 and M7 validation. Manifest targets (including seeds),
+standing inputs and the index are reserved. ai-parrot lists its package copy there and
+commits the generated hashes with all three copies.
 
 **Scoping.** `load_project_conventions(cwd, *, names, files=None)` always strips marker lines.
 With a non-empty `files`, it drops every marked section whose globs match none of them. An empty
 or missing `files` filters nothing. The four dispatchers pass the paths listed in the task file.
 
-**Lint.** `StandingStore.lint` fails on: an invalid note, a duplicate id, more than 60 active
+**Lint.** `lint_store` reports errors for an invalid note, a duplicate id, more than 60 active
 notes, an index over 800 tokens (`len(text) // 4`), two rules whose normalized token sets overlap
 by 0.8 or more, an `overrides` whose target is in no available pack, a `source: adr:<id>` whose
 decision is missing or not accepted, and an `INDEX.md` that differs from the render. It warns on an
-`applies_to` glob that matches no tracked file.
+`applies_to` glob that matches no tracked file. Install and dry-run validate the full store
+before any writes. Only `index-drift` is repairable by the installer. Other errors abort the
+install and preserve the last valid projections and receipt.
 
 **Wiki plane.** A tracked note is already discovered by `wikitoolkit build` as a `document` page,
 because every tracked `.md` file is. No ingest code is added.
@@ -196,13 +203,14 @@ packs/*.yaml ──→ load_packs ──→ select_packs ◄── detect_stack(
 
 | Existing Component | Integration Type | Notes |
 |---|---|---|
-| `install_sdd_integration` | calls | one call to `generate_conventions` before the receipt is saved |
+| `install_sdd_integration` | calls | apply the preflighted conventions plan once before saving the receipt |
 | `load_receipt` / `_empty_receipt` | extends | two optional keys, `generated` and `packs`; schema version stays 1 |
-| `plan_install` | extends | plans `generate` / `skip-generated` steps, shown by `--dry-run` |
+| `plan_install` | extends | validates targets and store, shows rule and index actions in `--dry-run` |
+| `install_sdd_integration` dispatch loop | extends | separates conventions actions from manifest actions before looking up targets |
 | `project_conventions_gaps` | extends | third cause: detected packs differ from the recorded ones |
 | `load_project_conventions` | extends | keyword-only `files` |
 | four coder dispatchers | call change | pass `files=task_files_for_brief(brief, cwd)` |
-| `PROTECTED_SDD_PREFIXES` | extends | adds `sdd/standing/` |
+| `refuse_protected_write`, `PROTECTED_SDD_PREFIXES`, engine | extends | shared standing path guard, pre-write checks and both sides of renames |
 | `SddConfig` | extends | `conventions_extra_targets` |
 | `wiki` click group | extends | lazy `standing` group |
 | `parse_adr` | uses | resolves `source: adr:<id>` without a wiki store |
@@ -257,22 +265,23 @@ CLI: `parrot sdd install --regenerate-conventions`, `wikitoolkit standing index`
   - M2 → M1 (`render_index` takes `StandingNote`); M3 → M1, M2 (lint renders the index).
   - M4 → M1 (`RulePack.notes` is a list of `StandingNote`).
   - M6 → M1, M4, M5 (`render_conventions` takes notes, packs and a `StackProfile`).
-  - M7 → M6, M10 (`generate_conventions` renders, and reads `conventions_extra_targets`).
+  - M7 → M2, M3, M6, M9, M10 (index, lint, render, ADR resolver and extra targets).
   - M8 has no edge to M1–M7: it reads marker lines, which are a text contract fixed in this spec.
-  - M9 → M1, M2, M3, M4.
+  - M9 → M1, M2, M3, M4, M5 (including the tracked file census).
   - M12 → M7, M8, M9 (the migration runs the generator and the lint).
   - M11 → M12: the protection lands **after** the migration, because the migration task creates
     files under `sdd/standing/` and a protected prefix is neither writable nor staged for a coder.
   - M13 → M7, M9.
   - M5 and M10 have no edge to another module.
 - **Shared files**: `sdd/installer.py` (M7 only), `flows/conventions.py` (M8 only),
-  `packages/ai-parrot/pyproject.toml` (M4 only). No file is modified by two modules.
+  `packages/ai-parrot/pyproject.toml` (M4 only). M8 and M11 share `fidelity.py` and
+  `dispatchers/llm.py`. M12 separates those edits in dependency order.
 - **Exclusive resources**:
   - M11 edits `.claude/agents/sdd-coder.md` and its three twins. These are protected agent files:
     a sandboxed worker cannot edit them, so the edit is applied from the host, followed by
     `scripts/sdd/check_asset_sync.py --write`. Its task is `parallel: false`.
-  - M12 rewrites the three conventions copies, which review checkpoints hash. Its task is
-    `parallel: false` and runs after every other code task.
+  - M12 rewrites the three conventions copies, which review checkpoints hash, and the tracked
+    receipt. Run it alone (`parallel: false`) after M7–M9 and before M11.
 - **Cross-feature dependencies**: none. Spec 2 depends on this spec.
 
 ---
@@ -286,18 +295,18 @@ CLI: `parrot sdd install --regenerate-conventions`, `wikitoolkit standing index`
 | M1: standing models and store | R7 | `yaml` (PyYAML) — `packages/ai-parrot/pyproject.toml:58`; `_strip_frontmatter` shape — verified: `packages/ai-parrot/src/parrot/flows/conventions.py:31`. Nothing reads a note: Does NOT Exist `parrot.memory.standing` (query: `ls packages/ai-parrot/src/parrot/memory`) | G1; AC1, AC2 | 1 model, 1 parser, 1 store class | ~150 |
 | M2: index render | R7 | `StandingNote` (M1). Does NOT Exist `render_index` (query: `grep -rl render_index packages/ai-parrot/src/parrot`) | G1, G2; AC3 | 2 functions | ~35 |
 | M3: lint | R7 | `re` (stdlib). Does NOT Exist `StandingLintReport` (query: `grep -rl StandingLint packages/ai-parrot/src/parrot`) | G2; AC4, AC5, AC6 | 2 models, 1 function | ~130 |
-| M4: rule packs | R7 | `yaml` (PyYAML) — `packages/ai-parrot/pyproject.toml:58`; `importlib.resources.files` — verified: `packages/ai-parrot/src/parrot/flows/conventions.py:57`. Does NOT Exist `parrot/sdd/conventions/` (query: `ls packages/ai-parrot/src/parrot/sdd`) | G3; AC7, AC8 | 2 models, 2 functions, 4 pack files | ~110 |
+| M4: rule packs | R7 | `yaml` (PyYAML) — `packages/ai-parrot/pyproject.toml:58`; `importlib.resources.files` — verified: `packages/ai-parrot/src/parrot/flows/conventions.py:57`. Does NOT Exist `parrot/sdd/conventions/` (query: `ls packages/ai-parrot/src/parrot/sdd`) | G3; AC7, AC8, AC41 | 2 models, 2 functions, 4 pack files | ~110 |
 | M5: stack detection | R7 | `_read_pyproject` — verified: `packages/ai-parrot/src/parrot/sdd/installer.py:1615`; `_git_out` — verified: `packages/ai-parrot/src/parrot/sdd/installer.py:1225`; `tomllib`, `json` (stdlib). Does NOT Exist `detect_stack` (query: `grep -rl detect_stack packages/ai-parrot/src/parrot`) | G4; AC9, AC10 | 1 model, 1 function | ~150 |
-| M6: conventions render | R7 | `string.Template` (stdlib). Does NOT Exist `render_conventions` (query: `grep -rl render_conventions packages/ai-parrot/src/parrot`) | G5; AC11, AC12, AC13 | 1 function, 2 constants | ~110 |
-| M7: generation and ownership | R7 | `_sha256` — verified: `packages/ai-parrot/src/parrot/sdd/installer.py:281`; `_under` — verified: `packages/ai-parrot/src/parrot/sdd/installer.py:350`; `load_receipt` — verified: `packages/ai-parrot/src/parrot/sdd/installer.py:289`. Does NOT Exist a generated file state (query: `sed -n '143p;150,189p' packages/ai-parrot/src/parrot/sdd/installer.py`) | G5, G6, G11; AC14–AC19 | 1 model, 3 functions, installer call sites | ~210 |
+| M6: conventions render | R7 | `string.Template` (stdlib). Does NOT Exist `render_conventions` (query: `grep -rl render_conventions packages/ai-parrot/src/parrot`) | G5; AC11, AC12, AC13, AC41 | 1 function, 2 constants | ~110 |
+| M7: generation and ownership | R7 | `_sha256` — verified: `packages/ai-parrot/src/parrot/sdd/installer.py:281`; `_under` — verified: `packages/ai-parrot/src/parrot/sdd/installer.py:350`; `load_receipt` — verified: `packages/ai-parrot/src/parrot/sdd/installer.py:289`. Does NOT Exist a generated file state (query: `sed -n '143p;150,189p' packages/ai-parrot/src/parrot/sdd/installer.py`) | G2, G5, G6, G11; AC14–AC19, AC31, AC36–AC38 | 1 model, planning and application helpers, installer call sites | ~280 |
 | M8: file scoping | R7 | `load_project_conventions` — verified: `packages/ai-parrot/src/parrot/flows/conventions.py:61`; `parse_task_files` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/fidelity.py:207`; `re` (stdlib). Does NOT Exist a `files` parameter (query: `sed -n '61,65p' packages/ai-parrot/src/parrot/flows/conventions.py`) | G7; AC20, AC21, AC22 | 1 parameter, 2 private helpers, 1 helper, 4 call sites | ~75 |
 | M9: `wikitoolkit standing` | R7 | `LazyGroup` registration — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/cli.py:2750`; `parse_adr` — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/decisions/parser.py:252`; `discover_repo_files` — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/repo_scan.py:369`. Does NOT Exist a `standing` group (query: `grep -l standing packages/ai-parrot/src/parrot/knowledge/wiki/cli.py`) | G8; AC23, AC24, AC25 | 1 click group, 2 commands, 1 resolver | ~95 |
-| M10: extra targets setting | R6 | `SddConfig` — verified: `packages/ai-parrot/src/parrot/sdd/config.py:102` | G5; AC26 | 1 field, 1 validator | ~12 |
-| M11: protect `sdd/standing/` | R6 | `PROTECTED_SDD_PREFIXES` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/fidelity.py:24` | G9; AC27 | 1 tuple entry, 4 prose edits | ~1 |
-| M12: ai-parrot migration | R7 | the generator (M7) and the lint (M9). Does NOT Exist `sdd/standing/` (query: `ls sdd`) | G10; AC28–AC31 | notes and regenerated files; 1 test file | ~0 |
+| M10: extra targets setting | R6 | `SddConfig` — verified: `packages/ai-parrot/src/parrot/sdd/config.py:102` | G5; AC26, AC36 | 1 field, 1 validator | ~22 |
+| M11: protect `sdd/standing/` | R7 | `refuse_protected_write` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/protected_paths.py:27`, `_dirty_paths` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py:4786`. Does NOT Exist `STANDING_PREFIX` (query: `rg STANDING_PREFIX packages/ai-parrot/src/parrot/flows/dev_loop`) | G9; AC27, AC39 | shared prefix, write and delivery guards, 4 prose edits | ~45 |
+| M12: ai-parrot migration | R7 | the generator (M7) and the lint (M9). Does NOT Exist `sdd/standing/` (query: `ls sdd`) | G10; AC28–AC30, AC40, AC42 | notes, generated copies, receipt and migration tests | ~0 |
 | M13: documentation | R7 | Does NOT Exist `wiki/memory/standing-memory.md` (query: `ls wiki/memory wiki/sdd-tooling/sdd`) | AC32 | 2 wiki pages | ~0 |
 
-Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 11 · deferred 8 · est. new LOC ~1078
+Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 12 · deferred 8 · est. new LOC ~1202
 
 - This table is binding downstream. A task that needs a public symbol, a file or a dependency that
   is not here goes back to the spec; it is not added during implementation.
@@ -424,7 +433,9 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 
       `adr_status(decision_id)` returns the decision's source status or None when it does not
       exist; with `adr_status=None` the two ADR checks are skipped. With `tracked_files=None` the
-      stale-glob check is skipped. Overlap is |A ∩ B| / min(|A|, |B|) over lowercased word tokens
+      stale-glob check is skipped. Check index drift against render_index, including an empty
+      active set. Skip that check only if both notes directory and index are absent.
+      Overlap is |A ∩ B| / min(|A|, |B|) over lowercased word tokens
       of the two rules. Never raises on a bad note: it becomes an `invalid-note` finding.
       """
   ```
@@ -449,7 +460,9 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
   class RulePack(BaseModel):
       """One pack. `extra="forbid"`. Every note gets `source = f"pack:{name}@{version}"` and,
       when it declares none, the pack's `applies_to`. Every `$name` placeholder used by a note
-      must have a default in `params`; a pack that breaks this fails validation."""
+      must have a default in `params`. Validate both rule and body with string.Template
+      syntax, including `${name}`. Reject malformed placeholders. An escaped `$$` means a
+      literal dollar and needs no default."""
 
   def load_packs(user_dir: Path | None = USER_PACKS_DIR) -> tuple[list[RulePack], list[str]]:
       """Packaged packs (`importlib.resources.files("parrot.sdd.conventions") / "packs"`), then
@@ -468,6 +481,8 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
   `python` (signal `python`, `applies_to: ["**/*.py"]`, params `line_length`, `format_command`,
   `lint_command`, `test_command`), `cython` (signal `cython`), `rust-pyo3` (signals `rust`,
   `pyo3`), `svelte5-typescript` (signals `svelte5`, `typescript`).
+  In pack YAML write the literal runes as `$$state`, `$$derived`, `$$props` and `$$effect`,
+  and aliases as `$$lib` and `$$app` wherever they occur. Project notes use ordinary dollars.
 
 ### Module 5: Stack detection
 - **Path**: `packages/ai-parrot/src/parrot/sdd/conventions/detect.py`
@@ -535,7 +550,9 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
       A section whose notes all have a non-empty `applies_to` is preceded by SECTION_MARKER with
       the sorted union of their globs, comma-separated. Pack notes named by a project note's
       `overrides` are omitted. Pack text passes through `string.Template.safe_substitute` with
-      the pack's `params` overlaid by `profile.params`. Retired notes are omitted. Pure; same
+      the pack's `params` overlaid by `profile.params`. Substitute once in pack rules and bodies
+      only. Escaped dollars render as one literal dollar. Omit retired notes and sections left
+      empty by retirement or overrides. Return "" when no active rule remains. Pure; same
       inputs give byte-identical output.
 
       Raises:
@@ -548,7 +565,32 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
   modifies `packages/ai-parrot/src/parrot/sdd/installer.py`, `packages/ai-parrot/src/parrot/sdd/cli.py`
 - **Responsibility**: write the generated files, own them through the receipt, pre-fill the
   `sdd/CONVENTIONS.md` seed, extend the gap report.
-- **Depends on**: Modules 6, 10
+- **Depends on**: Modules 2, 3, 6, 9, 10
+- **Preflight and application** (same rules for normal install, dry-run and regeneration):
+  1. Validate M10 paths before any installer writes. Compare normalized paths and resolved
+     destinations against **all** manifest targets, including unselected hosts and seeds, the
+     built-in rule paths, `sdd/standing` and its descendants, Git metadata and other extras.
+     Reject collisions with `SddConfigError` naming the entry. Reject aliases through a parent
+     directory as well. A symlink or path escaping the root can never be written or removed.
+  2. Run `lint_store` on the full store, including parse failures, with **all** available pack
+     note ids, M9's ADR resolver and M5's tracked files. Use the same checks as CLI lint.
+     Report findings with code, note id or path, and message. Any error except `index-drift`
+     raises `ValueError` during planning and exits the CLI nonzero before assets, seeds,
+     projections or receipt change. Warnings are nonblocking. Never treat unreadable or
+     invalid inputs as an empty store. Only after validation select active notes for rendering.
+  3. Plan repair of a missing or stale `INDEX.md` from the validated notes. When the last note
+     is retired or deleted, refresh an existing index to the header plus newline. A repository
+     with no notes directory and no index needs no index or repair. A failed or oversized
+     render must never trigger retirement or update the index, pre-fill or generation hashes.
+  4. In the install loop handle conventions actions **before** `step.target in by_target`.
+     They belong exclusively to the M7 apply helper. Never pass them to `_apply_asset`,
+     which writes manifest bytes before its verb lookup. Share one private planning path
+     between `plan_install` and `install_sdd_integration`. Keep the validated rendered bytes,
+     expected target hashes and index content with the plan. Apply the validated plan once
+     before saving the receipt. Dry-run prints the same actions without applying them.
+     Recheck containment and ownership immediately before each mutation. Skip and warn if the
+     destination changed since planning. A seed created by this install can be pre-filled
+     if its bytes still equal the packaged seed. No flag bypasses validation or path protection.
 - **Interface Skeleton**:
   ```python
   # packages/ai-parrot/src/parrot/sdd/conventions/generate.py  (new)
@@ -556,34 +598,45 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 
   class GeneratedOutcome(BaseModel):
       target: str
-      action: Literal["generate", "skip-generated", "skip-empty", "skip-too-large"]
+      action: Literal["generate", "skip-generated", "skip-empty", "skip-too-large",
+                      "retire-generated", "refresh-index"]
       note: str = ""
 
   def conventions_targets(root: Path, hosts: Sequence[str]) -> list[str]:
       """`.agent/rules/codebase-conventions.md`; `.claude/rules/codebase-conventions.md` when
-      "claude" is in `hosts`; then `load_sdd_config(root).conventions_extra_targets`."""
+      "claude" is in `hosts`, then validated `load_sdd_config(root).conventions_extra_targets`.
+      Raise SddConfigError before writes for reserved or duplicate destinations."""
 
   def plan_conventions(root: Path, hosts: Sequence[str], receipt: dict[str, Any], *,
                        regenerate: bool = False, user_packs: Path | None = USER_PACKS_DIR,
                        ) -> tuple[str, list[RulePack], list[GeneratedOutcome], list[str]]:
       """Detect, select, render and classify every target without writing. Returns the rendered
-      text, the selected packs, one outcome per target and the warnings.
+      text, the selected packs, one outcome per rule target, any refresh-index step and
+      the warnings. Raise ValueError on blocking lint findings before classifying targets.
 
-      A target is `generate` when it is missing, when its sha256 equals
+      For a valid non-empty render a target is `generate` when it is missing, when its sha256 equals
       `receipt["generated"][target]`, or when `regenerate` is true; otherwise `skip-generated`
-      with a note saying whether it was edited or hand-written. An empty render gives
-      `skip-empty` for every target; `ConventionsTooLarge` gives `skip-too-large`.
-      A target that is a symlink or resolves outside `root` is `skip-generated`."""
+      with a note saying whether it was edited or hand-written. For an empty render, a
+      missing target is `skip-empty`, an unchanged owned target is `retire-generated`,
+      and an edited or unrecorded target is `skip-generated` with a warning even under
+      regeneration. `ConventionsTooLarge` gives `skip-too-large` and no projection writes.
+      A symlink or outside-root target is always skipped unless already rejected as a
+      collision. Apply the same path safety checks to the index and pre-fill."""
 
   def generate_conventions(root: Path, hosts: Sequence[str], receipt: dict[str, Any], *,
                            regenerate: bool = False, user_packs: Path | None = USER_PACKS_DIR,
                            ) -> list[str]:
-      """Apply `plan_conventions`: write each `generate` target, record its sha256 under
-      `receipt["generated"]` and the selected packs under `receipt["packs"]`
-      (`{name: {"version": int, "origin": "package" | "user"}}`), refresh `sdd/standing/INDEX.md`
-      when project notes exist, and pre-fill `sdd/CONVENTIONS.md` (see `prefill_seed`). Mutates
-      `receipt`; the caller saves it. Returns one human-readable line per outcome and warning,
-      `warning: <target> — <note>` for a skipped file. Never raises on a per-target failure."""
+      """Plan and apply for standalone calls. The installer uses the same private apply
+      helper on its existing plan. Record sha256 under `receipt["generated"][target]` only
+      after writing the target. For `retire-generated`, remove only the unchanged owned rule
+      file and forget its hash after successful removal. Clear a stale hash for an already
+      missing `skip-empty` target. Never remove notes, the index, seeds or unselected targets.
+      Preserve hashes on edits and failed writes. Refresh the index as planned. Always derive
+      the pre-fill from the packaged seed and track its hash separately in `generated`.
+      Update `receipt["packs"]` ({name: {"version": int, "origin": "package" | "user"}})
+      only after the selected rules are current, clearing it on successful retirement.
+      The caller saves the receipt. Return one line per outcome and warning. Report per-target
+      failures as `warning: <target> — <note>` without claiming success."""
 
   def prefill_seed(seed_text: str, profile: StackProfile) -> str:
       """Return the seed with one detected line added under "Package manager and environment"
@@ -592,7 +645,7 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
       hash recorded for the previous pre-fill."""
 
   # packages/ai-parrot/src/parrot/sdd/installer.py  (modifies)
-  PlanAction = Literal[..., "generate", "skip-generated"]            # verified: installer.py:150
+  # Extend PlanAction with all six GeneratedOutcome actions.          # verified: installer.py:150
   def _empty_receipt() -> dict[str, Any]: ...                        # verified: installer.py:285 — adds "generated": {}, "packs": {}
   def load_receipt(root: Path) -> dict[str, Any]: ...                # verified: installer.py:289 — keeps "generated" and "packs"
   def plan_install(root: Path, hosts: Sequence[str], *, keep_edits: bool = False, ...,
@@ -647,7 +700,7 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 - **Path**: `packages/ai-parrot/src/parrot/memory/standing/cli.py`;
   modifies `packages/ai-parrot/src/parrot/knowledge/wiki/cli.py`
 - **Responsibility**: the two commands and the ADR resolver.
-- **Depends on**: Modules 1, 2, 3, 4
+- **Depends on**: Modules 1, 2, 3, 4, 5
 - **Interface Skeleton**:
   ```python
   # packages/ai-parrot/src/parrot/memory/standing/cli.py  (new)
@@ -659,8 +712,10 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
   @click.option("--path", "path_", type=click.Path(file_okay=False), default=".")
   @click.option("--check", is_flag=True)
   def index_cmd(path_: str, check: bool) -> None:
-      """Write `sdd/standing/INDEX.md`. With `--check`, write nothing and exit 1 when the file
-      differs from the render."""
+      """Write `sdd/standing/INDEX.md`. Validate source notes as in M7 before writing and refuse
+      unsafe paths. With `--check`, write nothing and exit 1 on drift. A missing notes
+      directory and missing index together are clean. A remaining index must reflect zero
+      active notes after retirement or deletion."""
 
   @standing.command("lint")
   @click.option("--path", "path_", type=click.Path(file_okay=False), default=".")
@@ -689,22 +744,48 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
   class SddConfig(BaseModel):                                          # verified: config.py:102
       #: FEAT-1104 — more copies of the generated conventions file, repository-relative.
       conventions_extra_targets: list[str] = Field(default_factory=list)
-      # validator: every entry is relative, has no ".." part and ends with ".md";
-      # a violation raises, as `skill_directories` does (config.py:38).
+      # Require normalized repository-relative POSIX .md paths. Reject absolute paths,
+      # backslashes, empty, "." or ".." segments, duplicates, Git metadata, standing paths
+      # and either built-in rule path. Raise as `skill_directories` does (config.py:38).
+      # M7 checks the manifest and resolved aliases with the repository root available.
   ```
 
 ### Module 11: Protect `sdd/standing/`
-- **Path**: modifies `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/fidelity.py`,
+- **Path**: modifies `packages/ai-parrot/src/parrot/flows/dev_loop/protected_paths.py`,
+  `packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/llm.py`,
+  `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/fidelity.py`,
+  `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py`,
+  `packages/ai-parrot/src/parrot/sdd/scripts/acceptance_actions.py`,
   `.claude/agents/sdd-coder.md`, `.agents/agents/sdd-coder/agent.md`,
   `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-coder.md`,
   `packages/ai-parrot/src/parrot/sdd/_assets/agents/agents/sdd-coder/agent.md`
-- **Responsibility**: a coder can neither write nor stage a file under `sdd/standing/`.
+- **Responsibility**: enforce G9 at the file-tool, task declaration, staging and merge boundaries.
 - **Depends on**: Module 12 (lands after the migration)
 - **Interface Skeleton**:
   ```python
-  # packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/fidelity.py  (modifies)
-  PROTECTED_SDD_PREFIXES: tuple[str, ...] = ("sdd/tasks/", "sdd/ledger/", "sdd/standing/")   # verified: fidelity.py:24
+  # flows/dev_loop/protected_paths.py (stdlib-only)
+  STANDING_PREFIX: str = "sdd/standing/"
+
+  def refuse_protected_write(cwd: Path, path: Path) -> None:
+      """Raise ValueError before mutation for standing paths or protected agent config.
+      Check both the repository-relative path and its resolved destination, including
+      aliases and the directory itself. Retain the current checks for agent config."""
+
+  # flows/dev_loop/sdd_coder/fidelity.py (imports STANDING_PREFIX from protected_paths)
+  PROTECTED_SDD_PREFIXES: tuple[str, ...] = ("sdd/tasks/", "sdd/ledger/", STANDING_PREFIX)
   ```
+  - Keep `protected_paths.py` independent of the engine. Use the same prefix when validating
+    task packets in `acceptance_actions.py`. Reject the directory itself as well as descendants.
+  - `write_file` and `edit_file` already call the guard. Validate all patch paths before
+    `git apply`, including both rename/copy endpoints and quoted paths. Reject ambiguous paths.
+    A rejected multi-file patch must leave every file untouched.
+  - In `_commit_declared_changes` reject dirty standing paths before staging anything. Use
+    `_dirty_paths` for both sides of moves. In `_consolidate_inner`, include protected SDD
+    sources hidden by rename detection alongside protected agent paths in `moved_away`.
+    Use NUL-delimited `--no-renames` output and fail closed on a failed diff. A native seat
+    can change its own checkout outside the file tools. Reject that delivery before merge
+    even if the destination alone is declared.
+
   Cardinal rule 6 of `sdd-coder.md` and the three later mentions of the prefix pair name
   `sdd/standing/` as well. The packaged twins are refreshed with
   `scripts/sdd/check_asset_sync.py --write`.
@@ -713,7 +794,8 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 - **Path**: `sdd/standing/notes/` (one `<id>.md` per note), `sdd/standing/INDEX.md`, `sdd/config.json`,
   `.agent/rules/codebase-conventions.md`, `.claude/rules/codebase-conventions.md`,
   `packages/ai-parrot/src/parrot/flows/_rules_data/codebase-conventions.md`, `ruff.toml` (comment),
-  `packages/ai-parrot/tests/sdd/test_conventions_migration.py`
+  `sdd/.sdd-installed.json`, `packages/ai-parrot/tests/sdd/test_conventions_migration.py`,
+  `packages/ai-parrot/tests/flows/test_conventions.py`
 - **Responsibility**: move this repository onto the generator.
 - **Depends on**: Modules 7, 8, 9
 - **Content contract** (no code):
@@ -729,7 +811,17 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
     `applies_to`; the generic lines stay in the packs.
   - A note that restates an accepted ADR under `docs/decisions/` carries `source: adr:<id>`.
   - `sdd/config.json` gains `conventions_extra_targets` with the package copy path.
-  - The three copies are regenerated with `parrot sdd install --regenerate-conventions`.
+  - Generate all three copies in an isolated checkout with the Claude host selected,
+    packaged packs only and `parrot sdd install --regenerate-conventions`. Keep unrelated
+    installer changes out of the migration. Commit the three copies and the matching
+    `sdd/.sdd-installed.json` entries together. Merge only the three `generated` hashes and
+    the selected `packs` metadata into the existing receipt. Preserve all unrelated keys.
+  - In a fresh checkout verify the three hashes against disk. Change one active project
+    note, regenerate without the flag and check that all three copies and their hashes
+    refresh together. A further unchanged install must be byte-identical.
+  - Update `test_conventions_without_cwd_use_package_copy` for the generated title
+    `# Codebase conventions` and a repository-specific fingerprint (e.g. `navigator-api`).
+    Keep the missing-rule neutral fallback and three-way byte parity assertions.
   - `test_conventions_migration.py` holds one short fingerprint per bullet and table row of the
     pre-migration file, and a `RETIRED` list with the three import rows.
 
@@ -765,6 +857,7 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 | `test_load_packs_user_pack_added_and_same_name_replaces` | M4 | new name added; same name replaces the packaged pack, with a warning and `origin == "user"` |
 | `test_load_packs_invalid_user_pack_skipped` | M4 | bad YAML and bad schema give warnings, no raise; the packaged pack of that name stays |
 | `test_pack_placeholder_without_default_fails` | M4 | `$x` with no param default fails validation |
+| `test_pack_escaped_dollars` | M4, M6 | `$$state`, `$$derived`, `$$props`, `$$effect`, `$$lib` and `$$app` survive as single-dollar literals in rules and bodies alongside a real parameter. Project note dollars stay unchanged |
 | `test_select_packs_by_signals_and_files` | M4 | all signals required; `any_files` needs one match |
 | `test_detect_python_uv_workspace` | M5 | signals, `line_length` from `[tool.black]`, roots |
 | `test_detect_ruff_toml_line_length_and_lint` | M5 | values read from a root `ruff.toml` |
@@ -786,6 +879,9 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 | `test_generate_regenerate_flag_overwrites` | M7 | both cases replaced |
 | `test_generate_refuses_symlink_and_outside_root` | M7 | nothing written through either |
 | `test_generate_nothing_detected_writes_nothing` | M7 | `skip-empty`; neutral block still served |
+| `test_retire_preserves_unowned_and_edited_files` | M7 | empty render preserves edits, foreign targets, aliases and unselected targets even with regeneration |
+| `test_invalid_or_oversized_is_not_empty` | M7 | failed validation or budget overflow cannot retire rules or advance generated hashes |
+| `test_generation_rechecks_ownership` | M7 | a target changed after planning survives apply with a warning |
 | `test_load_receipt_keeps_generated_and_packs` | M7 | round trip through `_save_receipt` |
 | `test_gap_reports_stack_drift` | M7 | new pack detected after an install → third cause |
 | `test_prefill_seed_only_while_unedited` | M7 | seed filled; edited file untouched; own pre-fill refreshed |
@@ -797,8 +893,12 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 | `test_task_files_for_brief_failures_return_empty` | M8 | no `task_file`, empty `cwd`, traversal, unreadable |
 | `test_standing_index_writes_and_checks` | M9 | writes; `--check` exits 1 on drift |
 | `test_standing_lint_exit_codes_and_json` | M9 | 0 clean, 1 with an error finding |
+| `test_standing_file_tools_refuse_mutation` | M11 | write, edit and multi-file patch fail before mutation for direct, aliased and renamed standing paths. An ordinary file remains writable |
+| `test_standing_task_packet_refused` | M11 | reject lexical and resolved protected paths even when declared |
+| `test_conventions_without_cwd_use_package_copy` | M12 | generated title and ai-parrot fingerprint, no section markers |
 | `test_migration_keeps_every_rule` | M12 | every fingerprint of the pre-migration file is in the regenerated file, or in `RETIRED` |
 | `test_adr_status_resolver_reads_decision_files` | M9 | accepted and proposed ADR fixtures |
+| `parrot sdd techwiki check --spec sdd/specs/memory-design-standing.spec.md` | M13 | verify both required documentation pages with the existing checker |
 
 ### Integration Tests
 
@@ -811,6 +911,13 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 | `test_codex_prompt_scopes_conventions_by_task_files` | the codex prompt for a Svelte task has no Cython section |
 | `test_repository_store_lints_clean` | this repository's `sdd/standing/` passes `lint_store` with no error |
 | `test_extra_targets_reject_absolute_and_parent` | `conventions_extra_targets` rejects an absolute path and a parent segment |
+| `test_extra_targets_reject_reserved_paths` | loading the repository config rejects duplicates, non-normalized paths, built-in copies, Git metadata and standing paths |
+| `test_install_rejects_target_collisions_before_writes` | edited `sdd/CONVENTIONS.md`, `sdd/WORKFLOW.md`, an unselected host asset and resolved aliases fail before writes in dry-run, normal and forced regeneration. No generated action reaches `_apply_asset` |
+| `test_install_lints_before_writing` | invalid YAML, both caps, near-duplicate, unknown override or missing/unaccepted ADR fail with diagnostics and byte-identical assets, rules, index, seed and receipt. Repeat with dry-run and regeneration |
+| `test_install_repairs_only_index_drift` | missing or stale index and stale-glob warning permit valid generation. Dry-run only previews repair. CLI lint reports drift until repaired |
+| `test_install_retires_last_rule` | retire or delete the only note without a selected pack. Preview, apply, verify neutral prompt, header-only index and removed hashes, then reinstall idempotently |
+| `test_standing_protected_through_delivery` | declared standing edits never stage. Committed renames into or out of standing fail consolidation, including a declared destination and an undeclared source |
+| `test_migration_refreshes_from_clean_checkout` | committed receipt matches all three copies. A note change refreshes them without force and preserves unrelated receipt data |
 | `test_standing_note_is_wiki_relevant` | `is_wiki_relevant("sdd/standing/notes/x.md", ...)` is true |
 
 ### Validation Contract
@@ -827,10 +934,13 @@ tests:
 - packages/ai-parrot/tests/sdd/test_conventions_migration.py
 - packages/ai-parrot/tests/sdd/test_installer.py
 - packages/ai-parrot/tests/sdd/test_config.py
+- packages/ai-parrot/tests/sdd/test_acceptance_actions.py
 - packages/ai-parrot/tests/self_/test_doctor_sdd.py
 - packages/ai-parrot/tests/flows/test_conventions.py
 - packages/ai-parrot/tests/flows/dev_loop/test_rules_parity.py
 - packages/ai-parrot/tests/flows/dev_loop/test_prompt_builders_conventions.py
+- packages/ai-parrot/tests/flows/dev_loop/test_llm_code_dispatcher.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_fidelity.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_review_checkpoint.py
 - tests/sdd_scripts/test_check_asset_sync.py
@@ -869,19 +979,19 @@ def user_packs(tmp_path):
 - [ ] **AC11** `render_conventions` gives byte-identical output for the same inputs, with project sections before pack sections.
 - [ ] **AC12** A section whose notes all declare `applies_to` is preceded by one marker line carrying their globs; any other section has none.
 - [ ] **AC13** A render longer than 8,000 bytes is refused and no target is written.
-- [ ] **AC14** `parrot sdd install` in a repository with a detected stack writes `.agent/rules/codebase-conventions.md`, and `.claude/rules/codebase-conventions.md` with identical bytes when the `claude` host is selected.
+- [ ] **AC14** On a fresh install with a valid non-empty render, `parrot sdd install` writes `.agent/rules/codebase-conventions.md`, and `.claude/rules/codebase-conventions.md` with identical bytes when the `claude` host is selected.
 - [ ] **AC15** A generated file whose bytes differ from the hash in the receipt is left unchanged and the install prints a warning naming it.
 - [ ] **AC16** A conventions file the installer never recorded is left unchanged and the install prints a warning naming it.
-- [ ] **AC17** `--regenerate-conventions` replaces an edited or hand-written conventions file.
+- [ ] **AC17** `--regenerate-conventions` replaces an edited or hand-written conventions file only with a valid non-empty render at a safe target.
 - [ ] **AC18** Two consecutive installs on an unchanged repository leave the generated files and the receipt byte-identical.
 - [ ] **AC19** After a new stack appears in the repository, `project_conventions_gaps` reports that the detected stack differs from the generated conventions.
 - [ ] **AC20** `load_project_conventions` never returns a marker line.
 - [ ] **AC21** With `files` set, a marked section whose globs match none of the files is absent from the result, and every unmarked section is present.
 - [ ] **AC22** The codex, llm, google_coding and google_antigravity prompts for a task carry only the sections that apply to the files listed in its task file; with no readable task file they carry every section.
-- [ ] **AC23** `wikitoolkit standing index` writes `sdd/standing/INDEX.md`; with `--check` it writes nothing and exits 1 on drift.
+- [ ] **AC23** `wikitoolkit standing index` refreshes `sdd/standing/INDEX.md` from valid sources. With `--check` it writes nothing and exits 1 on drift. With neither notes directory nor index, it exits 0 without creating files.
 - [ ] **AC24** `wikitoolkit standing lint` exits 0 on a clean store and 1 when a finding is an error.
 - [ ] **AC25** A tracked note under `sdd/standing/notes/` is wiki-relevant, so `wikitoolkit build` ingests it.
-- [ ] **AC26** `conventions_extra_targets` accepts repository-relative `.md` paths and rejects an absolute path or one with a parent segment.
+- [ ] **AC26** `conventions_extra_targets` accepts distinct, normalized repository-relative `.md` paths outside reserved locations and rejects absolute paths and parent segments.
 - [ ] **AC27** `is_protected_sdd_path("sdd/standing/notes/x.md")` is true, and cardinal rule 6 of `sdd-coder.md` and its three twins names `sdd/standing/`.
 - [ ] **AC28** In this repository the three copies of `codebase-conventions.md` are generated, byte-identical and at most 8,000 bytes.
 - [ ] **AC29** Every bullet and table row of the pre-migration conventions file is present in the regenerated file, except the three import rows of "Forbidden", which are listed as retired.
@@ -891,6 +1001,13 @@ def user_packs(tmp_path):
 - [ ] **AC33** Every test file in the Validation Contract passes.
 - [ ] **AC34** `load_project_conventions(cwd)` and `load_project_conventions(None)` called without `files` keep their signature and return every section, and `install_sdd_integration` called without the new argument keeps the `keep_edits` behaviour for packaged assets.
 - [ ] **AC35** No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies (the §3 Necessity Ladder holds).
+- [ ] **AC36** Install and dry-run reject reserved or duplicate destinations, including manifest seeds and resolved aliases, before any write, even with regeneration. No conventions action reaches `_apply_asset`.
+- [ ] **AC37** Install and dry-run report all source lint errors and exit nonzero without changing files or receipt. Index drift alone is repairable, warnings are nonblocking, and dry-run never repairs anything.
+- [ ] **AC38** After the last rule disappears, install retires only unchanged, owned, selected rules, clears their hashes and refreshes any existing index to header-only. Edited and foreign targets survive. With no remaining repository rule the loader serves the neutral block.
+- [ ] **AC39** Coder write, edit and patch tools reject direct and aliased standing paths before mutation. Task packets, staging and consolidation reject protected changes, including both sides of renames, even when declared.
+- [ ] **AC40** The tracked receipt matches all three migrated copies and records the selected packs. In a fresh checkout a changed note refreshes all copies and hashes without regeneration flags and preserves unrelated receipt entries.
+- [ ] **AC41** Pack rules and bodies render escaped Svelte runes and aliases with one dollar sign, substitute real parameters exactly once and leave project notes untouched.
+- [ ] **AC42** The package fallback includes `# Codebase conventions` and an ai-parrot-specific rule. A checkout without a local rule still receives the neutral block.
 
 ---
 
@@ -995,7 +1112,10 @@ def discover_repo_files(root, suffixes=None, exclude_dirs=None, use_git=True) ->
 
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
-| `generate_conventions` | `install_sdd_integration` | one call before `_save_receipt(root, receipt)` | `P/sdd/installer.py:1961` |
+| M7 apply helper | `install_sdd_integration` | consume validated plan before `_save_receipt(root, receipt)` | `P/sdd/installer.py:1961` |
+| `lint_store` and M9 resolver | M7 preflight | abort on invalid sources before the dispatch loop | `P/sdd/installer.py:1919` |
+| `GeneratedOutcome` | install loop | separate conventions actions before manifest lookup | `P/sdd/installer.py:1935` |
+| `STANDING_PREFIX` | file tools and engine | guard mutations and check protected rename sources | `P/flows/dev_loop/protected_paths.py:27`, `P/flows/dev_loop/sdd_coder/engine.py:5370` |
 | `plan_conventions` | `plan_install` | appended steps | `P/sdd/installer.py:1174` |
 | stack-drift cause | `project_conventions_gaps` | one more entry in `causes` | `P/sdd/installer.py:1730` |
 | `files=` | `_build_codex_prompt` | keyword argument | `P/flows/dev_loop/dispatchers/codex.py:652` |
@@ -1018,6 +1138,7 @@ In the four dispatchers `brief` is typed `BaseModel`, not `TaskScopedBrief`; rea
 - ~~a manifest entry for `codebase-conventions.md`~~ — a test asserts there is none; do not add one.
 - ~~a "generated" `FileState`~~, ~~`generate` / `skip-generated` plan actions~~, ~~receipt keys `generated` / `packs`~~.
 - ~~`SddConfig.conventions_extra_targets`~~.
+- ~~`STANDING_PREFIX`~~ — the write guard covers agent configuration only. The engine's rename-source check also only covers agent configuration.
 - ~~a `standing` group in `wikitoolkit`~~.
 - ~~`wiki/memory/standing-memory.md`~~, ~~`wiki/sdd-tooling/sdd/generated-conventions.md`~~.
 - ~~`pathlib.PurePath.full_match`~~ — Python 3.13 only; the floor is 3.11.5 (`packages/ai-parrot/pyproject.toml:18`).
@@ -1027,7 +1148,7 @@ In the four dispatchers `brief` is typed `BaseModel`, not `TaskScopedBrief`; rea
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: `03f40cfe5f` (the cited files are unchanged since `1d02966a6d`, where the lines were read).
+Review additions verified against `dc6974173c`. Original anchors were recorded at `03f40cfe5f`.
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
@@ -1053,26 +1174,37 @@ Verified against: `03f40cfe5f` (the cited files are unchanged since `1d02966a6d`
 | `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | `def plan_install(` | `installer.py:1139` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | `    plan.append(PlannedAction(action="gitignore", target=".gitignore"))` | `installer.py:1174` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | `def project_conventions_gaps(root: Path) -> tuple[str, str] \| None:` | `installer.py:1730` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | `def install_sdd_integration(` | `installer.py:1846` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | `    plan = plan_install(` | `installer.py:1919` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | `        if step.target in by_target:` | `installer.py:1935` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/installer.py` | MODIFY | `    _save_receipt(root, receipt)` followed by `    actions.append(f"{RECEIPT_PATH} — written; commit it with the installed files` | `installer.py:1961` | 3 |
 | `packages/ai-parrot/src/parrot/sdd/cli.py` | MODIFY | `@_keep_edits_option` followed by `@click.option("--force",` | `cli.py:79` | 2 |
 | `packages/ai-parrot/src/parrot/sdd/config.py` | MODIFY | `class SddConfig(BaseModel):` | `config.py:102` | 1 |
 | `packages/ai-parrot/src/parrot/flows/conventions.py` | MODIFY | `def load_project_conventions(` | `conventions.py:61` | 1 |
 | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/fidelity.py` | MODIFY | `PROTECTED_SDD_PREFIXES: tuple[str, ...] = ("sdd/tasks/", "sdd/ledger/")` | `fidelity.py:24` | 1 |
 | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/fidelity.py` | MODIFY | `def parse_task_files(task_md: str) -> List[str]:` | `fidelity.py:207` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/protected_paths.py` | MODIFY | `def refuse_protected_write(cwd: Path, path: Path) -> None:` | `protected_paths.py:27` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/llm.py` | MODIFY | `    def _validate_patch_paths(self, cwd: str, patch: str) -> None:` | `llm.py:2254` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py` | MODIFY | `    def _dirty_paths(porcelain_z: str) -> List[str]:` (reuse for the staging check below) | `engine.py:4786` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py` | MODIFY | `        dirty = self._dirty_paths(status)` followed by `declared = {p for p in expected if not is_protected_sdd_path(p) and not is_protected_agent_config(p)}` in `_commit_declared_changes` | `engine.py:4944` | 2 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py` | MODIFY | `        moved_away = [p for p in sides.splitlines() if is_protected_agent_config(p) and p not in changed]` | `engine.py:5370` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/scripts/acceptance_actions.py` | MODIFY | `            if is_protected_agent_config(candidate) or candidate.startswith((".git/", "sdd/tasks/", "sdd/ledger/")):` | `acceptance_actions.py:327` | 1 |
 | `packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/codex.py` | MODIFY | `        conventions = load_project_conventions(cwd or None)` | `codex.py:652` | 1 |
 | `packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/llm.py` | MODIFY | `load_project_conventions(cwd or None)` | `llm.py:1161` | 1 |
 | `packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/google_antigravity.py` | MODIFY | `load_project_conventions(cwd or None)` | `google_antigravity.py:137` | 1 |
 | `packages/ai-parrot/src/parrot/flows/dev_loop/dispatchers/google_coding.py` | MODIFY | `        conventions = load_project_conventions(cwd or None)` | `google_coding.py:596` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/wiki/cli.py` | MODIFY | `wiki.add_command(` inside the `LazyGroup(name="standup",` block | `cli.py:2750` | 7 |
 | `.claude/agents/sdd-coder.md` | MODIFY | ``6. **YOU NEVER TOUCH `sdd/tasks/` OR `sdd/ledger/`.**`` | `sdd-coder.md:77` | 1 |
-| `.agents/agents/sdd-coder/agent.md` | MODIFY | same rule-6 line | (unverified — check before use) | — |
+| `.agents/agents/sdd-coder/agent.md` | MODIFY | same rule-6 line | `agent.md:49` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-coder.md` | MODIFY | regenerated by `check_asset_sync.py --write` | — | — |
 | `packages/ai-parrot/src/parrot/sdd/_assets/agents/agents/sdd-coder/agent.md` | MODIFY | regenerated by `check_asset_sync.py --write` | — | — |
 | `.agent/rules/codebase-conventions.md` | MODIFY | whole file, regenerated | `codebase-conventions.md:1` | — |
 | `.claude/rules/codebase-conventions.md` | MODIFY | whole file, regenerated | `codebase-conventions.md:1` | — |
 | `packages/ai-parrot/src/parrot/flows/_rules_data/codebase-conventions.md` | MODIFY | whole file, regenerated | `codebase-conventions.md:1` | — |
 | `ruff.toml` | MODIFY | `[lint.flake8-tidy-imports.banned-api]` (the comment two lines above it) | `ruff.toml:125` | 1 |
-| `sdd/config.json` | MODIFY | `"fix_max_workers": 5,` | (unverified — check before use) | — |
+| `sdd/config.json` | MODIFY | `"fix_max_workers": 5,` | `config.json:17` | 1 |
+| `sdd/.sdd-installed.json` | MODIFY | `  "schema_version": 1,` (retain schema, add generated hashes and packs) | `.sdd-installed.json:100` | 1 |
+| `packages/ai-parrot/tests/flows/test_conventions.py` | MODIFY | `    assert "AI-Parrot codebase conventions" in load_project_conventions(None)` | `test_conventions.py:45` | 1 |
 | `sdd/standing/notes/` (one file per note) | CREATE | — | — | — |
 | `sdd/standing/INDEX.md` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/sdd/test_conventions_migration.py` | CREATE | — | — | — |
@@ -1081,7 +1213,9 @@ Verified against: `03f40cfe5f` (the cited files are unchanged since `1d02966a6d`
 
 - `.claude/agents/sdd-coder.md` repeats the prefix pair at lines 200, 224 and 239; those three
   mentions change with rule 6.
-- New test files are listed in the §4 Validation Contract.
+- The §4 Validation Contract includes all test files in scope. M11 extends the existing
+  `test_fidelity.py`, `test_llm_code_dispatcher.py`, `test_engine_plan_merge.py` and
+  `test_acceptance_actions.py` suites for AC27 and AC39.
 
 ---
 
@@ -1091,8 +1225,9 @@ Verified against: `03f40cfe5f` (the cited files are unchanged since `1d02966a6d`
 
 - `P/flows/conventions.py` stays a stdlib-only leaf. It imports nothing from `parrot.memory`,
   `parrot.sdd` or `parrot.flows.dev_loop`; the marker format is its only link to the generator.
-- `parrot.memory.standing` imports Pydantic, PyYAML and the standard library. Its `cli.py` is the
-  only file that may import `click` and `parrot.knowledge.wiki`, and it does so inside functions.
+- The standing store, models, render and lint use only Pydantic, PyYAML and the standard library.
+  Only the lazy CLI module imports `click` for decorators. Import wiki and pack helpers inside
+  functions. The resolver can be called without opening a wiki store or importing the installer.
   `parrot/memory/__init__.py` resolves names lazily, so importing the subpackage stays light.
 - New installer logic lives in `parrot/sdd/conventions/`; `installer.py` gains call sites only.
 - Refuse a symlinked target or one resolving outside the repository root, as `_apply_asset` does
@@ -1105,7 +1240,7 @@ Verified against: `03f40cfe5f` (the cited files are unchanged since `1d02966a6d`
 ### Known Risks / Gotchas
 
 - **`installer.py` is the most contended file in the repository** (30 commits in eight weeks).
-  M7 touches it at six anchored sites and nowhere else; land it early and re-check the anchors.
+  Recheck the M7 planning, dispatch and receipt anchors before editing.
 - **Tests that pin today's behaviour.** `test_install_prints_project_conventions_note`
   (`T/sdd/test_installer.py:1159`) and the three `test_project_conventions_gaps_*` tests assert
   "report, do not write". In an empty repository nothing is detected, so they should still pass;
@@ -1119,7 +1254,7 @@ Verified against: `03f40cfe5f` (the cited files are unchanged since `1d02966a6d`
 - **The index cap may bite on day one.** About 28 project notes at up to 160 characters each is
   close to 800 tokens. Lint failing here is the intended outcome, resolved by merging notes.
 - **Checkpoint drift.** `checkpoint.py` hashes the conventions copies. The migration task
-  regenerates them, so it runs last and alone; a feature already in flight on another branch sees
+  regenerates them alone before M11. A feature already in flight on another branch sees
   drift when it rebases.
 - **User packs make output machine-dependent.** Two operators with different
   `~/.parrot/rules/packs/` generate different files, and a user pack can replace a shipped pack
@@ -1156,9 +1291,29 @@ Verified against: `03f40cfe5f` (the cited files are unchanged since `1d02966a6d`
 
 ---
 
+## Decisions
+
+```yaml
+schema_version: 1
+document_id: memory-design-standing
+entries:
+  - id: conventions-ownership
+    statement: The installer must validate standing sources and reserve manifest destinations before writing, and may retire only unchanged rule files whose hashes match the receipt.
+    relation: constrains
+    about: [memory, config]
+    targets: [file:packages/ai-parrot/src/parrot/sdd/installer.py, file:packages/ai-parrot/src/parrot/sdd/config.py]
+    rationale: A generated action routed to the asset writer can overwrite a team seed, and an invalid source must never look like retirement.
+  - id: standing-write-protection
+    statement: Coder file tools must refuse standing mutations before writing and the engine must reject protected changes on either side of a rename.
+    relation: requires
+    about: [flows, memory]
+    targets: [file:packages/ai-parrot/src/parrot/flows/dev_loop/protected_paths.py, file:packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py]
+    rationale: A final path check alone misses local mutations and the deleted source of a move.
+```
+
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:51eef47476c5208f2cfc0f103e37d4afb7ea5a49e80c3d2bdbd18279549ebc4b evaluation_digest=sha256:e98d52930573658392e67a8fbc912a3b536b8153ddaa87dfd6615aa8cdd40a6d rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:1c40a34afc6a39044aa598240a2ae66bb6cb2fba6210319ac1ddf76a59379e8a evaluation_digest=sha256:97932add4702ac7275e348011edd73fda91ec53bca69099da8f965957cc7456b rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1166,12 +1321,12 @@ Findings:
 - none
 
 Diagnostics:
-- `SPEC_BLOCK_MISSING`; path: /tmp/claude-1000/s/373252195974/scratchpad/dev-clone/sdd/specs/memory-design-standing.spec.md; message: no fenced yaml block under '## Decisions'
+- none
 
 Coverage:
 - Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
 - Unmapped tags: conventions, sdd-coder, sdd-installer, standing-memory
-- Targets resolved: 0/0
+- Targets resolved: 4/4
 - Impact complete: true
 - Inventory complete: true
 - Omitted ids: not recorded
@@ -1195,8 +1350,8 @@ Coverage:
       "skills",
       "tools"
     ],
-    "targets_resolved": 0,
-    "targets_total": 0,
+    "targets_resolved": 4,
+    "targets_total": 4,
     "unmapped_tags": [
       "conventions",
       "sdd-coder",
@@ -1204,18 +1359,11 @@ Coverage:
       "standing-memory"
     ]
   },
-  "diagnostics": [
-    {
-      "code": "SPEC_BLOCK_MISSING",
-      "decision_id": null,
-      "message": "no fenced yaml block under '## Decisions'",
-      "path": "/tmp/claude-1000/s/373252195974/scratchpad/dev-clone/sdd/specs/memory-design-standing.spec.md"
-    }
-  ],
-  "evaluation_digest": "sha256:e98d52930573658392e67a8fbc912a3b536b8153ddaa87dfd6615aa8cdd40a6d",
+  "diagnostics": [],
+  "evaluation_digest": "sha256:97932add4702ac7275e348011edd73fda91ec53bca69099da8f965957cc7456b",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:51eef47476c5208f2cfc0f103e37d4afb7ea5a49e80c3d2bdbd18279549ebc4b",
+  "input_digest": "sha256:1c40a34afc6a39044aa598240a2ae66bb6cb2fba6210319ac1ddf76a59379e8a",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1231,7 +1379,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:b11fe8e33d80455017c18de7c66615b790b28eae29c88d3cc6defc398db393fb",
+    "structural_revision": "sha256:e492d5915bdbfdc01bf8e8e8f6694dc2bc1d85bed5ecb88387941f6169952809",
     "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
   },
   "status": "pass"
@@ -1254,7 +1402,7 @@ Coverage:
 - [x] **Can the package copy be retired?** — *Resolved in proposal*: no. It is listed in `conventions_extra_targets` and generated with the others (M10, M12).
 - [x] **Is there a parity test today?** — *Resolved by evidence*: yes, `T/flows/dev_loop/test_rules_parity.py` is tracked and pins three-way byte parity and the 8,000-byte budget. The proposal's claim C18 said otherwise and is wrong. This spec keeps the test green.
 - [x] **Where do the packaged packs live?** — *Resolved by the owner (2026-12-31)*: `parrot/sdd/conventions/packs/<name>.yaml`, not `sdd/_assets/rules/packs/`. `_assets/` is the install-target tree with a generated manifest and a test that pins its rule files (M4).
-- [x] **How is a skipped conventions file taken back?** — *Resolved by the owner (2026-12-31)*: `--regenerate-conventions` overwrites it (M7, AC17). `--adopt` moves to Spec 2 with `wikitoolkit standing import`.
+- [x] **How is a skipped conventions file taken back?** — `--regenerate-conventions` overwrites a safe target with a valid non-empty render (M7, AC17). `--adopt` moves to Spec 2 with `wikitoolkit standing import`.
 - [x] **User pack with a packaged name?** — *Resolved by the owner (2026-12-31)*: the user pack wins and replaces the packaged pack, with a warning (M4, AC8).
 
 ---
@@ -1275,11 +1423,11 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Policy**: `required`
 - **Pages**:
   - `wiki/memory/standing-memory.md` — create: the note format, the store, the caps, the lint
-    findings and the two `wikitoolkit standing` commands.
+    findings, index repair, coder write protection and the two `wikitoolkit standing` commands.
   - `wiki/sdd-tooling/sdd/generated-conventions.md` — create: packs and the user pack directory,
     stack signals and params, the render layout and markers, ownership through the receipt,
-    `--regenerate-conventions`, `conventions_extra_targets`, file scoping, and what Claude seats
-    receive.
+    `--regenerate-conventions`, reserved targets, empty-render retirement, literal dollar
+    escaping, committing the receipt, file scoping and what Claude seats receive.
 - **API modules**:
   - `parrot.memory.standing`
   - `parrot.sdd.conventions`
@@ -1291,3 +1439,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-31 | Jesus Lara (drafted with Claude) | Initial draft from the FEAT-1104 proposal |
+| 0.2 | 2026-12-31 | Codex | Review revisions for target safety, lint preflight, retirement, coder protection, receipt migration, pack escaping and fallback tests (AC36–AC42) |
