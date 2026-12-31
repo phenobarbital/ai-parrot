@@ -58,7 +58,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -70,8 +70,9 @@
       "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/memory/standing/models.py using the approved M1 contract.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6955-standing-store.md"
+      "completed_at": "2026-12-31T19:49:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6955-standing-store.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6956",
