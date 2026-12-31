@@ -199,7 +199,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -214,8 +214,9 @@
       "parallelism_notes": "Calls A2AServer._owner_key added by TASK-6941 and modifies the same file (a2a/server.py).",
       "assigned_to": null,
       "started_at": "2026-12-31T16:25:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6942-a2a-session-isolation.md"
+      "completed_at": "2026-12-31T16:36:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6942-a2a-session-isolation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6943",

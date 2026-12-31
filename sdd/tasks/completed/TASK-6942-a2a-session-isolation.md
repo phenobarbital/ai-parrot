@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1102 — A2A caller isolation and terminal task integrity
 **Spec**: `sdd/specs/transport-lifecycle.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6941
@@ -312,8 +312,17 @@ See the blueprint. Use an in-memory history spy; no remote model.
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-31
+**Notes**: Network dispatch uses a hashed owner+context session id on blocking, deferred, streaming, A2UI and resume
+paths; body claims no longer select a user. 210 A2A server tests pass.
+Reuse Assessment | session and user for dispatch | _ask_agent, _extract_identity | every dispatch path
+Decision | R7 | no scoping existed | private helpers
+Close | omitted: none | unverified: real bot memory backends, a real OAuth round trip | residual: see below
 
-**Deviations from spec**: none
+**Residual**: without `caller.metadata["verified_user"]` (nothing in this repository sets it) per-user tools and A2UI
+commands are denied to network callers. The metadata claim of a signed JWT is trusted as that binding.
+A suspension created by a direct in-process call can no longer be resumed by callback (no owner evidence).
+
+**Deviations from spec**: the suspension binding is kept in `_a2a_nonce_map` because `SuspendedExecution` has no
+metadata field. A non-object message `metadata` still fails the task on network paths.
