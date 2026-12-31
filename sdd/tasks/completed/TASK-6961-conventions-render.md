@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6957, TASK-6960, TASK-6958
@@ -218,4 +218,14 @@ Covers: AC11, AC12, AC13, AC41
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6961
+- Feature: memory-design-standing
+- Implementation SHA: ec55d2c3c6924a4a1bafbd815500a33092e1d36f
+- Closed at (UTC): 2026-12-31T20:25:05+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 127s · Tokens: n/a |
