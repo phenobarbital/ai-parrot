@@ -1,11 +1,28 @@
 """Unit tests for A2A v1.0 server routes & version negotiation (FEAT-272)."""
 import asyncio
+import secrets
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 from aiohttp import web
 
+from parrot.a2a.security import A2ASecurityMiddleware, CallerIdentity, JWTAuthenticator, SecurityPolicy
 from parrot.a2a.server import A2AServer
 from parrot.a2a.models import AgentCapabilities
+
+
+TEST_CALLER_HEADER = "X-Test-Caller"
+AUTH = {TEST_CALLER_HEADER: "alice"}
+
+
+@web.middleware
+async def _test_identity_middleware(request, handler):
+    """Test-only stand-in for A2ASecurityMiddleware: a header names the verified caller."""
+    subject = request.headers.get(TEST_CALLER_HEADER)
+    if subject:
+        request["a2a_identity"] = CallerIdentity(
+            agent_name=subject, principal_subject=subject, principal_issuer="test-issuer"
+        )
+    return await handler(request)
 
 
 @pytest.fixture
@@ -25,7 +42,7 @@ def mock_agent():
 
 @pytest.fixture
 def a2a_app(mock_agent):
-    app = web.Application()
+    app = web.Application(middlewares=[_test_identity_middleware])
     server = A2AServer(mock_agent, capabilities=AgentCapabilities(streaming=True))
     server.setup(app, url="https://test.example.com/a2a")
     return app
@@ -51,7 +68,7 @@ class TestVersionNegotiation:
     async def test_unsupported_version(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
         resp = await client.post("/a2a/message:send",
-                                 headers={"A2A-Version": "2.0"},
+                                 headers={**AUTH, "A2A-Version": "2.0"},
                                  json={"message": {"role": "user", "parts": [{"text": "hi"}]}})
         assert resp.status == 400
         data = await resp.json()
@@ -69,7 +86,7 @@ class TestV1Routes:
         client = await aiohttp_client(a2a_app)
         resp = await client.post(
             "/a2a/message:send",
-            headers={"A2A-Version": "1.0"},
+            headers={**AUTH, "A2A-Version": "1.0"},
             json={"message": {"messageId": "m1", "role": "ROLE_USER",
                               "parts": [{"kind": "text", "text": "Hello"}]}},
         )
@@ -82,8 +99,7 @@ class TestV1Routes:
         resp = await client.post(
             "/a2a/message/send",
             json={"message": {"messageId": "m1", "role": "user",
-                              "parts": [{"kind": "text", "text": "Hello"}]}},
-        )
+                              "parts": [{"kind": "text", "text": "Hello"}]}}, headers=AUTH)
         assert resp.status == 200
         data = await resp.json()
         assert data["status"]["state"] == "completed"
@@ -93,21 +109,21 @@ class TestV1Routes:
         # Create a task first
         send = await client.post(
             "/a2a/message:send",
-            headers={"A2A-Version": "1.0"},
+            headers={**AUTH, "A2A-Version": "1.0"},
             json={"message": {"messageId": "m1", "role": "ROLE_USER",
                               "parts": [{"kind": "text", "text": "Hi"}]}},
         )
         task_id = (await send.json())["id"]
         # Completed tasks are not cancelable -> TaskNotCancelableError
         resp = await client.post(f"/a2a/tasks/{task_id}:cancel",
-                                 headers={"A2A-Version": "1.0"})
+                                 headers={**AUTH, "A2A-Version": "1.0"})
         assert resp.status == 400
 
     async def test_return_immediately_submitted_then_completed(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
         resp = await client.post(
             "/a2a/message:send",
-            headers={"A2A-Version": "1.0"},
+            headers={**AUTH, "A2A-Version": "1.0"},
             json={
                 "message": {"messageId": "m1", "role": "ROLE_USER",
                             "parts": [{"kind": "text", "text": "Hi"}]},
@@ -120,7 +136,7 @@ class TestV1Routes:
         # Let the background task run, then confirm it progressed (not stuck).
         for _ in range(20):
             await asyncio.sleep(0.01)
-            got = await client.get(f"/a2a/tasks/{task_id}", headers={"A2A-Version": "1.0"})
+            got = await client.get(f"/a2a/tasks/{task_id}", headers={**AUTH, "A2A-Version": "1.0"})
             state = (await got.json())["status"]["state"]
             if state != "TASK_STATE_SUBMITTED":
                 break
@@ -133,7 +149,7 @@ class TestV1Routes:
         client = await aiohttp_client(a2a_app)
         resp = await client.post(
             "/a2a/message:send",
-            headers={"A2A-Version": "1.0"},
+            headers={**AUTH, "A2A-Version": "1.0"},
             json={
                 "message": {"messageId": "m1", "role": "ROLE_USER",
                             "parts": [{"kind": "text", "text": "Hi"}],
@@ -145,7 +161,7 @@ class TestV1Routes:
         state = "TASK_STATE_SUBMITTED"
         for _ in range(20):
             await asyncio.sleep(0.01)
-            got = await client.get(f"/a2a/tasks/{task_id}", headers={"A2A-Version": "1.0"})
+            got = await client.get(f"/a2a/tasks/{task_id}", headers={**AUTH, "A2A-Version": "1.0"})
             state = (await got.json())["status"]["state"]
             if state != "TASK_STATE_SUBMITTED":
                 break
@@ -155,7 +171,7 @@ class TestV1Routes:
         client = await aiohttp_client(a2a_app)
         resp = await client.post(
             "/a2a/message:send",
-            headers={"A2A-Version": "1.0"},
+            headers={**AUTH, "A2A-Version": "1.0"},
             json={
                 "message": {"messageId": "m1", "role": "ROLE_USER",
                             "parts": [{"kind": "text", "text": "Hi"}]},
@@ -169,7 +185,7 @@ class TestV1Routes:
         client = await aiohttp_client(a2a_app)
         resp = await client.post(
             "/a2a/message:stream",
-            headers={"A2A-Version": "1.0"},
+            headers={**AUTH, "A2A-Version": "1.0"},
             json={"message": {"messageId": "m1", "role": "ROLE_USER",
                               "parts": [{"kind": "text", "text": "Hi"}]}},
         )
@@ -184,9 +200,100 @@ class TestV1Routes:
         client = await aiohttp_client(a2a_app)
         resp = await client.post(
             "/a2a/message:stream",
-            headers={"A2A-Version": "99.0"},
+            headers={**AUTH, "A2A-Version": "99.0"},
             json={"message": {"messageId": "m1", "role": "ROLE_USER",
                               "parts": [{"kind": "text", "text": "Hi"}]}},
         )
         assert resp.status == 400
         assert (await resp.json())["error"]["code"] == -32009
+
+
+_OPERATIONS = [
+    ("post", "/a2a/message/send"),
+    ("post", "/a2a/message:send"),
+    ("post", "/a2a/message/stream"),
+    ("post", "/a2a/message:stream"),
+    ("get", "/a2a/tasks"),
+    ("get", "/a2a/tasks/x"),
+    ("post", "/a2a/tasks/x/cancel"),
+    ("post", "/a2a/tasks/x:cancel"),
+    ("get", "/a2a/tasks/x/subscribe"),
+    ("post", "/a2a/tasks/x:subscribe"),
+    ("post", "/a2a/tasks/x/pushNotificationConfigs"),
+    ("get", "/a2a/tasks/x/pushNotificationConfigs"),
+    ("get", "/a2a/tasks/x/pushNotificationConfigs/c"),
+    ("delete", "/a2a/tasks/x/pushNotificationConfigs/c"),
+    ("post", "/a2a/rpc"),
+]
+_BODY = {"message": {"role": "user", "parts": [{"text": "hi"}]}}
+
+
+class TestOperationRequiresVerifiedIdentity:
+    """Every operation needs a verified caller."""
+
+    @pytest.mark.parametrize("method,path", _OPERATIONS)
+    async def test_operation_requires_verified_identity(self, aiohttp_client, mock_agent, method, path):
+        app = web.Application(middlewares=[_test_identity_middleware])
+        server = A2AServer(mock_agent, capabilities=AgentCapabilities(streaming=True, push_notifications=True))
+        server.setup(app)
+        client = await aiohttp_client(app)
+        resp = await getattr(client, method)(path, json=_BODY)
+        assert resp.status == 401
+        assert resp.headers.get("Content-Type", "").startswith("application/json")
+        mock_agent.ask.assert_not_called()
+        assert server._tasks == {}
+
+    async def test_bare_mount_denies_operations(self, aiohttp_client, mock_agent):
+        app = web.Application()
+        server = A2AServer(mock_agent)
+        server.setup(app)
+        client = await aiohttp_client(app)
+        resp = await client.post("/a2a/message/send", json=_BODY, headers=AUTH)
+        assert resp.status == 401
+        mock_agent.ask.assert_not_called()
+
+    async def test_auth_disabled_policy_is_still_denied(self, aiohttp_client, mock_agent):
+        security = A2ASecurityMiddleware(default_policy=SecurityPolicy(require_auth=False))
+        app = web.Application(middlewares=[security.middleware])
+        A2AServer(mock_agent).setup(app)
+        client = await aiohttp_client(app)
+        resp = await client.post("/a2a/message/send", json=_BODY)
+        assert resp.status == 401
+        mock_agent.ask.assert_not_called()
+
+    async def test_policy_denial_is_403(self, aiohttp_client, mock_agent):
+        jwt_auth = JWTAuthenticator(secret_key=secrets.token_urlsafe(32))
+        security = A2ASecurityMiddleware(
+            jwt_authenticator=jwt_auth, default_policy=SecurityPolicy(denied_agents=["blocked"])
+        )
+        app = web.Application(middlewares=[security.middleware])
+        A2AServer(mock_agent).setup(app)
+        client = await aiohttp_client(app)
+        headers = {"Authorization": f"Bearer {jwt_auth.create_token('blocked')}"}
+        resp = await client.post("/a2a/message/send", json=_BODY, headers=headers)
+        assert resp.status == 403
+        mock_agent.ask.assert_not_called()
+
+    async def test_agent_card_stays_public(self, aiohttp_client, a2a_app):
+        client = await aiohttp_client(a2a_app)
+        resp = await client.get("/.well-known/agent-card.json")
+        assert resp.status == 200
+        card = await resp.json()
+        assert not {"securityCredentials", "extendedCard", "apiKey", "token"} & set(card)
+
+    async def test_caller_is_bound_and_reset(self, aiohttp_client, mock_agent):
+        app = web.Application(middlewares=[_test_identity_middleware])
+        server = A2AServer(mock_agent)
+        server.setup(app)
+        seen = []
+
+        async def capture(*args, **kwargs):
+            seen.append(server._current_caller().principal_subject)
+            return "ok"
+
+        mock_agent.ask.side_effect = capture
+        client = await aiohttp_client(app)
+        resp = await client.post("/a2a/message/send", json=_BODY, headers=AUTH)
+        assert resp.status == 200
+        assert seen == ["alice"]
+        assert server._current_caller() is None

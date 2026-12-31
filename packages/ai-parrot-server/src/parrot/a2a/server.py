@@ -28,6 +28,7 @@ from typing import Dict, Iterator, List, Optional, Any, Union, TYPE_CHECKING
 import uuid
 import json
 import contextlib
+import contextvars
 import asyncio
 from aiohttp import web
 from navconfig.logging import logging
@@ -57,6 +58,7 @@ from parrot.a2a.models import (
     parse_task_state,
     A2A_ERROR_CODES,
 )
+from parrot.a2a.security import CallerIdentity, get_request_identity
 from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
 from parrot.outputs.a2ui.runtime.adapters import ConversationMemorySurfaceStore, ToolManagerExecutor
 from parrot.outputs.a2ui.runtime.dispatch import A2UIRuntime
@@ -229,7 +231,40 @@ class A2AServer:
         # CanonicalIdentityMapper for cross-surface identity normalisation (TASK-1671).
         self._identity_mapper: Optional[Any] = identity_mapper
 
+        # FEAT-1102 — verified caller of the request being served. Per server instance, never on the agent.
+        self._caller_var: contextvars.ContextVar[Optional[CallerIdentity]] = contextvars.ContextVar(
+            f"a2a_caller_{id(self)}", default=None
+        )
+
         self.logger = logging.getLogger(f"A2A.{agent.name}")
+
+    def _require_a2a_identity(self, request: web.Request) -> CallerIdentity:
+        """Return the validated identity of the request or raise ``HTTPUnauthorized`` before execution."""
+        identity = get_request_identity(request)
+        if not isinstance(identity, CallerIdentity):
+            self.logger.info("A2A request rejected (401): no verified caller for %s", request.path)
+            raise web.HTTPUnauthorized(
+                text=json.dumps({"error": {"code": "Unauthorized", "message": "Authentication required"}}),
+                content_type="application/json",
+            )
+        return identity
+
+    def _current_caller(self) -> Optional[CallerIdentity]:
+        """Return the verified caller bound to the current request, or ``None`` outside a network request."""
+        return self._caller_var.get()
+
+    def _guard(self, handler: Any) -> Any:
+        """Wrap an operation handler so it only runs for a verified caller."""
+
+        async def guarded(request: web.Request) -> web.StreamResponse:
+            identity = self._require_a2a_identity(request)
+            token = self._caller_var.set(identity.model_copy(deep=True))
+            try:
+                return await handler(request)
+            finally:
+                self._caller_var.reset(token)
+
+        return guarded
 
     def setup(
         self,
@@ -291,42 +326,42 @@ class A2AServer:
                 app[a2a_wk_key] = True
 
         # A2A HTTP+JSON Binding endpoints (v0.3 compat surface).
-        app.router.add_post(f"{bp}/message/send", self._handle_send_message)
-        app.router.add_post(f"{bp}/message/stream", self._handle_stream_message)
-        app.router.add_get(f"{bp}/tasks/{{task_id}}", self._handle_get_task)
-        app.router.add_get(f"{bp}/tasks", self._handle_list_tasks)
-        app.router.add_post(f"{bp}/tasks/{{task_id}}/cancel", self._handle_cancel_task)
-        app.router.add_get(f"{bp}/tasks/{{task_id}}/subscribe", self._handle_subscribe)
+        app.router.add_post(f"{bp}/message/send", self._guard(self._handle_send_message))
+        app.router.add_post(f"{bp}/message/stream", self._guard(self._handle_stream_message))
+        app.router.add_get(f"{bp}/tasks/{{task_id}}", self._guard(self._handle_get_task))
+        app.router.add_get(f"{bp}/tasks", self._guard(self._handle_list_tasks))
+        app.router.add_post(f"{bp}/tasks/{{task_id}}/cancel", self._guard(self._handle_cancel_task))
+        app.router.add_get(f"{bp}/tasks/{{task_id}}/subscribe", self._guard(self._handle_subscribe))
 
         # A2A v1.0 REST-binding routes (colon-suffixed method style). aiohttp
         # treats the colon as a literal in a fixed path segment.
-        app.router.add_post(f"{bp}/message:send", self._handle_send_message)
-        app.router.add_post(f"{bp}/message:stream", self._handle_stream_message)
-        app.router.add_post(f"{bp}/tasks/{{task_id}}:cancel", self._handle_cancel_task)
-        app.router.add_post(f"{bp}/tasks/{{task_id}}:subscribe", self._handle_subscribe)
+        app.router.add_post(f"{bp}/message:send", self._guard(self._handle_send_message))
+        app.router.add_post(f"{bp}/message:stream", self._guard(self._handle_stream_message))
+        app.router.add_post(f"{bp}/tasks/{{task_id}}:cancel", self._guard(self._handle_cancel_task))
+        app.router.add_post(f"{bp}/tasks/{{task_id}}:subscribe", self._guard(self._handle_subscribe))
 
         # Push notification config CRUD (v1.0). Registered only when the agent
         # advertises push_notifications (a store is present).
         if self._push_store is not None:
             app.router.add_post(
                 f"{bp}/tasks/{{task_id}}/pushNotificationConfigs",
-                self._handle_push_config_create,
+                self._guard(self._handle_push_config_create),
             )
             app.router.add_get(
                 f"{bp}/tasks/{{task_id}}/pushNotificationConfigs/{{config_id}}",
-                self._handle_push_config_get,
+                self._guard(self._handle_push_config_get),
             )
             app.router.add_get(
                 f"{bp}/tasks/{{task_id}}/pushNotificationConfigs",
-                self._handle_push_config_list,
+                self._guard(self._handle_push_config_list),
             )
             app.router.add_delete(
                 f"{bp}/tasks/{{task_id}}/pushNotificationConfigs/{{config_id}}",
-                self._handle_push_config_delete,
+                self._guard(self._handle_push_config_delete),
             )
 
         # JSON-RPC binding (alternative)
-        app.router.add_post(f"{bp}/rpc", self._handle_jsonrpc)
+        app.router.add_post(f"{bp}/rpc", self._guard(self._handle_jsonrpc))
 
         self.logger.info(f"A2A server mounted for agent '{self.agent.name}' at {self.base_path}")
 

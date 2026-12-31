@@ -5,7 +5,23 @@ from aiohttp import web
 
 from parrot.a2a.push_notifications import PushNotificationStore
 from parrot.a2a.models import TaskPushNotificationConfig, AgentCapabilities
+from parrot.a2a.security import CallerIdentity
 from parrot.a2a.server import A2AServer
+
+
+TEST_CALLER_HEADER = "X-Test-Caller"
+AUTH = {TEST_CALLER_HEADER: "alice"}
+
+
+@web.middleware
+async def _test_identity_middleware(request, handler):
+    """Test-only stand-in for A2ASecurityMiddleware: a header names the verified caller."""
+    subject = request.headers.get(TEST_CALLER_HEADER)
+    if subject:
+        request["a2a_identity"] = CallerIdentity(
+            agent_name=subject, principal_subject=subject, principal_issuer="test-issuer"
+        )
+    return await handler(request)
 
 
 @pytest.fixture
@@ -88,7 +104,7 @@ def mock_agent():
 
 @pytest.fixture
 def push_app(mock_agent):
-    app = web.Application()
+    app = web.Application(middlewares=[_test_identity_middleware])
     server = A2AServer(
         mock_agent,
         capabilities=AgentCapabilities(streaming=True, push_notifications=True),
@@ -114,7 +130,7 @@ class TestPushConfigRoutes:
         # Create
         resp = await client.post(
             "/a2a/tasks/t1/pushNotificationConfigs",
-            headers={"A2A-Version": "1.0"},
+            headers={**AUTH, "A2A-Version": "1.0"},
             json={"url": "https://example.com/hook"},
         )
         assert resp.status == 200
@@ -123,18 +139,18 @@ class TestPushConfigRoutes:
         assert created["taskId"] == "t1"
         # List
         lst = await client.get("/a2a/tasks/t1/pushNotificationConfigs",
-                               headers={"A2A-Version": "1.0"})
+                               headers={**AUTH, "A2A-Version": "1.0"})
         assert len((await lst.json())["configs"]) == 1
         # Get
         got = await client.get(f"/a2a/tasks/t1/pushNotificationConfigs/{cfg_id}",
-                               headers={"A2A-Version": "1.0"})
+                               headers={**AUTH, "A2A-Version": "1.0"})
         assert got.status == 200
         # Delete
         dele = await client.delete(f"/a2a/tasks/t1/pushNotificationConfigs/{cfg_id}",
-                                   headers={"A2A-Version": "1.0"})
+                                   headers={**AUTH, "A2A-Version": "1.0"})
         assert dele.status == 200
         assert (await dele.json())["deleted"] is True
         # Get after delete -> 404
         missing = await client.get(f"/a2a/tasks/t1/pushNotificationConfigs/{cfg_id}",
-                                   headers={"A2A-Version": "1.0"})
+                                   headers={**AUTH, "A2A-Version": "1.0"})
         assert missing.status == 404

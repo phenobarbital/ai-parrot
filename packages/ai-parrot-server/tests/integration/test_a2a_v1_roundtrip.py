@@ -8,8 +8,24 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock
 from aiohttp import web
 
+from parrot.a2a.security import CallerIdentity
 from parrot.a2a.server import A2AServer
 from parrot.a2a.models import AgentCapabilities
+
+
+TEST_CALLER_HEADER = "X-Test-Caller"
+AUTH = {TEST_CALLER_HEADER: "alice"}
+
+
+@web.middleware
+async def _test_identity_middleware(request, handler):
+    """Test-only stand-in for A2ASecurityMiddleware: a header names the verified caller."""
+    subject = request.headers.get(TEST_CALLER_HEADER)
+    if subject:
+        request["a2a_identity"] = CallerIdentity(
+            agent_name=subject, principal_subject=subject, principal_issuer="test-issuer"
+        )
+    return await handler(request)
 
 
 @pytest.fixture
@@ -28,7 +44,7 @@ def mock_agent():
 
 @pytest.fixture
 def a2a_app(mock_agent):
-    app = web.Application()
+    app = web.Application(middlewares=[_test_identity_middleware])
     server = A2AServer(
         mock_agent,
         capabilities=AgentCapabilities(streaming=True, push_notifications=True),
@@ -46,7 +62,7 @@ class TestV1Roundtrip:
     async def test_send_message_v1(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
         resp = await client.post("/a2a/message:send",
-                                 headers={"A2A-Version": "1.0"}, json=_v1_msg())
+                                 headers={**AUTH, "A2A-Version": "1.0"}, json=_v1_msg())
         assert resp.status == 200
         data = await resp.json()
         assert data["status"]["state"] == "TASK_STATE_COMPLETED"
@@ -56,7 +72,7 @@ class TestV1Roundtrip:
         client = await aiohttp_client(a2a_app)
         resp = await client.post("/a2a/message/send", json={
             "message": {"messageId": "m1", "role": "user",
-                        "parts": [{"kind": "text", "text": "Hello"}]}})
+                        "parts": [{"kind": "text", "text": "Hello"}]}}, headers=AUTH)
         assert resp.status == 200
         data = await resp.json()
         assert data["status"]["state"] == "completed"
@@ -64,16 +80,16 @@ class TestV1Roundtrip:
     async def test_full_lifecycle_get_task(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
         send = await client.post("/a2a/message:send",
-                                 headers={"A2A-Version": "1.0"}, json=_v1_msg())
+                                 headers={**AUTH, "A2A-Version": "1.0"}, json=_v1_msg())
         task_id = (await send.json())["id"]
-        got = await client.get(f"/a2a/tasks/{task_id}", headers={"A2A-Version": "1.0"})
+        got = await client.get(f"/a2a/tasks/{task_id}", headers={**AUTH, "A2A-Version": "1.0"})
         assert got.status == 200
         assert (await got.json())["status"]["state"] == "TASK_STATE_COMPLETED"
 
     async def test_streaming_v1(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
         resp = await client.post("/a2a/message:stream",
-                                 headers={"A2A-Version": "1.0"}, json=_v1_msg())
+                                 headers={**AUTH, "A2A-Version": "1.0"}, json=_v1_msg())
         assert resp.status == 200
         assert "text/event-stream" in resp.content_type
         body = await resp.text()
@@ -81,7 +97,7 @@ class TestV1Roundtrip:
 
     async def test_jsonrpc_v1(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
-        resp = await client.post("/a2a/rpc", headers={"A2A-Version": "1.0"}, json={
+        resp = await client.post("/a2a/rpc", headers={**AUTH, "A2A-Version": "1.0"}, json={
             "jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": _v1_msg()})
         data = await resp.json()
         assert data["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
@@ -89,7 +105,7 @@ class TestV1Roundtrip:
     async def test_jsonrpc_streaming_v1(self, aiohttp_client, a2a_app):
         """SendStreamingMessage over JSON-RPC streams SSE (ported from feat-272)."""
         client = await aiohttp_client(a2a_app)
-        resp = await client.post("/a2a/rpc", headers={"A2A-Version": "1.0"}, json={
+        resp = await client.post("/a2a/rpc", headers={**AUTH, "A2A-Version": "1.0"}, json={
             "jsonrpc": "2.0", "id": 1, "method": "SendStreamingMessage",
             "params": _v1_msg()})
         assert resp.status == 200
@@ -104,7 +120,7 @@ class TestV1Roundtrip:
         resp = await client.post("/a2a/rpc", json={
             "jsonrpc": "2.0", "id": 2, "method": "message/stream",
             "params": {"message": {"messageId": "m1", "role": "user",
-                                   "parts": [{"kind": "text", "text": "Hi"}]}}})
+                                   "parts": [{"kind": "text", "text": "Hi"}]}}}, headers=AUTH)
         assert resp.status == 200
         assert "text/event-stream" in resp.content_type
         body = await resp.text()
@@ -121,39 +137,39 @@ class TestPushRoundtrip:
     async def test_push_crud(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
         create = await client.post("/a2a/tasks/t1/pushNotificationConfigs",
-                                   headers={"A2A-Version": "1.0"},
+                                   headers={**AUTH, "A2A-Version": "1.0"},
                                    json={"url": "https://example.com/hook"})
         cfg_id = (await create.json())["id"]
         lst = await client.get("/a2a/tasks/t1/pushNotificationConfigs",
-                               headers={"A2A-Version": "1.0"})
+                               headers={**AUTH, "A2A-Version": "1.0"})
         assert len((await lst.json())["configs"]) == 1
         dele = await client.delete(f"/a2a/tasks/t1/pushNotificationConfigs/{cfg_id}",
-                                   headers={"A2A-Version": "1.0"})
+                                   headers={**AUTH, "A2A-Version": "1.0"})
         assert (await dele.json())["deleted"] is True
 
 
 class TestErrorCodes:
     async def test_task_not_found(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
-        resp = await client.get("/a2a/tasks/nonexistent", headers={"A2A-Version": "1.0"})
+        resp = await client.get("/a2a/tasks/nonexistent", headers={**AUTH, "A2A-Version": "1.0"})
         assert resp.status == 404
         assert (await resp.json())["error"]["code"] == -32001
 
     async def test_version_not_supported(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
         resp = await client.post("/a2a/message:send",
-                                 headers={"A2A-Version": "99.0"}, json=_v1_msg())
+                                 headers={**AUTH, "A2A-Version": "99.0"}, json=_v1_msg())
         assert resp.status == 400
         assert (await resp.json())["error"]["code"] == -32009
 
     async def test_rpc_unknown_method(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
         resp = await client.post("/a2a/rpc", json={
-            "jsonrpc": "2.0", "id": 1, "method": "Nope", "params": {}})
+            "jsonrpc": "2.0", "id": 1, "method": "Nope", "params": {}}, headers=AUTH)
         assert (await resp.json())["error"]["code"] == -32601
 
     async def test_rpc_extended_card_not_configured(self, aiohttp_client, a2a_app):
         client = await aiohttp_client(a2a_app)
         resp = await client.post("/a2a/rpc", json={
-            "jsonrpc": "2.0", "id": 1, "method": "GetExtendedAgentCard", "params": {}})
+            "jsonrpc": "2.0", "id": 1, "method": "GetExtendedAgentCard", "params": {}}, headers=AUTH)
         assert (await resp.json())["error"]["code"] == -32007

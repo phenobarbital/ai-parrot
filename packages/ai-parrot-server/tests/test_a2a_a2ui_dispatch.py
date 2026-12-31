@@ -7,11 +7,27 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from parrot.a2a.models import A2UI_MEDIA_TYPE
+from parrot.a2a.security import CallerIdentity
 from parrot.a2a.server import A2AServer
 from parrot.memory.file import FileConversationMemory
 from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
 from parrot.tools import tool
 from parrot.tools.manager import ToolManager
+
+
+TEST_CALLER_HEADER = "X-Test-Caller"
+AUTH = {TEST_CALLER_HEADER: "alice"}
+
+
+@web.middleware
+async def _test_identity_middleware(request, handler):
+    """Test-only stand-in for A2ASecurityMiddleware: a header names the verified caller."""
+    subject = request.headers.get(TEST_CALLER_HEADER)
+    if subject:
+        request["a2a_identity"] = CallerIdentity(
+            agent_name=subject, principal_subject=subject, principal_issuer="test-issuer"
+        )
+    return await handler(request)
 
 
 @tool
@@ -35,7 +51,7 @@ def _make_agent(tmp_path):
 async def a2a_client(aiohttp_client, tmp_path):
     agent = _make_agent(tmp_path)
     server = A2AServer(agent)
-    app = web.Application()
+    app = web.Application(middlewares=[_test_identity_middleware])
     server.setup(app, register_well_known=False)
     client = await aiohttp_client(app)
     return client, server
@@ -64,7 +80,7 @@ def _call_agent_function_payload(session_id="sess-1", function_call_id="fc-1", u
 class TestInboundDataPart:
     async def test_dispatches_a2ui_part(self, a2a_client):
         client, _server = a2a_client
-        resp = await client.post("/a2a/message:send", json=_call_agent_function_payload())
+        resp = await client.post("/a2a/message:send", json=_call_agent_function_payload(), headers=AUTH)
         assert resp.status == 200
         body = await resp.json()
         artifacts = body["artifacts"]
@@ -75,7 +91,7 @@ class TestInboundDataPart:
 
     async def test_response_artifact_uses_same_mimetype(self, a2a_client):
         client, _server = a2a_client
-        resp = await client.post("/a2a/message:send", json=_call_agent_function_payload())
+        resp = await client.post("/a2a/message:send", json=_call_agent_function_payload(), headers=AUTH)
         body = await resp.json()
         part = body["artifacts"][0]["parts"][0]
         assert part["metadata"]["mimeType"] == A2UI_MEDIA_TYPE
@@ -90,7 +106,7 @@ class TestInboundDataPart:
                 "parts": [{"text": "hello"}],
             }
         }
-        resp = await client.post("/a2a/message:send", json=payload)
+        resp = await client.post("/a2a/message:send", json=payload, headers=AUTH)
         assert resp.status == 200
         body = await resp.json()
         # Normal conversational path: text response, not an A2UI envelope.
@@ -101,7 +117,7 @@ class TestInboundDataPart:
         client, _server = a2a_client
         payload = _call_agent_function_payload()
         payload["configuration"] = {"returnImmediately": True}
-        resp = await client.post("/a2a/message:send", json=payload)
+        resp = await client.post("/a2a/message:send", json=payload, headers=AUTH)
         body = await resp.json()
         # A SUBMITTED task (background path) would have no artifacts yet;
         # the A2UI RPC always returns COMPLETED with its artifact attached.
@@ -117,7 +133,7 @@ class TestInboundDataPart:
         dispatch anyway when ``user_id`` is unresolvable.
         """
         client, _server = a2a_client
-        resp = await client.post("/a2a/message:send", json=_call_agent_function_payload(user_id=None))
+        resp = await client.post("/a2a/message:send", json=_call_agent_function_payload(user_id=None), headers=AUTH)
         assert resp.status == 200
         body = await resp.json()
         assert body["status"]["state"] in ("TASK_STATE_FAILED", "failed")
@@ -150,7 +166,7 @@ class TestQueuedRendererCalls:
                 ],
             }
         }
-        resp = await client.post("/a2a/message:send", json=payload)
+        resp = await client.post("/a2a/message:send", json=payload, headers=AUTH)
         body = await resp.json()
         parts = body["artifacts"][0]["parts"]
         call_parts = [p for p in parts if "callRendererFunction" in p.get("data", {}).get("data", {})]
@@ -164,7 +180,7 @@ class TestQueuedRendererCalls:
         await runtime.call_renderer(session_id, "s-1", "openUrl", {"url": "https://x"})
 
         payload = _call_agent_function_payload(session_id=session_id, function_call_id="fc-2")
-        resp = await client.post("/a2a/message:send", json=payload)
+        resp = await client.post("/a2a/message:send", json=payload, headers=AUTH)
         body = await resp.json()
         parts = body["artifacts"][0]["parts"]
         assert any("callRendererFunction" in p.get("data", {}).get("data", {}) for p in parts)
@@ -177,7 +193,7 @@ class TestQueuedRendererCalls:
         await runtime.call_renderer(session_id, "s-1", "openUrl", {"url": "https://x"})
 
         payload = _call_agent_function_payload(session_id=session_id, function_call_id="fc-3")
-        resp1 = await client.post("/a2a/message:send", json=payload)
+        resp1 = await client.post("/a2a/message:send", json=payload, headers=AUTH)
         body1 = await resp1.json()
         first_call_parts = [
             p for p in body1["artifacts"][0]["parts"] if "callRendererFunction" in p.get("data", {}).get("data", {})
@@ -185,7 +201,7 @@ class TestQueuedRendererCalls:
         assert len(first_call_parts) == 1
 
         payload2 = _call_agent_function_payload(session_id=session_id, function_call_id="fc-4")
-        resp2 = await client.post("/a2a/message:send", json=payload2)
+        resp2 = await client.post("/a2a/message:send", json=payload2, headers=AUTH)
         body2 = await resp2.json()
         second_call_parts = [
             p for p in body2["artifacts"][0]["parts"] if "callRendererFunction" in p.get("data", {}).get("data", {})

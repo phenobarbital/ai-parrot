@@ -7,7 +7,23 @@ from aiohttp import web
 from pytest_aiohttp.plugin import AiohttpClient
 
 from parrot.a2a.models import AgentCapabilities
+from parrot.a2a.security import CallerIdentity
 from parrot.a2a.server import A2AServer
+
+
+TEST_CALLER_HEADER = "X-Test-Caller"
+AUTH = {TEST_CALLER_HEADER: "alice"}
+
+
+@web.middleware
+async def _test_identity_middleware(request, handler):
+    """Test-only stand-in for A2ASecurityMiddleware: a header names the verified caller."""
+    subject = request.headers.get(TEST_CALLER_HEADER)
+    if subject:
+        request["a2a_identity"] = CallerIdentity(
+            agent_name=subject, principal_subject=subject, principal_issuer="test-issuer"
+        )
+    return await handler(request)
 
 
 @pytest.fixture
@@ -27,7 +43,7 @@ def mock_agent() -> MagicMock:
 @pytest.fixture
 def a2a_app(mock_agent: MagicMock) -> web.Application:
     """Mount A2A routes with streaming enabled."""
-    app = web.Application()
+    app = web.Application(middlewares=[_test_identity_middleware])
     server = A2AServer(mock_agent, capabilities=AgentCapabilities(streaming=True))
     server.setup(app, url="https://test.example.com/a2a")
     return app
@@ -46,8 +62,7 @@ async def test_message_send_normalizes_text(
                 "role": "user",
                 "parts": [{"kind": "text", "text": "Hel\u200blo\U000e0041 world"}],
             }
-        },
-    )
+        }, headers=AUTH)
     assert resp.status == 200
     assert mock_agent.ask.call_args.args[0] == "Hello world"
 
@@ -59,7 +74,7 @@ async def test_message_stream_normalizes_text(
     client = await aiohttp_client(a2a_app)
     resp = await client.post(
         "/a2a/message:stream",
-        headers={"A2A-Version": "1.0"},
+        headers={**AUTH, "A2A-Version": "1.0"},
         json={
             "message": {
                 "messageId": "m1",
