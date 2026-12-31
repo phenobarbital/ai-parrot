@@ -354,7 +354,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -372,8 +372,9 @@
       "parallelism_notes": "TASK-6957 supplies lint_store and public standing exports. TASK-6960 supplies all available pack note ids. TASK-6958 supplies tracked_files.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6967-standing-cli.md"
+      "completed_at": "2026-12-31T20:25:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6967-standing-cli.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6968",
