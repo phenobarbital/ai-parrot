@@ -173,7 +173,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -186,8 +186,9 @@
       "parallelism_notes": "Documents the actions created by TASK-6933 (close_resolved_issues.py) and edits test_issue_closure_workflows.py after it.",
       "assigned_to": null,
       "started_at": "2026-12-30T22:35:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6934-closure-workflow-guidance.md"
+      "completed_at": "2026-12-31T00:30:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6934-closure-workflow-guidance.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6935",

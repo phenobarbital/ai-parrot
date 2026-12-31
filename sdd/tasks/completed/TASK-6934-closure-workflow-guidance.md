@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1101 — Ledger Claim Ownership and Closure Recovery Fixes
 **Spec**: `sdd/specs/scripts-issue-claims-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6933
@@ -244,16 +244,18 @@ Update the existing token and parity tests; add no new test file.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker orchestrator (Claude), at the user's request, after coder dispatch could not finish it.
+**Date**: 2026-12-31
+**Notes**: commit b6043eafe533c6b12408f3788033d0e10898e404 changes the 18 listed files. The `sdd-fix` text outside `.agents/` and the three test files come from coder attempt 5 (commit 26f502ed8b, reviewed salvage); the rest was written directly.
+Codex coders could not write `.agents/` (ledger `issue:b1cc4019950b`). No independent per-task coder review was recorded; the feature code review covers this diff.
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Host action before `/sdd-done`**: copy the packaged `sdd-done.md`, `sdd-fix.md` and `sdd-brief.md` from `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/` over `.claude/commands/`, commit, and rerun the validation commands.
 
-**Deviations from spec**:
+**Tests**: 63 passed, 5 failed in this worktree, all comparing against the three host files. In a temporary clone with those copies applied, the same selection gave 68 passed (before a later one-line wording fix; the worktree result was unchanged after it). Pending host verification:
+- `test_fix_group_selection_docs.py::test_packaged_group_selection_matches_source[.claude/commands/sdd-fix.md]`
+- `test_issue_closure_workflows.py::TestClosureWorkflowContract::test_host_and_asset_parity`
+- `test_ledger_workflow_twins.py::TestFixTwins::test_complete_procedure_is_identical_across_hosts`
+- `test_ledger_workflow_twins.py::TestFixTwins::test_all_twins_release_unfixed_issues`
+- `test_sdd_brief_command_contract.py::test_hand_off_launches_worker_by_default`
 
-**Blocked (2026-12-31, execution 58113cf4-55f5-427b-80a3-90ca6ee59f50) — not done.**
-- Cause: codex coders reported `.agents/` read-only (Errno 30). After attempts 1-5 the only retry ended `standard_seat_unavailable`; the next plan offered a codex seat again. No native seat was offered.
-- Salvaged, not merged: branch `feat-FEAT-1101-scripts-issue-claims-fixes--TASK-6934-a5-58113cf455f5427b80a390ca6ee59f50` (commit 26f502ed8b): the sdd-fix copies outside `.agents/` and the three test files. Task validation on it still had 5 failures.
-- Remaining: sdd-done and sdd-brief copies, `.agents/skills/sdd-fix/SKILL.md` and its packaged copy.
-- Host-applied afterwards: `.claude/commands/sdd-done.md`, `sdd-fix.md`, `sdd-brief.md`.
+**Deviations from spec**: none in content.
