@@ -176,7 +176,7 @@
       "feature_id": "FEAT-1103",
       "feature": "stateful-test-hypothesis",
       "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -191,8 +191,9 @@
       "parallelism_notes": "Uses TASK-6946 stateful_support.machine_settings in the server unit suite. All run files stay in tmp_path.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6950-run-state-machine.md"
+      "completed_at": "2026-12-31T20:04:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6950-run-state-machine.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6951",
