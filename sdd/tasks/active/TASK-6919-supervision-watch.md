@@ -253,7 +253,35 @@ This section overrides the "no changes to the signal policy" line under Scope. R
    window). No test may read the real `~/.claude`: point `HOME` at a temporary directory for the whole
    module (autouse fixture).
 
+## Current Work: Enable Real Suspension (blueprint step 6)
+
+Dry run 2 passed (below). **Implement only this section**, in the same two files. It replaces the v0.2 section above,
+which is already merged.
+
+1. Tests first: add an autouse fixture that fails any test reaching a real `SUSPEND_COMMAND` process
+   (the dispatch path uses `subprocess.Popen` directly, not `run`). No test may arm a real supervisor or touch a
+   live tmux server, desktop or power manager, with the flag on or off.
+2. Update the test that expects `main(["arm"])` and `main(["watch", ...])` without `--dry-run` to return 2: keep the
+   refusal covered by setting `_HOST_SUSPEND_ENABLED` to `False` inside that test.
+3. Then set `_HOST_SUSPEND_ENABLED = True` and correct the comment above it (AC24 dry run passed 2026-12-31).
+   Keep the gate and `--dry-run` behaviour otherwise unchanged.
+
 ## Pending Host Verification
+
+### Dry run 2 result (2026-12-31): PASSED
+
+- `arm --dry-run`, 30 min quiet + 120 s grace. The arm time and run_id were not captured (state is removed on
+  success); inferred arm at about 00:36Z from the quiet time below.
+- Watched two workers, not one: `sdd-feat-1097-sdd-supervision` (idle throughout) and
+  `sdd-feat-1101-scripts-issue-claims-fixes` (finished about 00:37Z, then idle).
+- Report `~/.local/state/parrot-sdd/supervision/report-20261231T010733992419Z.md`, generated 01:07:33Z: quiet 1870 s
+  and 1810 s.
+- Operator's `status` loop (UTC+1): phase `grace`, quiet 1962 s, `last signal transcript`; `not armed` at 02:10:25.
+  The state directory last changed at 02:09:35, 122 s after the report.
+- Zero suspend calls: the dispatch gate was off, and the system journal (readable, 1180 lines for 23:50-02:30)
+  has no suspend entry.
+
+### Earlier notes
 
 v0.2 implemented: attempt `c80c088cd11b451c841a60d9922bb0b9` (codex gpt-6.2-sol), merge `7640058526`, merge tier 157 passed,
 reviewed with no fixes. Dry run 2 is the open item.
