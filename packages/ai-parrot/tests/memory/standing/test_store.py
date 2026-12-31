@@ -6,7 +6,6 @@ import pytest
 from parrot.memory.standing.models import StandingNote, StandingNoteError, parse_note
 from parrot.memory.standing.store import StandingStore
 
-
 VALID_NOTE = """---
 id: use-pytest
 rule: Run pytest through the project venv.
@@ -67,11 +66,7 @@ def test_parse_note_rejects_bad_id_long_rule_and_extra_key(tmp_path: Path) -> No
 def test_parse_note_rejects_unsafe_yaml(tmp_path: Path) -> None:
     """Parse note rejects unsafe yaml."""
     marker = tmp_path / "executed.txt"
-    unsafe = (
-        "---\n"
-        f"id: use-pytest\nrule: !!python/object/apply:os.system ['touch {marker}']\n"
-        "---\nbody\n"
-    )
+    unsafe = "---\n" f"id: use-pytest\nrule: !!python/object/apply:os.system ['touch {marker}']\n" "---\nbody\n"
     with pytest.raises(StandingNoteError):
         parse_note(unsafe, path="unsafe.md")
     assert not marker.exists()

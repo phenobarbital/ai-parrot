@@ -7,7 +7,6 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-
 NOTE_ID_PATTERN: str = r"^[a-z][a-z0-9-]{0,63}$"
 MAX_RULE_CHARS: int = 160
 _SOURCE_PATTERN: re.Pattern[str] = re.compile(
@@ -71,9 +70,7 @@ class StandingNote(BaseModel):
                 or adr:<id>.
         """
         if not _SOURCE_PATTERN.fullmatch(value):
-            raise ValueError(
-                "source must be human, reflect, promoted:<id>, pack:<name>@<version> or adr:<id>"
-            )
+            raise ValueError("source must be human, reflect, promoted:<id>, pack:<name>@<version> or adr:<id>")
         return value
 
 
@@ -130,7 +127,9 @@ def parse_note(text: str, *, path: str = "") -> StandingNote:
     if not isinstance(meta, dict):
         raise StandingNoteError("frontmatter must be a YAML mapping", path=path)
     if "body" in meta:
-        raise StandingNoteError("`body` is not a frontmatter field; the Markdown after the block is the body", path=path)
+        raise StandingNoteError(
+            "`body` is not a frontmatter field; the Markdown after the block is the body", path=path
+        )
     try:
         return StandingNote.model_validate({**meta, "body": body})
     except ValidationError as exc:

@@ -42,9 +42,7 @@ class StandingStore:
         except StandingNoteError as exc:
             return None, exc
         if note.id != path.stem:
-            return None, StandingNoteError(
-                f"file name must match the note id {note.id!r}", path=str(path)
-            )
+            return None, StandingNoteError(f"file name must match the note id {note.id!r}", path=str(path))
         return note, None
 
     def load(self) -> tuple[list[StandingNote], list[StandingNoteError]]:
