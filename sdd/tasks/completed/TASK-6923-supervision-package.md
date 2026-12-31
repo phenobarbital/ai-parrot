@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
 **Spec**: `sdd/specs/sdd-supervision.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6921, TASK-6922
@@ -207,4 +207,14 @@ Verify the three paths from the fixture in fresh host installs. Compare the shar
 
 ## Completion Note
 
-Reserved for the SDD finalizer.
+- Task: TASK-6923
+- Feature: sdd-supervision
+- Implementation SHA: 8db1bb4cded17d56d709af84414e44de949b6931
+- Closed at (UTC): 2026-12-31T02:35:03+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna (attempts 1-2 gpt-6.1-terra) · Backend: codex · Model: gpt-5.6-luna · Attempts: 3 · Duration: 470s · Tokens: unknown · Spec v0.3 test edits approved by the owner |
