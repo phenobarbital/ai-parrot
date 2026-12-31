@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import os
 import sys
 import types
 from collections.abc import Callable, Coroutine, Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 import pytest
@@ -104,3 +106,25 @@ def thread_runner(loop: asyncio.AbstractEventLoop, timeout: float = RUN_TIMEOUT_
 def stateful_support() -> types.ModuleType:
     """Return the shared support module."""
     return sys.modules["parrot_stateful_support"]
+
+
+@pytest.fixture(scope="session")
+def stateful_working_memory() -> types.ModuleType:
+    """Load the adjacent machine module once on demand."""
+    name = "parrot_stateful_working_memory"
+    path = Path(__file__).resolve().with_name("stateful_working_memory.py")
+    cached = sys.modules.get(name)
+    if cached is not None:
+        return cached
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load the test helper {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[name]
+        raise
+    return module

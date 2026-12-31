@@ -62,3 +62,4 @@ pytest_sessionfinish = _guard.pytest_sessionfinish  # noqa: F401
 # FEAT-1103: core-only runs stop before the repo-root conftest, so bind the stateful fixture here too.
 _stateful = _load_fspath_guard(_REPO_ROOT, "stateful_support.py", "parrot_stateful_support")
 stateful_support = _stateful.stateful_support
+stateful_working_memory = _stateful.stateful_working_memory

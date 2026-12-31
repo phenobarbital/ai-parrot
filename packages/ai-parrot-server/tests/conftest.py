@@ -93,6 +93,7 @@ def _load_stateful_support() -> types.ModuleType:
 # FEAT-1103: the E2E runner starts pytest where only this conftest may be loaded.
 _stateful = _load_stateful_support()
 stateful_support = _stateful.stateful_support
+stateful_working_memory = _stateful.stateful_working_memory
 
 # ai-parrot-server worktree src
 _THIS_PKG_SRC = (Path(__file__).parent.parent / "src").resolve()
