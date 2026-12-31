@@ -615,6 +615,11 @@ SCENARIOS: dict[str, Scenario] = {
             "<event>": _EVENT,
             "<why>": "cancelled",
             "<reason>": "cancelled",
+            "<ACTOR>": _ACTOR,  # `--action claim` (FEAT-1101)
+            "<execution-key>": f"inline:{_INLINE_RUN}",
+            "<supervisor-pid>": "1",
+            "<session>": "sdd-demo",  # `--action adopt-worker`
+            "<new file>": "<repo>/inputs/binding.json",  # the edited binding passed to `bind-claim`
         },
         prose=("--worktree <worktree>", "--action plan", "--action retry"),  # action names in a sentence
         forbidden=("unrecognized arguments", "does not accept", "requires --", "unsupported action"),
