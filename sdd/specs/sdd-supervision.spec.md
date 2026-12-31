@@ -111,15 +111,16 @@ matters is observed from outside: nothing is progressing.
 2. Use monotonic time for durations and UTC wall time for timestamps. Tree CPU usage of at least
    5% of one core over the actual interval resets quiet time. So does one progress signal, chosen
    per session at each poll:
-   - **Claude session** (a transcript exists for its worktree): a change in the newest transcript
-     modification time. `#{window_activity}` is ignored, because an idle Claude Code screen redraws.
-   - **No transcript** (other hosts, or a Claude worker that has not written one yet): a change in
-     `#{window_activity}`, as before.
+   - **Claude session** (its worktree has a transcript modified since the tmux session was
+     created): a change in the newest such modification time. `#{window_activity}` is ignored, because an idle Claude Code screen redraws.
+   - **No current transcript** (other hosts, or a Claude worker that has not written one yet): a
+     change in `#{window_activity}`, as before.
 
    The transcripts of a session are every `*.jsonl` below
    `~/.claude/projects/<slug>/`, subagent files included, where `<slug>` is the resolved session
    path with each non-alphanumeric character replaced by `-`. Only modification times are read,
-   never contents. An absent directory or no file means no transcript. Any other read error makes
+   never contents. A file last modified before the session's `#{session_created}` belongs to
+   earlier work and is ignored. An absent directory or no current file means no transcript. Any other read error makes
    the observation incomplete. A change of signal source restarts the full quiet window.
    Only a complete successful listing establishes disappearance or emptiness.
 3. On an incomplete observation enter `observation-failed`, record the reason, discard grace
@@ -285,12 +286,13 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       # An empty mapping denotes a session with only dead panes.
       panes: Mapping[str, tuple[int, int, int, int]]
       dead_pane_ids: tuple[str, ...]
-      # Newest transcript mtime in nanoseconds; None when the session has no transcript.
+      # Newest current transcript mtime in nanoseconds; None when the session has none.
       transcript_mtime: int | None = None
 
 
-  def transcript_mtime(worktree: Path, *, env: Mapping[str, str] | None = None) -> int | None:
-      """Return the newest mtime (ns) of the worktree's Claude transcripts, None when there are none.
+  def transcript_mtime(worktree: Path, *, since: int, env: Mapping[str, str] | None = None) -> int | None:
+      """Return the newest mtime (ns) of the worktree's Claude transcripts modified at or after
+      ``since`` (the tmux session's creation, epoch seconds), None when there are none.
 
       Read under $HOME/.claude/projects/<slug>/ recursively. Raise OSError when an existing
       directory or file cannot be read. Never open a transcript.
@@ -449,6 +451,7 @@ temporary `proc_root` / state directory.
 | `test_observe_output_signal_resets_quiet_window` | M1 | Changed window activity resets monotonic quiet time. Wall-clock jumps cannot shorten quiet or grace. |
 | `test_redraw_does_not_reset_transcript_session` | M1 | With a transcript, changed window activity alone does not reset the window; a changed transcript mtime does |
 | `test_transcript_lookup` | M1 | Path to slug, newest of main and subagent files, absent directory gives None, unreadable file is an incomplete poll, a change of source restarts the window |
+| `test_stale_transcript_is_ignored` | M1 | A transcript older than the session gives None and pane output resets the window; a write after creation switches the source and restarts the window |
 | `test_observe_cpu_signal_resets_quiet_window` | M1 | tick delta ≥ 5 % ⇒ `cpu`; below ⇒ `None` |
 | `test_observe_new_worker_starts_full_window` | M1 | a worker first seen now is not quiet, whatever its output age |
 | `test_all_quiet_requires_every_worker` | M1 | one active worker blocks; dead pane and no workers count as quiet |
@@ -508,7 +511,7 @@ def fake_run() -> FakeRun:
 - [ ] **AC2** `arm` exits 2 without launching on a session collision, incomplete initial poll, no live worker, non-Linux host, missing tmux, systemctl or busctl, or a logind result other than `yes`.
 - [ ] **AC3** `arm` and `watch` exit 2 if any of `PARROT_SDD_SANDBOX_MODE`, `PARROT_SDD_SANDBOX_BACKEND`, `PARROT_SDD_SANDBOX_ROOTS` or `PARROT_SDD_AGY_UNATTENDED` is present, including an empty value.
 - [ ] **AC4** The watcher counts every tmux session of the user's default server whose name starts with `sdd-`, whatever repository it belongs to, and never counts `parrot-supervision`.
-- [ ] **AC5** Progress or at least 5% of one core over a poll interval in any live pane resets the session's quiet window. Progress is a newer transcript for a session that has one, and pane output only for a session that has none. CPU includes waited children. A replaced process starts a full window even if its PID is reused.
+- [ ] **AC5** Progress or at least 5% of one core over a poll interval in any live pane resets the session's quiet window. Progress is a newer transcript for a session that has one modified since the session was created, and pane output only for a session that has none. CPU includes waited children. A replaced process starts a full window even if its PID is reused.
 - [ ] **AC6** A worker session that appears after arming is watched, and its quiet window starts when it is first seen.
 - [ ] **AC7** Dead panes and sessions confirmed absent by a complete poll cease blocking suspension. A failed poll never establishes absence.
 - [ ] **AC8** After the quiet interval (default 30 minutes), the report includes one section per session seen during the run, including dead and vanished workers. Show name, worktree, presence, tasks done/total, tree health, quiet time and last pane lines, explicitly marking unavailable values. Report write failure prevents suspension.
@@ -669,6 +672,10 @@ Verified against: `0e733c5275`
   idle session printed after about two hours. Claude sessions are therefore judged by their
   transcripts. The transcript layout is a Claude Code internal; if it moves, the watcher falls back
   to pane output and never suspends (the safe direction).
+- **A transcript written during the session still hides pane output.** Age is judged against the
+  tmux session, not the process. If another Claude session writes in the same worktree, or a
+  Claude worker is replaced by another host inside one tmux session, that worker's output is
+  still ignored.
 - **A silent tool call now counts as quiet.** While a command runs, the screen keeps changing but
   the transcript does not. A call longer than the quiet window that also uses under 5% CPU (a
   network wait, a `sleep`) no longer holds the suspend back.
@@ -833,3 +840,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.2 | 2026-12-30 | Jesus Lara | Transcript age replaces pane output for Claude sessions after the failed host dry run (§2, §3, §4, AC5, §7, §8) |
 | 0.2 | 2026-12-30 | Codex | Require reliable polls, owned launch and cancellation, worker guards, reaped CPU accounting, complete report history and durable suspend errors. |
 | 0.3 | 2026-12-31 | Jesus Lara | Owner approved two test-only edits in the M3 packaging task: the asset count in `tests/sdd_scripts/test_check_asset_sync.py` and repository-root paths in `packages/ai-parrot/tests/sdd/test_installer.py` (§4). |
+| 0.4 | 2026-12-31 | Claude (proposed, awaiting owner approval) | Only transcripts modified since the tmux session was created count, so an old Claude transcript cannot hide a Codex or AGY worker's output (issue:d69b31c31068; §2, §3, §4, AC5, §7). |
