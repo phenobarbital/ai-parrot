@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1102 — A2A caller isolation and terminal task integrity
 **Spec**: `sdd/specs/transport-lifecycle.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6940, TASK-6943
@@ -217,8 +217,12 @@ No new test. The documentation gate above is the check.
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-31
+**Notes**: Guide updated. Documentation gate: `Docs: required — ok`.
+Reuse Assessment | documentation | existing page | §2.2, §2.4, §2.5, §2.7
+Decision | R6 | existing page | edit in place
+Close | omitted: none | unverified: the launcher checklists were not executed against a deployment | residual: older
+`server.py:<line>` references elsewhere on the page are stale
 
 **Deviations from spec**: none
