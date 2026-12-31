@@ -53,7 +53,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -63,7 +63,7 @@
       "parallel": true,
       "parallelism_notes": "No dependency: edits only security.py and test_a2a_identity.py, which no earlier task touches.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6936-a2a-verified-subject-issuer.md"
     },
@@ -74,7 +74,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -84,7 +84,7 @@
       "parallel": true,
       "parallelism_notes": "No dependency: edits only core a2a/models.py and test_a2a_v1_models.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6937-a2a-task-terminal-guard.md"
     },
@@ -95,7 +95,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -105,7 +105,7 @@
       "parallel": true,
       "parallelism_notes": "No dependency: edits only integrations a2a/models.py and tests/integrations/test_a2a_config.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6938-a2a-listener-host-setting.md"
     },
@@ -116,7 +116,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -131,7 +131,7 @@
       "parallel": true,
       "parallelism_notes": "Needs CallerIdentity.principal_subject / principal_issuer from TASK-6936 (a2a/security.py) for the bound caller snapshot and the test identity helper.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6939-a2a-operation-guard.md"
     },
@@ -142,7 +142,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -157,7 +157,7 @@
       "parallel": true,
       "parallelism_notes": "Reads A2AAgentConfig.host from TASK-6938 (integrations/a2a/models.py); relies on the guarded A2AServer.setup contract from TASK-6939 (a2a/server.py) so a mounted agent always has security wired.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6940-a2a-mount-validation.md"
     },
@@ -168,7 +168,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -182,7 +182,7 @@
       "parallel": true,
       "parallelism_notes": "Calls A2AServer._current_caller added by TASK-6939 and modifies the same files (a2a/server.py, test_a2a_v1_server.py, test_a2a_v1_jsonrpc.py, test_a2a_push_notifications.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6941-a2a-task-ownership.md"
     },
@@ -193,7 +193,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -207,7 +207,7 @@
       "parallel": true,
       "parallelism_notes": "Calls A2AServer._owner_key added by TASK-6941 and modifies the same file (a2a/server.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6942-a2a-session-isolation.md"
     },
@@ -218,7 +218,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -236,7 +236,7 @@
       "parallel": true,
       "parallelism_notes": "Calls Task._transition_terminal from TASK-6937 (core a2a/models.py) and A2AServer._owned_task from TASK-6941; serialized after TASK-6942 because both modify a2a/server.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6943-a2a-terminal-cancellation.md"
     },
@@ -247,7 +247,7 @@
       "feature_id": "FEAT-1102",
       "feature": "transport-lifecycle",
       "spec": "sdd/specs/transport-lifecycle.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -260,7 +260,7 @@
       "parallel": true,
       "parallelism_notes": "Documents mount validation and the host setting landed by TASK-6940 (integrations/manager.py) and the guard, isolation and cancellation behaviour complete after TASK-6943 (a2a/server.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-31T16:25:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6944-a2a-migration-guide.md"
     }
