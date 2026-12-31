@@ -148,7 +148,7 @@
       "feature_id": "FEAT-1103",
       "feature": "stateful-test-hypothesis",
       "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -164,8 +164,9 @@
       "parallelism_notes": "Extends TASK-6946 tests/stateful_support.py and its fixture bindings. Exclusive because other tests load the three modified conftest.py files.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6949-working-memory-machine.md"
+      "completed_at": "2026-12-31T19:55:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6949-working-memory-machine.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6950",
