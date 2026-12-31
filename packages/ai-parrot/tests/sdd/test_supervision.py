@@ -54,8 +54,33 @@ def fake_run() -> FakeRun:
 
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the supervisor's transcript lookup away from the real home directory."""
+    """Keep transcript lookup and supervision state away from the real home directory."""
     monkeypatch.setenv("HOME", str(tmp_path / "isolated-home"))
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def host_processes():
+    """Fail any test that starts a real process: suspend, tmux, logind or a desktop notification.
+
+    ``subprocess.run`` builds on ``Popen``, so this covers the dispatch and the ``_run`` helper. The
+    recorded attempts fail the test at teardown even when a thread or a broad handler ate the failure.
+    A private patch context keeps the guard in place if a test undoes its own ``monkeypatch``.
+    """
+    attempts: list[tuple[str, ...]] = []
+
+    class RefusedProcess:
+        """Stand in for ``subprocess.Popen`` and never start anything."""
+
+        def __init__(self, argv: Sequence[str], *args: object, **kwargs: object) -> None:
+            """Record the attempt and fail outside the ``Exception`` hierarchy."""
+            attempts.append(tuple(argv))
+            pytest.fail(f"test reached a real host process: {tuple(argv)!r}")
+
+    with pytest.MonkeyPatch.context() as guard:
+        guard.setattr(subprocess, "Popen", RefusedProcess)
+        yield attempts
+    assert not attempts, f"real host processes attempted: {attempts!r}"
 
 
 @pytest.fixture
@@ -1659,13 +1684,37 @@ def test_watch_failed_identity_probe_aborts_grace(watch_host: Host, monkeypatch:
 
 
 def test_supervision_main_requires_host_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No CLI launch can reach the host runner before the operator verifies AC24."""
+    """With the gate closed, no CLI launch without --dry-run reaches the host runner."""
     run = FakeRun()
+    monkeypatch.setattr(supervision, "_HOST_SUSPEND_ENABLED", False)
     monkeypatch.setattr(supervision, "_run", run)
     assert supervision.main(["arm"]) == 2
     assert supervision.main(["watch", "--quiet-minutes", "30", "--grace-seconds", "120"]) == 2
     assert supervision.main(["arm", "--dry-run", "--quiet-minutes", "nan"]) == 2
     assert run.calls == []
+
+
+@pytest.mark.parametrize("route", ["dispatch", "run", "arm"])
+def test_host_guard_refuses_real_processes(
+    watch_host: Host, monkeypatch: pytest.MonkeyPatch, host_processes: list[tuple[str, ...]], route: str
+) -> None:
+    """The enabled dispatch, the run helper and an unpatched arm are all stopped before a process starts."""
+    # Check the guard first: without it, the calls below would reach the real host.
+    assert subprocess.Popen.__name__ == "RefusedProcess"
+    monkeypatch.setattr(supervision, "_HOST_SUSPEND_ENABLED", True)
+    with pytest.raises(pytest.fail.Exception, match="real host process"):
+        if route == "dispatch":
+            run_watch(watch_host, monkeypatch, cli=True)
+        elif route == "run":
+            supervision._run(supervision.SUSPEND_COMMAND)
+        else:
+            for marker in supervision.WORKER_MARKERS:
+                monkeypatch.delenv(marker, raising=False)
+            monkeypatch.setattr(supervision.shutil, "which", lambda tool, path=None: f"/usr/bin/{tool}")
+            supervision.main(["arm"])
+    expected = supervision._CAN_SUSPEND if route == "arm" else supervision.SUSPEND_COMMAND
+    assert host_processes == [expected]
+    host_processes.clear()
 
 
 @pytest.mark.parametrize("argv", [[], ["arm"], ["watch"], ["status"], ["cancel"]])
