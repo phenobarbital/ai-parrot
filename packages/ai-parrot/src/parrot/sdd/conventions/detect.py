@@ -62,10 +62,24 @@ def detect_stack(root: Path, *, files: Sequence[str] | None = None) -> StackProf
     """Profile tracked stack signals and settings without a model."""
     census = tracked_files(root) if files is None else list(files)
     if census is None:
-        names = {name for name in ("pyproject.toml", "setup.py", "setup.cfg", "Cargo.toml", "package.json",
-                                   "tsconfig.json", "uv.lock", "pnpm-lock.yaml", "ruff.toml", "sdd/config.json",
-                                   "pytest.ini", "tox.ini")
-                 if (root / name).is_file()}
+        names = {
+            name
+            for name in (
+                "pyproject.toml",
+                "setup.py",
+                "setup.cfg",
+                "Cargo.toml",
+                "package.json",
+                "tsconfig.json",
+                "uv.lock",
+                "pnpm-lock.yaml",
+                "ruff.toml",
+                "sdd/config.json",
+                "pytest.ini",
+                "tox.ini",
+            )
+            if (root / name).is_file()
+        }
     else:
         names = set(census)
     paths = sorted(names)
@@ -102,8 +116,11 @@ def detect_stack(root: Path, *, files: Sequence[str] | None = None) -> StackProf
             cargo = _read_toml(root / path) or {}
             dependency_tables = [cargo, _table(cargo.get("workspace"))]
             dependency_tables.extend(_table(value) for value in _table(cargo.get("target")).values())
-            if any("pyo3" in _table(table.get(key)) for table in dependency_tables
-                   for key in ("dependencies", "dev-dependencies", "build-dependencies")):
+            if any(
+                "pyo3" in _table(table.get(key))
+                for table in dependency_tables
+                for key in ("dependencies", "dev-dependencies", "build-dependencies")
+            ):
                 signals.add("pyo3")
         if basename == "package.json":
             package = _read_json(root / path)
@@ -142,7 +159,9 @@ def detect_stack(root: Path, *, files: Sequence[str] | None = None) -> StackProf
     command = config.get("test_command")
     if isinstance(command, str) and command.strip():
         params["test_command"] = command
-    elif pytest_configured or any(_has_pytest_config(root / name) for name in ("pytest.ini", "tox.ini", "setup.cfg") if name in names):
+    elif pytest_configured or any(
+        _has_pytest_config(root / name) for name in ("pytest.ini", "tox.ini", "setup.cfg") if name in names
+    ):
         params["test_command"] = "pytest"
     managers = [manager for manager in ("uv", "pnpm") if manager in signals]
     if managers:
@@ -155,8 +174,9 @@ def detect_stack(root: Path, *, files: Sequence[str] | None = None) -> StackProf
             roots[parts[2]].add("/".join(parts[:3]))
         elif not workspace and len(parts) >= 2 and parts[0] in roots:
             roots[parts[0]].add(parts[0])
-    return StackProfile(signals=sorted(signals), params=params,
-                        source_roots=sorted(roots["src"]), test_roots=sorted(roots["tests"]))
+    return StackProfile(
+        signals=sorted(signals), params=params, source_roots=sorted(roots["src"]), test_roots=sorted(roots["tests"])
+    )
 
 
 def _has_pytest_config(path: Path) -> bool:

@@ -29,7 +29,11 @@ def git_repo(tmp_path: Path) -> Path:
 
 def test_detect_python_uv_workspace(git_repo: Path) -> None:
     """Detect workspace roots, tool settings, and mixed managers."""
-    write(git_repo, "pyproject.toml", '[tool.uv.workspace]\nmembers = ["packages/*"]\n[tool.black]\nline-length = 120\n[tool.ruff]\nline-length = 88\n[tool.pytest.ini_options]\n')
+    write(
+        git_repo,
+        "pyproject.toml",
+        '[tool.uv.workspace]\nmembers = ["packages/*"]\n[tool.black]\nline-length = 120\n[tool.ruff]\nline-length = 88\n[tool.pytest.ini_options]\n',
+    )
     write(git_repo, "packages/b/src/b.py")
     write(git_repo, "packages/a/tests/test_a.py")
     write(git_repo, "pnpm-lock.yaml")
@@ -38,7 +42,13 @@ def test_detect_python_uv_workspace(git_repo: Path) -> None:
     profile = detect_stack(git_repo)
     assert isinstance(profile, StackProfile)
     assert profile.signals == ["pnpm", "python", "uv"]
-    assert profile.params == {"line_length": "120", "format_command": "black", "lint_command": "ruff check", "test_command": "make test", "package_manager": "uv, pnpm"}
+    assert profile.params == {
+        "line_length": "120",
+        "format_command": "black",
+        "lint_command": "ruff check",
+        "test_command": "make test",
+        "package_manager": "uv, pnpm",
+    }
     assert profile.source_roots == ["packages/b/src"]
     assert profile.test_roots == ["packages/a/tests"]
 
