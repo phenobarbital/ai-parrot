@@ -234,9 +234,7 @@ class TestResumeBinding:
         try:
             task = Task.create()
             server._register_owned_task(task)
-            await server._on_missing_credential(
-                "tool", "jira", "a2a:copilot", "u@e.com", task, auth_url="https://auth"
-            )
+            await server._on_missing_credential("tool", "jira", "a2a:copilot", "u@e.com", task, auth_url="https://auth")
             scoped = server._a2a_session_id(task.context_id)
         finally:
             server._caller_var.reset(token)

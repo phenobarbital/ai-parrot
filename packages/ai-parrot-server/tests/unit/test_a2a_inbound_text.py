@@ -153,9 +153,7 @@ class TestSessionScope:
         assert sessions[0] == sessions[1]
 
     @pytest.mark.parametrize("native_stream", [True, False])
-    async def test_streaming_and_deferred_paths_use_scoped_session(
-        self, aiohttp_client, mock_agent, native_stream
-    ):
+    async def test_streaming_and_deferred_paths_use_scoped_session(self, aiohttp_client, mock_agent, native_stream):
         seen = []
 
         async def ask_stream(question, **kwargs):

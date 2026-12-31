@@ -163,7 +163,9 @@ class TestQueuedRendererCalls:
         client, server = a2a_client
         session_id = "sess-stream"
         runtime, _store = server._build_a2ui_runtime(user_id="user-1")
-        function_call_id, _ = await runtime.call_renderer(_scoped(server, session_id), "s-1", "openUrl", {"url": "https://x"})
+        function_call_id, _ = await runtime.call_renderer(
+            _scoped(server, session_id), "s-1", "openUrl", {"url": "https://x"}
+        )
 
         # A response to an unrelated rendererFunctionResponse over the SAME
         # session should drain and deliver the queued call.
