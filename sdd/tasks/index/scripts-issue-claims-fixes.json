@@ -432,8 +432,8 @@
     },
     "issue:9f283eb62d0a": {
       "issue_id": "issue:9f283eb62d0a",
-      "outcome": "partial",
-      "reason": "Packaged, Antigravity and Codex copies and wiki are updated; the three .claude/commands files still need the host copy.",
+      "outcome": "resolved",
+      "reason": "Packaged, Antigravity, Codex and host .claude/commands copies and the wiki are updated; the three host command files were copied on the host and TASK-6934 validation passes 68/68.",
       "task_ids": [
         "TASK-6931",
         "TASK-6934",
@@ -442,7 +442,8 @@
       "commit_shas": [
         "b6043eafe533c6b12408f3788033d0e10898e404",
         "1758bbf2a4c1530581200ca8f8de3bc215286e45",
-        "9fd10d117b36910270baea84b49da53ce22c0158"
+        "9fd10d117b36910270baea84b49da53ce22c0158",
+        "3d493570c40bd6aec96ae5339abc59c72fa093c1"
       ],
       "resolution_files": [
         ".agent/workflows/sdd-brief.md",
@@ -451,6 +452,9 @@
         ".agents/skills/sdd-brief/SKILL.md",
         ".agents/skills/sdd-done/SKILL.md",
         ".agents/skills/sdd-fix/SKILL.md",
+        ".claude/commands/sdd-brief.md",
+        ".claude/commands/sdd-done.md",
+        ".claude/commands/sdd-fix.md",
         "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-brief.md",
         "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md",
         "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md",
