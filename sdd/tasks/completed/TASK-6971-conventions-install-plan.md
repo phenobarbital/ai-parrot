@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6969, TASK-6968
@@ -136,4 +136,14 @@ Add all projection steps and expose warnings for dry-run without touching disk. 
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6971
+- Feature: memory-design-standing
+- Implementation SHA: 8d6835cfb6c89cbabdfb95eaf158ebb79943bcf4
+- Closed at (UTC): 2026-12-31T20:42:44+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 301s · Tokens: n/a |

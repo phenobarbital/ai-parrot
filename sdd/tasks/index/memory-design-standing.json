@@ -475,7 +475,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -492,8 +492,9 @@
       "parallelism_notes": "TASK-6969 supplies _plan_conventions and GeneratedOutcome. TASK-6968 supplies receipt fields and earlier installer.py edit.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6971-conventions-install-plan.md"
+      "completed_at": "2026-12-31T20:42:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6971-conventions-install-plan.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6972",
