@@ -12,11 +12,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import click
 import pytest
+from click.testing import CliRunner
 
+from parrot.flows.conventions import load_project_conventions
 from parrot.flows.dev_loop.feature_launcher import _preflight_sandbox
 from parrot.launcher import script_path
-from parrot.sdd.cli import VERBS
+from parrot.sdd.cli import VERBS, install
 from parrot.sdd.installer import (
     GITIGNORE_BEGIN,
     GUARD_HOOK_LINE,
@@ -25,10 +28,27 @@ from parrot.sdd.installer import (
     guard_hook_command,
     install_sdd_integration,
     load_manifest,
+    load_receipt,
+    plan_install,
     project_conventions_gaps,
     sdd_status,
     uninstall_sdd_integration,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolate_conventions_packs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep packaged packs enabled while isolating the install and lint lookups from user packs."""
+    packs = importlib.import_module("parrot.sdd.conventions.packs")
+    generation = importlib.import_module("parrot.sdd.conventions.generate")
+    load_packs = packs.load_packs
+
+    def packaged_only(_user_dir: Path | None = None) -> tuple[list[packs.RulePack], list[str]]:
+        """Load the real package resources with user pack discovery disabled."""
+        return load_packs(None)
+
+    monkeypatch.setattr(packs, "load_packs", packaged_only)
+    monkeypatch.setattr(generation, "load_packs", packaged_only)
 
 
 @pytest.fixture
@@ -1018,8 +1038,6 @@ def test_install_refuses_legacy_worktrees(tmp_path: Path, monkeypatch: pytest.Mo
 
 def test_install_cli_exit_1_on_legacy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """AC5: `parrot sdd install` (any host, --dry-run included) exits 1 and prints the recipe."""
-    from click.testing import CliRunner
-
     from parrot.sdd.cli import sdd
 
     repo = _legacy_repo(tmp_path, monkeypatch)
@@ -1160,6 +1178,381 @@ def test_install_prints_project_conventions_note(empty_repo: Path) -> None:
     """install_sdd_integration on a fresh repository notes the missing conventions."""
     actions = install_sdd_integration(empty_repo, hosts=("codex",))
     assert any(a.startswith("note: project conventions — ") for a in actions)
+
+
+_AGENT_RULE = ".agent/rules/codebase-conventions.md"
+_CLAUDE_RULE = ".claude/rules/codebase-conventions.md"
+_STANDING_INDEX = "sdd/standing/INDEX.md"
+_CONVENTIONS_SEED = "sdd/CONVENTIONS.md"
+_INSTALL_MODES = ((), ("--dry-run",), ("--regenerate-conventions",), ("--dry-run", "--regenerate-conventions"))
+
+
+def _install_cli(root: Path, *options: str, host: str = "codex") -> click.testing.Result:
+    """Run the real install command against the temporary primary checkout."""
+    return CliRunner().invoke(install, ["--path", str(root), "--host", host, "--portable", *options])
+
+
+def _track(root: Path, *paths: str) -> None:
+    """Make fixture files visible to install's tracked-file census."""
+    subprocess.run(["git", "add", "--", *paths], cwd=root, check=True)
+
+
+def _track_python(root: Path) -> None:
+    """Install tracked Python and uv metadata in a fixture repository."""
+    _python_repo(root)
+    _write(root, "uv.lock", "version = 1\n")
+    _track(root, "pyproject.toml", "uv.lock")
+
+
+def _track_svelte(root: Path) -> None:
+    """Install tracked Svelte 5 and TypeScript metadata in a fixture repository."""
+    _write(root, "package.json", '{"devDependencies": {"svelte": "^5.0.0"}}\n')
+    _write(root, "tsconfig.json", "{}\n")
+    _track(root, "package.json", "tsconfig.json")
+
+
+def _standing_rule(root: Path, note_id: str, rule: str, fields: str = "") -> Path:
+    """Write one standing note with optional additional frontmatter."""
+    target = f"sdd/standing/notes/{note_id}.md"
+    _write(root, target, f"---\nid: {note_id}\nrule: {json.dumps(rule)}\n{fields}---\n")
+    return root / target
+
+
+def _refuse_asset_write(*_args: object) -> str:
+    """Fail if a preview or invalid install dispatches even one asset action."""
+    pytest.fail("No asset action may reach _apply_asset before validation or in dry-run")
+
+
+def _installed_digest(root: Path) -> dict[str, str]:
+    """Snapshot installed files apart from the SQLite cache rebuilt on successful installs."""
+    digest = _tree_digest(root)
+    digest.pop(".parrot/procedure/wiki.db", None)
+    return digest
+
+
+def test_plan_install_lists_generated_steps(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The public plan and Click preview agree about generation and handwritten files."""
+    _track_python(empty_repo)
+    _write(empty_repo, _CLAUDE_RULE, "# Hand-written Claude rules\n")
+    monkeypatch.setattr("parrot.sdd.installer._apply_asset", _refuse_asset_write)
+    before = _tree_digest(empty_repo)
+
+    plan = {step.target: step.action for step in plan_install(empty_repo, ("claude",))}
+    assert plan[_AGENT_RULE] == "generate"
+    assert plan[_CLAUDE_RULE] == "skip-generated"
+
+    result = _install_cli(empty_repo, "--dry-run", host="claude")
+    assert result.exit_code == 0, result.output
+    assert f"plan: generate {_AGENT_RULE}" in result.output
+    assert f"plan: skip-generated {_CLAUDE_RULE}" in result.output
+    assert f"warning: {_CLAUDE_RULE} — hand-written" in result.output
+
+    result = _install_cli(empty_repo, "--dry-run", "--regenerate-conventions", host="claude")
+    assert result.exit_code == 0, result.output
+    assert f"plan: generate {_CLAUDE_RULE}" in result.output
+    assert _tree_digest(empty_repo) == before
+
+
+def test_gap_reports_stack_drift(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A newly selected pack or changed version or origin produces the stack drift cause."""
+    _track_python(empty_repo)
+    install_sdd_integration(empty_repo, hosts=("codex",))
+    assert project_conventions_gaps(empty_repo) is None
+
+    receipt = load_receipt(empty_repo)
+    python_pack = receipt["packs"]["python"]
+    for metadata in ({**python_pack, "version": python_pack["version"] + 1}, {**python_pack, "origin": "user"}):
+        _write(empty_repo, RECEIPT_PATH.as_posix(), json.dumps({**receipt, "packs": {"python": metadata}}))
+        gap = project_conventions_gaps(empty_repo)
+        assert gap is not None
+        assert gap[0] == "the detected stack differs from the generated conventions"
+
+    _write(empty_repo, RECEIPT_PATH.as_posix(), json.dumps(receipt))
+    _track_svelte(empty_repo)
+    gap = project_conventions_gaps(empty_repo)
+    assert gap is not None
+    assert gap[0] == "the detected stack differs from the generated conventions"
+    install_sdd_integration(empty_repo, hosts=("codex",))
+    assert project_conventions_gaps(empty_repo) is None
+    assert set(load_receipt(empty_repo)["packs"]) == {"python", "svelte5-typescript"}
+
+
+def test_install_generates_conventions_in_python_repo(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Python checkout receives its packaged rules, seed pre-fill and receipt hashes."""
+    _track_python(empty_repo)
+
+    result = _install_cli(empty_repo)
+
+    assert result.exit_code == 0, result.output
+    receipt = load_receipt(empty_repo)
+    assert set(receipt["packs"]) == {"python"}
+    assert receipt["packs"]["python"]["origin"] == "package"
+    rule = (empty_repo / _AGENT_RULE).read_bytes()
+    assert b"## Python\n" in rule
+    assert b"## TypeScript + Svelte\n" not in rule
+    assert receipt["generated"][_AGENT_RULE] == hashlib.sha256(rule).hexdigest()
+    assert not (empty_repo / _CLAUDE_RULE).exists()
+    seed = (empty_repo / _CONVENTIONS_SEED).read_bytes()
+    assert b"Detected package manager: uv." in seed
+    assert receipt["generated"][_CONVENTIONS_SEED] == hashlib.sha256(seed).hexdigest()
+
+
+def test_install_generates_for_svelte_only_repo(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Svelte-only checkout receives the Svelte pack and language-specific conventions."""
+    _track_svelte(empty_repo)
+
+    result = _install_cli(empty_repo)
+
+    assert result.exit_code == 0, result.output
+    rule = (empty_repo / _AGENT_RULE).read_bytes()
+    assert b"## TypeScript + Svelte\n" in rule
+    assert b"## Python\n" not in rule
+    assert set(load_receipt(empty_repo)["packs"]) == {"svelte5-typescript"}
+
+
+def test_install_is_idempotent(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reinstall preserves the installed assets, conventions and receipt byte for byte."""
+    _track_python(empty_repo)
+    _standing_rule(empty_repo, "release-check", "Check release artifacts before tagging.")
+    result = _install_cli(empty_repo, host="claude")
+    assert result.exit_code == 0, result.output
+    before = _installed_digest(empty_repo)
+    assert {_AGENT_RULE, _CLAUDE_RULE, _STANDING_INDEX, RECEIPT_PATH.as_posix()} <= before.keys()
+
+    result = _install_cli(empty_repo, host="claude")
+
+    assert result.exit_code == 0, result.output
+    assert _installed_digest(empty_repo) == before
+
+
+def test_install_claude_host_writes_identical_twin(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Selecting Claude adds a byte-identical rule and records both copies."""
+    _track_python(empty_repo)
+
+    result = _install_cli(empty_repo, host="claude")
+
+    assert result.exit_code == 0, result.output
+    agent = (empty_repo / _AGENT_RULE).read_bytes()
+    assert b"## Python\n" in agent
+    assert (empty_repo / _CLAUDE_RULE).read_bytes() == agent
+    hashes = load_receipt(empty_repo)["generated"]
+    assert hashes[_CLAUDE_RULE] == hashes[_AGENT_RULE] == hashlib.sha256(agent).hexdigest()
+
+
+def test_install_regeneration_preserves_legacy_asset_flags(empty_repo: Path) -> None:
+    """Only explicit regeneration replaces edited or foreign rules, even with keep-edits."""
+    _track_python(empty_repo)
+    result = _install_cli(empty_repo)
+    assert result.exit_code == 0, result.output
+    original = (empty_repo / _AGENT_RULE).read_bytes()
+    workflow = "sdd/WORKFLOW.md"
+    _write(empty_repo, workflow, "# Team workflow edits\n")
+    _write(empty_repo, _AGENT_RULE, "# Edited agent rules\n")
+    _write(empty_repo, _CLAUDE_RULE, "# Hand-written Claude rules\n")
+
+    result = _install_cli(empty_repo, "--force", host="claude")
+    assert result.exit_code == 0, result.output
+    assert f"warning: {_AGENT_RULE} — edited since generation" in result.output
+    assert f"warning: {_CLAUDE_RULE} — hand-written" in result.output
+    assert (empty_repo / _AGENT_RULE).read_bytes() == b"# Edited agent rules\n"
+    assert (empty_repo / _CLAUDE_RULE).read_bytes() == b"# Hand-written Claude rules\n"
+    assert (empty_repo / workflow).read_bytes() != b"# Team workflow edits\n"
+    hashes = load_receipt(empty_repo)["generated"]
+    assert hashes[_AGENT_RULE] == hashlib.sha256(original).hexdigest()
+    assert _CLAUDE_RULE not in hashes
+
+    _write(empty_repo, workflow, "# Team workflow edits\n")
+    result = _install_cli(empty_repo, "--keep-edits", "--regenerate-conventions", host="claude")
+    assert result.exit_code == 0, result.output
+    assert (empty_repo / workflow).read_bytes() == b"# Team workflow edits\n"
+    assert (empty_repo / _AGENT_RULE).read_bytes() == (empty_repo / _CLAUDE_RULE).read_bytes() == original
+
+    destination = empty_repo / "README.md"
+    prior = destination.read_bytes()
+    rule = empty_repo / _AGENT_RULE
+    rule.unlink()
+    rule.symlink_to(destination)
+    result = _install_cli(empty_repo, "--regenerate-conventions")
+    assert result.exit_code == 0, result.output
+    assert f"warning: {_AGENT_RULE} — symlinked or outside-root destination" in result.output
+    assert rule.is_symlink() and destination.read_bytes() == prior
+
+
+def test_install_prefills_only_owned_seed(empty_repo: Path) -> None:
+    """The packaged seed and previous pre-fill stay refreshable, while team edits survive regeneration."""
+    _track_python(empty_repo)
+    _write(empty_repo, _CONVENTIONS_SEED, _seed_text())
+    assert (result := _install_cli(empty_repo)).exit_code == 0, result.output
+    seed = empty_repo / _CONVENTIONS_SEED
+    assert b"Detected package manager: uv." in seed.read_bytes()
+
+    _write(empty_repo, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+    _track(empty_repo, "pnpm-lock.yaml")
+    assert (result := _install_cli(empty_repo)).exit_code == 0, result.output
+    filled = seed.read_bytes()
+    assert b"Detected package manager: uv, pnpm." in filled
+    recorded = load_receipt(empty_repo)["generated"][_CONVENTIONS_SEED]
+    assert recorded == hashlib.sha256(filled).hexdigest()
+
+    _write(empty_repo, _CONVENTIONS_SEED, "# Team conventions\n")
+    assert (result := _install_cli(empty_repo, "--regenerate-conventions")).exit_code == 0, result.output
+    assert seed.read_bytes() == b"# Team conventions\n"
+    assert load_receipt(empty_repo)["generated"][_CONVENTIONS_SEED] == recorded
+
+
+def test_install_rejects_target_collisions_before_writes(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Manifest targets and their resolved aliases are reserved across hosts and modes."""
+    _track_python(empty_repo)
+    assert (result := _install_cli(empty_repo)).exit_code == 0, result.output
+    monkeypatch.setattr("parrot.sdd.installer._apply_asset", _refuse_asset_write)
+    targets = (_CONVENTIONS_SEED, "sdd/WORKFLOW.md", ".claude/commands/sdd-start.md")
+    for target in targets:
+        _write(empty_repo, target, f"# Team edits to {target}\n")
+    alias = empty_repo / "docs-alias"
+    alias.symlink_to(empty_repo / "sdd", target_is_directory=True)
+
+    collisions = [(target, target) for target in targets]
+    collisions.append(("docs-alias/CONVENTIONS.md", _CONVENTIONS_SEED))
+    for extra, reserved in collisions:
+        _write(empty_repo, "sdd/config.json", json.dumps({"conventions_extra_targets": [extra]}))
+        before = _tree_digest(empty_repo)
+        for options in _INSTALL_MODES:
+            result = _install_cli(empty_repo, *options)
+            assert result.exit_code == 1, result.output
+            assert "conventions_extra_targets" in result.output
+            assert extra in result.output and reserved in result.output
+            assert _tree_digest(empty_repo) == before
+        assert alias.is_symlink()
+
+
+def test_install_lints_before_writing(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every blocking lint diagnostic is reported before assets or projections can change."""
+    _track_python(empty_repo)
+    _standing_rule(empty_repo, "release-check", "Check release artifacts before tagging.")
+    assert (result := _install_cli(empty_repo)).exit_code == 0, result.output
+    monkeypatch.setattr("parrot.sdd.installer._apply_asset", _refuse_asset_write)
+    _write(empty_repo, "sdd/WORKFLOW.md", "# Edited workflow asset\n")
+    _write(empty_repo, _CONVENTIONS_SEED, "# Edited team seed\n")
+    _write(empty_repo, "sdd/standing/notes/broken.md", "---\nid: broken\nrule: [unterminated\n---\n")
+    _standing_rule(empty_repo, "similar-one", "Use stable database connection pool settings.")
+    _standing_rule(empty_repo, "similar-two", "Use stable database connection pool limits.")
+    _standing_rule(empty_repo, "bad-override", "Keep backups offline.", "overrides: absent-pack-rule\n")
+    _standing_rule(empty_repo, "missing-decision", "Rotate staging credentials.", "source: adr:ADR-1\n")
+    _standing_rule(empty_repo, "proposed-decision", "Pin build images.", "source: adr:ADR-2\n")
+    _write(
+        empty_repo,
+        "docs/adr/0002-example.md",
+        "---\nid: ADR-2\nstatus: Proposed\n---\n\n## Decision\nChoose this.\n",
+    )
+    for index in range(61):
+        _standing_rule(empty_repo, f"limit-{index}", f"UniqueRule{index}" * 10)
+
+    diagnostics = (
+        ("invalid-note", "broken.md"),
+        ("too-many-notes", "active project notes"),
+        ("index-over-budget", "tokens"),
+        ("near-duplicate", "similar-one"),
+        ("override-missing", "absent-pack-rule"),
+        ("adr-missing", "ADR-1"),
+        ("adr-not-accepted", "ADR-2"),
+    )
+    before = _tree_digest(empty_repo)
+    for options in _INSTALL_MODES:
+        result = _install_cli(empty_repo, *options)
+        assert result.exit_code == 1, result.output
+        for code, detail in diagnostics:
+            assert re.search(rf"{code}[^;\n]*{re.escape(detail)}", result.output), result.output
+        assert _tree_digest(empty_repo) == before
+
+
+def test_install_repairs_only_index_drift(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale glob warns, while install alone repairs the missing or stale index."""
+    _standing_rule(empty_repo, "release-check", "Check release artifacts.", "applies_to: ['missing/**/*.py']\n")
+    installer = importlib.import_module("parrot.sdd.installer")
+    standing = importlib.import_module("parrot.memory.standing.cli").standing
+    apply_asset = installer._apply_asset
+    asset_actions: list[tuple[str, str]] = []
+
+    def record_asset(
+        root: Path, entry: dict[str, object], step: installer.PlannedAction, receipt: dict[str, object], hook: str
+    ) -> str:
+        """Record actual asset dispatch before delegating to the original writer."""
+        asset_actions.append((step.action, step.target))
+        return apply_asset(root, entry, step, receipt, hook)
+
+    monkeypatch.setattr(installer, "_apply_asset", record_asset)
+    assert (result := _install_cli(empty_repo)).exit_code == 0, result.output
+    assert "stale-glob release-check" in result.output
+    index = empty_repo / _STANDING_INDEX
+    installed = _installed_digest(empty_repo)
+    assert b"- [release-check] Check release artifacts.\n" in index.read_bytes()
+    lint_args = ["lint", "--path", str(empty_repo)]
+    for stale in (None, "outdated index\n"):
+        if stale is None:
+            index.unlink()
+        else:
+            _write(empty_repo, _STANDING_INDEX, stale)
+        result = CliRunner().invoke(standing, lint_args)
+        assert result.exit_code == 1, result.output
+        assert "index-drift" in result.output
+
+        before = _tree_digest(empty_repo)
+        asset_actions.clear()
+        assert (result := _install_cli(empty_repo, "--dry-run")).exit_code == 0, result.output
+        assert f"plan: refresh-index {_STANDING_INDEX}" in result.output
+        assert "stale-glob release-check" in result.output
+        assert not asset_actions and _tree_digest(empty_repo) == before
+
+        assert (result := _install_cli(empty_repo)).exit_code == 0, result.output
+        assert _installed_digest(empty_repo) == installed
+        assert ("skip-seed", _CONVENTIONS_SEED) in asset_actions
+        assert {"generate", "refresh-index"}.isdisjoint(action for action, _ in asset_actions)
+        assert all(target not in {_AGENT_RULE, _CLAUDE_RULE, _STANDING_INDEX} for _, target in asset_actions)
+        result = CliRunner().invoke(standing, lint_args)
+        assert result.exit_code == 0, result.output
+        assert "stale-glob release-check" in result.output and "index-drift" not in result.output
+
+
+def test_install_retires_last_rule(empty_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty render retires only unchanged selected rules, even during regeneration."""
+    edited = "docs/edited-rules.md"
+    foreign = "docs/local-rules.md"
+    _write(empty_repo, "sdd/config.json", json.dumps({"conventions_extra_targets": [edited, foreign]}))
+    _write(empty_repo, foreign, "# Local rules\n")
+    _standing_rule(empty_repo, "release-check", "Check release artifacts.")
+    assert (result := _install_cli(empty_repo, host="claude")).exit_code == 0, result.output
+    assert "Check release artifacts." in load_project_conventions(empty_repo)
+    hashes = load_receipt(empty_repo)["generated"]
+    assert set(hashes) == {_AGENT_RULE, _CLAUDE_RULE, edited}
+    claude_bytes = (empty_repo / _CLAUDE_RULE).read_bytes()
+    _write(empty_repo, edited, "# Edited rules\n")
+    _standing_rule(empty_repo, "release-check", "Check release artifacts.", "status: retired\n")
+    before = _tree_digest(empty_repo)
+
+    result = _install_cli(empty_repo, "--dry-run", "--regenerate-conventions")
+    assert result.exit_code == 0, result.output
+    assert f"plan: retire-generated {_AGENT_RULE}" in result.output
+    assert f"plan: refresh-index {_STANDING_INDEX}" in result.output
+    assert _tree_digest(empty_repo) == before
+
+    result = _install_cli(empty_repo, "--regenerate-conventions")
+    assert result.exit_code == 0, result.output
+    assert f"warning: {edited} — edited since generation" in result.output
+    assert f"warning: {foreign} — hand-written" in result.output
+    assert not (empty_repo / _AGENT_RULE).exists()
+    assert (empty_repo / _CLAUDE_RULE).read_bytes() == claude_bytes
+    assert (empty_repo / edited).read_bytes() == b"# Edited rules\n"
+    assert (empty_repo / foreign).read_bytes() == b"# Local rules\n"
+    assert load_receipt(empty_repo)["generated"] == {_CLAUDE_RULE: hashes[_CLAUDE_RULE], edited: hashes[edited]}
+    assert load_receipt(empty_repo)["packs"] == {}
+    assert (empty_repo / _STANDING_INDEX).read_text(encoding="utf-8") == (
+        "<!-- generated by `wikitoolkit standing index` — do not edit -->\n"
+    )
+    assert f"This repository has no `{_AGENT_RULE}`" in load_project_conventions(empty_repo)
+
+    after = _installed_digest(empty_repo)
+    assert (result := _install_cli(empty_repo)).exit_code == 0, result.output
+    assert _installed_digest(empty_repo) == after
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
