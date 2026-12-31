@@ -1,7 +1,10 @@
 """
 Unit tests for A2AAgentConfig (TASK-1706).
 """
+import dataclasses
 from unittest.mock import patch
+
+import pytest
 
 from parrot.integrations.a2a.models import A2AAgentConfig
 
@@ -100,3 +103,23 @@ class TestA2AAgentConfigEnvVarFallback:
         assert cfg.jwt_secret is None
         assert cfg.api_key is None
         assert cfg.hmac_secret is None
+
+
+class TestA2AAgentConfigHost:
+    """Dedicated listener bind address."""
+
+    def test_host_defaults_to_loopback(self) -> None:
+        cfg = A2AAgentConfig.from_dict("agent", {"chatbot_id": "bot"})
+        assert cfg.host == "127.0.0.1"
+
+    def test_explicit_host_is_kept(self) -> None:
+        cfg = A2AAgentConfig.from_dict("agent", {"chatbot_id": "bot", "host": "0.0.0.0"})
+        assert cfg.host == "0.0.0.0"
+
+    @pytest.mark.parametrize("value", ["", "   ", "not-an-ip", "example.com", None, 8080])
+    def test_invalid_host_is_rejected(self, value) -> None:
+        with pytest.raises(ValueError):
+            A2AAgentConfig.from_dict("agent", {"chatbot_id": "bot", "host": value})
+
+    def test_host_is_last_field(self) -> None:
+        assert dataclasses.fields(A2AAgentConfig)[-1].name == "host"
