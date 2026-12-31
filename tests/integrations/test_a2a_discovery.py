@@ -2,6 +2,8 @@
 Tests for the in-process A2A discovery registry and the ``/a2a/directory``
 endpoint (TASK-1709 — spec §2 "New Public Interfaces").
 """
+import secrets
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 from aiohttp import web
@@ -10,6 +12,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from parrot.integrations.manager import IntegrationBotManager, handle_a2a_directory
 from parrot.integrations.a2a.models import A2AAgentConfig
 
+
+_API_KEY = secrets.token_urlsafe(32)
 
 class _DummyAgent:
     def __init__(self, name: str = "TestAgent"):
@@ -37,7 +41,7 @@ class TestDiscoveryRegistryInitialization:
 
         manager._get_agent = AsyncMock(return_value=_DummyAgent())
         await manager._start_a2a_bot(
-            "First", A2AAgentConfig(name="First", chatbot_id="a")
+            "First", A2AAgentConfig(name="First", chatbot_id="a", api_key=_API_KEY)
         )
 
         assert "a2a_discovery_registry" in app
@@ -53,8 +57,8 @@ class TestDiscoveryRegistryInitialization:
 
         manager._get_agent = AsyncMock(side_effect=get_bot)
 
-        await manager._start_a2a_bot("First", A2AAgentConfig(name="First", chatbot_id="a"))
-        await manager._start_a2a_bot("Second", A2AAgentConfig(name="Second", chatbot_id="b"))
+        await manager._start_a2a_bot("First", A2AAgentConfig(name="First", chatbot_id="a", api_key=_API_KEY))
+        await manager._start_a2a_bot("Second", A2AAgentConfig(name="Second", chatbot_id="b", api_key=_API_KEY))
 
         # add_get() registers both a GET and a HEAD route on the SAME
         # resource — count distinct resources, not routes, to verify the
@@ -82,8 +86,8 @@ class TestDiscoveryRegistryInitialization:
 
         manager._get_agent = AsyncMock(side_effect=get_bot)
 
-        await manager._start_a2a_bot("First", A2AAgentConfig(name="First", chatbot_id="a"))
-        await manager._start_a2a_bot("Second", A2AAgentConfig(name="Second", chatbot_id="b"))
+        await manager._start_a2a_bot("First", A2AAgentConfig(name="First", chatbot_id="a", api_key=_API_KEY))
+        await manager._start_a2a_bot("Second", A2AAgentConfig(name="Second", chatbot_id="b", api_key=_API_KEY))
 
         well_known_resources = {
             route.resource
@@ -105,8 +109,8 @@ class TestDiscoveryRegistryMultipleAgents:
 
         manager._get_agent = AsyncMock(side_effect=get_bot)
 
-        await manager._start_a2a_bot("First", A2AAgentConfig(name="First", chatbot_id="a"))
-        await manager._start_a2a_bot("Second", A2AAgentConfig(name="Second", chatbot_id="b"))
+        await manager._start_a2a_bot("First", A2AAgentConfig(name="First", chatbot_id="a", api_key=_API_KEY))
+        await manager._start_a2a_bot("Second", A2AAgentConfig(name="Second", chatbot_id="b", api_key=_API_KEY))
 
         registry = app["a2a_discovery_registry"]
         assert set(registry.keys()) == {"First", "Second"}
@@ -118,7 +122,7 @@ class TestDirectoryEndpoint:
         manager, app = manager_with_app
         manager._get_agent = AsyncMock(return_value=_DummyAgent())
         await manager._start_a2a_bot(
-            "First", A2AAgentConfig(name="First", chatbot_id="a", tags=["x"])
+            "First", A2AAgentConfig(name="First", chatbot_id="a", tags=["x"], api_key=_API_KEY)
         )
 
         client = TestClient(TestServer(app))
@@ -139,7 +143,7 @@ class TestDirectoryEndpoint:
         manager, app = manager_with_app
         manager._get_agent = AsyncMock(return_value=_DummyAgent())
         await manager._start_a2a_bot(
-            "A2ABot", A2AAgentConfig(name="A2ABot", chatbot_id="a")
+            "A2ABot", A2AAgentConfig(name="A2ABot", chatbot_id="a", api_key=_API_KEY)
         )
         # Simulate a non-A2A bot dict being populated — it must never appear
         # in the discovery registry regardless.
@@ -171,3 +175,17 @@ class TestDirectoryEndpoint:
             assert cards == []
         finally:
             await client.close()
+
+
+class TestSkippedMountDiscovery:
+    """A rejected mount never reaches the directory."""
+
+    @pytest.mark.asyncio
+    async def test_skipped_mount_has_no_directory_entry(self, manager_with_app):
+        manager, app = manager_with_app
+        manager._get_agent = AsyncMock(return_value=_DummyAgent())
+
+        await manager._start_a2a_bot("Open", A2AAgentConfig(name="Open", chatbot_id="a"))
+
+        assert "Open" not in app.get("a2a_discovery_registry", {})
+        assert "Open" not in manager.a2a_bots

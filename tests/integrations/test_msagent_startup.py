@@ -9,6 +9,8 @@ exercised directly since they are cheap and already installed in this repo.
 """
 import builtins
 
+import secrets
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from aiohttp import web
@@ -16,6 +18,8 @@ from aiohttp import web
 from parrot.integrations.manager import IntegrationBotManager
 from parrot.integrations.msagentsdk.models import MSAgentIntegrationConfig
 
+
+_API_KEY = secrets.token_urlsafe(32)
 
 class _DummyAgent:
     def __init__(self, name: str = "MSBot"):
@@ -193,7 +197,7 @@ class TestMSAgentBotA2ACompanion:
         mock_wrapper_cls, _ = mock_wrapper
         manager._get_agent = AsyncMock(return_value=_DummyAgent())
 
-        cfg = MSAgentIntegrationConfig(name="MSBot", chatbot_id="agent", tags=["companion"])
+        cfg = MSAgentIntegrationConfig(name="MSBot", chatbot_id="agent", tags=["companion"], api_key=_API_KEY)
         with patch.dict(
             "sys.modules",
             {
@@ -275,7 +279,7 @@ class TestMSAgentBotA2ACompanion:
 
         monkeypatch.setattr(builtins, "__import__", fake_import)
 
-        cfg = MSAgentIntegrationConfig(name="MSBot", chatbot_id="agent")
+        cfg = MSAgentIntegrationConfig(name="MSBot", chatbot_id="agent", api_key=_API_KEY)
         with patch.dict(
             "sys.modules",
             {
@@ -315,7 +319,7 @@ class TestMSAgentBotO365:
             chatbot_id="agent",
             o365_client_id="cid",
             o365_client_secret="csecret",
-            redirect_uri="http://localhost/callback",
+            redirect_uri="http://localhost/callback", api_key=_API_KEY
         )
 
         result = {}
@@ -361,7 +365,7 @@ class TestMSAgentBotO365:
                 chatbot_id="agent",
                 o365_client_id="cid",
                 o365_client_secret="csecret",
-                redirect_uri="http://localhost/callback",
+                redirect_uri="http://localhost/callback", api_key=_API_KEY
             )
 
         with patch.dict(
@@ -387,3 +391,23 @@ class TestMSAgentBotO365:
             and route.resource.canonical == "/api/auth/oauth2/o365/callback"
         }
         assert len(callback_resources) == 1
+
+    @pytest.mark.asyncio
+    async def test_companion_without_credentials_is_skipped(self, manager_with_app, mock_wrapper):
+        manager, app = manager_with_app
+        mock_wrapper_cls, _ = mock_wrapper
+        manager._get_agent = AsyncMock(return_value=_DummyAgent())
+
+        cfg = MSAgentIntegrationConfig(name="MSBot", chatbot_id="agent")
+        cfg.jwt_secret = cfg.api_key = None
+        with patch.dict(
+            "sys.modules",
+            {"parrot.integrations.msagentsdk.wrapper": MagicMock(MSAgentSDKWrapper=mock_wrapper_cls)},
+        ):
+            await manager._start_msagent_bot("MSBot", cfg)
+
+        assert "MSBot" in manager.msagent_bots
+        assert "MSBot" not in manager.a2a_bots
+        assert not [r for r in app.router.routes() if r.resource.canonical.startswith("/a2a")]
+        assert len(app.middlewares) == 0
+        assert "a2a_discovery_registry" not in app
