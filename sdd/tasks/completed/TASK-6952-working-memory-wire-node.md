@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1103 — Model-Based Stateful Testing with Hypothesis State Machines
 **Spec**: `sdd/specs/stateful-test-hypothesis.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6946, TASK-6949, TASK-6951
@@ -233,4 +233,15 @@ Use the FEAT-1103 implementation worktree and check prerequisites in `sdd/tasks/
 
 ## Completion Note
 
-Pending implementation and verification through `parrot sdd task finalize`.
+- Task: TASK-6952
+- Feature: stateful-test-hypothesis
+- Implementation SHA: f8c1b71467cc09aee2d1207a49109c5c6c3f8e1d
+- Closed at (UTC): 2026-12-31T20:14:45+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | packages/ai-parrot-server/tests/e2e/test_mcp_http_stateful.py::test_working_memory_machine_over_http :: command=PARROT_TEST_E2E=1 pytest -q -rs packages/ai-parrot-server/tests/e2e/test_mcp_http_stateful.py::test_working_memory_machine_over_http :: prerequisite=permission to create local sockets |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 3 · Duration: 253s · Tokens: n/a |

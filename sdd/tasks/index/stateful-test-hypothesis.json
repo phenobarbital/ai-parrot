@@ -228,7 +228,7 @@
       "feature_id": "FEAT-1103",
       "feature": "stateful-test-hypothesis",
       "spec": "sdd/specs/stateful-test-hypothesis.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -246,8 +246,9 @@
       "parallelism_notes": "Uses thread_runner from TASK-6946, make_working_memory_machine and the session fixture from TASK-6949, and HttpDriver from TASK-6951.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:34:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6952-working-memory-wire-node.md"
+      "completed_at": "2026-12-31T20:14:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6952-working-memory-wire-node.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6953",
