@@ -228,7 +228,7 @@ def _docs_validation(worktree: Path, head: str, checked: dict[str, str | None]) 
     """Documentation-only validation: a review bound to ``head`` and no selector verdict."""
     review = worktree / "sdd/state/review.json"
     review.parent.mkdir(parents=True, exist_ok=True)
-    review.write_text(json.dumps({"head_sha": head}), encoding="utf-8")
+    review.write_text(json.dumps({"head_sha": head, "summary": "Reviewed the documentation fix."}), encoding="utf-8")
     data = review.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     return {
@@ -615,6 +615,11 @@ SCENARIOS: dict[str, Scenario] = {
             "<event>": _EVENT,
             "<why>": "cancelled",
             "<reason>": "cancelled",
+            "<ACTOR>": _ACTOR,  # `--action claim` (FEAT-1101)
+            "<execution-key>": f"inline:{_INLINE_RUN}",
+            "<supervisor-pid>": "1",
+            "<session>": "sdd-demo",  # `--action adopt-worker`
+            "<new file>": "<repo>/inputs/binding.json",  # the edited binding passed to `bind-claim`
         },
         prose=("--worktree <worktree>", "--action plan", "--action retry"),  # action names in a sentence
         forbidden=("unrecognized arguments", "does not accept", "requires --", "unsupported action"),
@@ -1014,7 +1019,7 @@ def test_install_then_every_documented_helper_invocation(
 def test_installed_wheel_runs_every_closure_action(
     managed_home: Path, tools_dir: Path, foreign_repo: tuple[Path, Path]
 ) -> None:
-    """FEAT-1031: the ten closure actions against a real ledger and local remote, through the installed CLI only."""
+    """Exercise closure actions against a real ledger and local remote through the installed CLI."""
     repo, _ = foreign_repo
     env = _env(managed_home, tools_dir)
     env.pop("PARROT_SDD_SANDBOX_BACKEND", None)  # binding, preparation and release are host actions
@@ -1052,14 +1057,21 @@ def test_installed_wheel_runs_every_closure_action(
     issue = found.group(0)
 
     def claim() -> dict:
-        """Claim the issue and bind this process as its supervisor; return the audited expectation."""
-        claimed = run("wikitoolkit", "ledger", "claim", issue, "--actor", _ACTOR)
+        """Claim the issue under this process and verify the installed CLI's recorded binding."""
+        path = inputs / "binding.json"
+        path.unlink(missing_ok=True)
+        result = closure(
+            (0,), "claim", "--root", str(repo), "--issue", issue, "--actor", _ACTOR,
+            "--execution-key", f"inline:{_INLINE_RUN}", "--supervisor-pid", str(os.getpid()),
+            "--binding-file", str(path),
+        )  # fmt: skip
+        binding = result["binding"]
+        assert json.loads(path.read_text(encoding="utf-8")) == binding
         audit = closure((0, 4), "audit-claims", "--root", str(repo))
-        row = next((a for a in audit["audits"] if a["issue_id"] == issue), None)
-        assert row, (claimed.stdout, claimed.stderr, audit)
-        payload = _binding_payload(issue, row["expectation"], f"inline:{_INLINE_RUN}")
-        closure((0,), "bind-claim", "--root", str(repo), "--binding-file", write("binding.json", payload))
-        return row["expectation"]
+        row = next(a for a in audit["audits"] if a["issue_id"] == issue)
+        assert row["expectation"] == binding["expectation"]
+        assert row["binding"] == binding
+        return binding["expectation"]
 
     def release(expected: tuple[int, ...], expectation: dict, *extra: str) -> dict:
         return closure(

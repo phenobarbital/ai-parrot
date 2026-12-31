@@ -273,6 +273,16 @@ class ClosureReceipt(BaseModel):
             _hex(value, 12)
         return values
 
+    @model_validator(mode="after")
+    def _phase_evidence(self) -> "ClosureReceipt":
+        """Require the integration proof and events that the recorded phase depends on."""
+        proven = self.integration_sha is not None and self.observed_base_sha is not None
+        if self.phase in {"confirmed", "applied", "pending_delivery", "complete"} and not proven:
+            raise ValueError(f"closure receipt phase {self.phase} requires its integration proof")
+        if self.phase in {"pending_delivery", "complete"} and not self.event_ids:
+            raise ValueError(f"closure receipt phase {self.phase} requires applied events")
+        return self
+
 
 class ClaimBinding(BaseModel):
     """Recorded ownership observation, including incomplete legacy identities."""

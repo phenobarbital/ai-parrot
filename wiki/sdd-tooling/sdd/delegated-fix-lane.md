@@ -50,11 +50,56 @@ nonempty, trimmed and at most 4096 characters.
 
 ## Usage Examples
 
-Bind on the host immediately after claiming. The invoking verified supervisor can voluntarily withdraw its own
-running claim before handoff using the saved binding and the current lifecycle revision:
+Claim on the host with `--action claim`: it claims the issue and writes the first binding together.
+A claim made in any other way stays unbound, and only a reviewed release can free it.
 
 ```bash
-parrot sdd closeout resolve-issues --action bind-claim --root "$MAIN_ROOT" --binding-file "$BINDING"
+parrot sdd closeout resolve-issues --action claim --root "$MAIN_ROOT" --issue "$ISSUE" --actor "$ACTOR" --execution-key "$EXECUTION_KEY" --supervisor-pid "$SUPERVISOR_PID" --binding-file "$BINDING"
+```
+
+`claim` is refused in a worker sandbox (exit 2). `--binding-file` must name a new file (exit 2 otherwise). When
+`--supervisor-pid` is not the calling process or one of its live ancestors, the claim is refused with exit 3 before
+the issue is claimed. An issue that is not open gives exit 3, and the new binding file is removed. If writing the
+first binding fails after the claim, the issue stays claimed and unbound, and the error names the revision. That
+claim can then be freed only by `release-claim --reviewed-orphan`, after a human review.
+
+### Adopting a manual worker
+
+`adopt-worker` records a live tmux worker against a claim whose launch failed, so the claim moves from
+`launch_pending` to `handed_off` and is no longer `handoff_pending`. It takes `--root`, `--issue`,
+`--expected-revision`, `--tmux-session` and `--reason`:
+
+```bash
+parrot sdd closeout resolve-issues --action adopt-worker --root "$MAIN_ROOT" --issue "$ISSUE" --expected-revision "$REVISION" --tmux-session "$SESSION" --reason "<reason>"
+```
+
+It refuses, with exit 3, when:
+
+- the issue is no longer claimed, or its current revision is not `--expected-revision`;
+- the claim has no binding file, or its binding is no longer `launch_pending`;
+- the recorded launcher is still live and the calling process is not its supervisor;
+- `--tmux-session` is not a live worker session of this repository, or it did not start in a registered worktree;
+- the worktree name does not match the execution key: `feat-<FEAT-ID>-…` for `FEAT-<NNN>`, or `fix-<KEY>-…` or
+  `hotfix-<KEY>-…` for `BRIEF-<KEY>`;
+- the session's pane is dead, or the pane's worktree changed during verification, or the pane's process start or
+  boot identity cannot be read.
+
+It refuses with exit 2 in a worker sandbox, and for an invalid `--reason` (nonempty, trimmed, at most 4096
+characters). On success it writes the pane, process and host identity into the binding and exits 0 with
+`status: adopted`. The claim then stays with the worker. `--dry-run` only reports `would-adopt`; it runs none of
+the checks above.
+
+The binding is the evidence: adoption never proves the worker is healthy, so check `tmux ls` on the launch host.
+Adopt the session when it is running. Do not release the claim while it is running or its status is uncertain.
+
+### Binding updates and release
+
+`bind-claim` only updates a binding that already exists. It refuses a claim that has no binding (`only --action
+claim writes the first one`) and any replacement of a binding whose owner may still be live. The invoking verified
+supervisor can voluntarily withdraw its own running claim before handoff using the saved binding and the current
+lifecycle revision:
+
+```bash
 parrot sdd closeout resolve-issues --action release-claim --root "$MAIN_ROOT" --issue "$ISSUE" --expected-revision "$REVISION" --reason "cancelled" --owner-binding "$BINDING"
 parrot sdd closeout resolve-issues --action audit-claims --root "$MAIN_ROOT"
 ```

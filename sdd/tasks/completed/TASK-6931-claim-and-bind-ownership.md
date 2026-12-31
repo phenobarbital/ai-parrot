@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1101 — Ledger Claim Ownership and Closure Recovery Fixes
 **Spec**: `sdd/specs/scripts-issue-claims-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6930
@@ -200,10 +200,14 @@ Add `test_claim_and_bind_records_the_caller`, `test_foreign_supervisor_claims_no
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6931
+- Feature: scripts-issue-claims-fixes
+- Implementation SHA: 9d1c589785e8a8964c65da306d3f9290cbfb67d7
+- Closed at (UTC): 2026-12-30T23:02:28+00:00
+- Fix commits: none
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 (first: gpt-6.1-terra stopped with no change) · Duration: 548s · Tokens: n/a |

@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-30T22:32:44+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-31T02:10:13+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -62,7 +62,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -74,9 +74,10 @@
       "parallel": true,
       "parallelism_notes": "No dependencies; creates the symbols that the later tasks import.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6930-closure-store-scan-and-quarantine.md"
+      "started_at": "2026-12-30T22:35:19+00:00",
+      "completed_at": "2026-12-30T22:46:26+00:00",
+      "file": "sdd/tasks/completed/TASK-6930-closure-store-scan-and-quarantine.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6931",
@@ -85,7 +86,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -100,9 +101,10 @@
       "parallel": true,
       "parallelism_notes": "Needs ClosureStore.scan and the strict receipt from TASK-6930 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6931-claim-and-bind-ownership.md"
+      "started_at": "2026-12-30T22:35:19+00:00",
+      "completed_at": "2026-12-30T23:02:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6931-claim-and-bind-ownership.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6932",
@@ -111,7 +113,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -126,9 +128,10 @@
       "parallel": true,
       "parallelism_notes": "Needs scan(), repository_id, commit_id, tree_entry and the _git timeout from TASK-6930 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6932-closure-preparation-lock-and-retry.md"
+      "started_at": "2026-12-30T22:35:19+00:00",
+      "completed_at": "2026-12-30T23:02:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6932-closure-preparation-lock-and-retry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6933",
@@ -137,7 +140,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -158,9 +161,10 @@
       "parallel": true,
       "parallelism_notes": "Calls claim_and_bind and adopt_worker from TASK-6931 (issue_claims.py) and retry_report from TASK-6932 (issue_closure.py); edits the test files both of them change.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6933-closeout-cli-claim-adopt-quarantine.md"
+      "started_at": "2026-12-30T22:35:19+00:00",
+      "completed_at": "2026-12-30T23:32:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6933-closeout-cli-claim-adopt-quarantine.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6934",
@@ -169,7 +173,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -181,9 +185,10 @@
       "parallel": true,
       "parallelism_notes": "Documents the actions created by TASK-6933 (close_resolved_issues.py) and edits test_issue_closure_workflows.py after it.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6934-closure-workflow-guidance.md"
+      "started_at": "2026-12-30T22:35:19+00:00",
+      "completed_at": "2026-12-31T00:30:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6934-closure-workflow-guidance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6935",
@@ -192,7 +197,7 @@
       "feature_id": "FEAT-1101",
       "feature": "scripts-issue-claims-fixes",
       "spec": "sdd/specs/scripts-issue-claims-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -204,9 +209,264 @@
       "parallel": true,
       "parallelism_notes": "Documents behaviour merged by TASK-6933 (close_resolved_issues.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6935-closure-recovery-documentation.md"
+      "started_at": "2026-12-30T22:35:19+00:00",
+      "completed_at": "2026-12-30T23:42:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6935-closure-recovery-documentation.md",
+      "verification": "verified"
     }
-  ]
+  ],
+  "issue_resolutions": {
+    "issue:7b559f3f3fd8": {
+      "issue_id": "issue:7b559f3f3fd8",
+      "outcome": "resolved",
+      "reason": "bind_claim refuses a first binding; claim_and_bind writes it in the claiming action. Host copies under .claude/commands are tracked under issue 9f283eb62d0a.",
+      "task_ids": [
+        "TASK-6931",
+        "TASK-6933",
+        "TASK-6934"
+      ],
+      "commit_shas": [
+        "3ad34408d504da47530a9011ba2031bfc8d3d105",
+        "c95669d655674b72a60011e3a3b3069be9ff3081",
+        "790bb454782ba90893218c3282c4044de1f23b81",
+        "3382b488faa0776b89431cdfa02faf304c7cc07b"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py",
+        "packages/ai-parrot/tests/sdd/test_issue_claims.py"
+      ]
+    },
+    "issue:49cc338b4427": {
+      "issue_id": "issue:49cc338b4427",
+      "outcome": "resolved",
+      "reason": "prepare holds the binding locks through publication; the review fix reports a claim changed meanwhile as unowned.",
+      "task_ids": [
+        "TASK-6932"
+      ],
+      "commit_shas": [
+        "1f789ca86ce55efdc0e1d6cb63bfccb063afb88f",
+        "6b4b2eada2311a0668f10966b3cff816f8277ecf",
+        "23d187c2075475b70975168859a467ebeb30594a"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py",
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:434362d826c3": {
+      "issue_id": "issue:434362d826c3",
+      "outcome": "resolved",
+      "reason": "adopt-worker records a hand-started worker for the binding's own execution.",
+      "task_ids": [
+        "TASK-6931",
+        "TASK-6933",
+        "TASK-6934"
+      ],
+      "commit_shas": [
+        "3ad34408d504da47530a9011ba2031bfc8d3d105",
+        "c95669d655674b72a60011e3a3b3069be9ff3081",
+        "790bb454782ba90893218c3282c4044de1f23b81",
+        "3382b488faa0776b89431cdfa02faf304c7cc07b"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py",
+        "packages/ai-parrot/tests/sdd/test_issue_claims.py"
+      ]
+    },
+    "issue:8761c068db4e": {
+      "issue_id": "issue:8761c068db4e",
+      "outcome": "partial",
+      "reason": "retry prints a row per operation, but a sqlite error can still abort the pass (issue f7691ad40028) and a mixed invalid run exits 0 (issue 82e589f82612).",
+      "task_ids": [
+        "TASK-6932",
+        "TASK-6933"
+      ],
+      "commit_shas": [
+        "1f789ca86ce55efdc0e1d6cb63bfccb063afb88f",
+        "6b4b2eada2311a0668f10966b3cff816f8277ecf",
+        "23d187c2075475b70975168859a467ebeb30594a",
+        "790bb454782ba90893218c3282c4044de1f23b81",
+        "3382b488faa0776b89431cdfa02faf304c7cc07b"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py",
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:3d91db11ea13": {
+      "issue_id": "issue:3d91db11ea13",
+      "outcome": "resolved",
+      "reason": "unknown_revision keeps the operation confirmed and retryable.",
+      "task_ids": [
+        "TASK-6932"
+      ],
+      "commit_shas": [
+        "1f789ca86ce55efdc0e1d6cb63bfccb063afb88f",
+        "6b4b2eada2311a0668f10966b3cff816f8277ecf",
+        "23d187c2075475b70975168859a467ebeb30594a"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py",
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:53cc280c196d": {
+      "issue_id": "issue:53cc280c196d",
+      "outcome": "resolved",
+      "reason": "The proof fetch has its own 300 s limit.",
+      "task_ids": [
+        "TASK-6930",
+        "TASK-6932"
+      ],
+      "commit_shas": [
+        "886f98e81b7b927b29201df1f05258c20e416c26",
+        "da3202c2600dd3c0e90d5cd83505bba0f9bfe63f",
+        "1f789ca86ce55efdc0e1d6cb63bfccb063afb88f",
+        "6b4b2eada2311a0668f10966b3cff816f8277ecf",
+        "23d187c2075475b70975168859a467ebeb30594a"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py",
+        "packages/ai-parrot/tests/knowledge/wiki/test_closure_store.py",
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:baaaf6eb8d59": {
+      "issue_id": "issue:baaaf6eb8d59",
+      "outcome": "resolved",
+      "reason": "scan reports corrupt records and quarantine moves them; a remaining limit edge is issue db7511edc024.",
+      "task_ids": [
+        "TASK-6930",
+        "TASK-6931",
+        "TASK-6933"
+      ],
+      "commit_shas": [
+        "886f98e81b7b927b29201df1f05258c20e416c26",
+        "da3202c2600dd3c0e90d5cd83505bba0f9bfe63f",
+        "3ad34408d504da47530a9011ba2031bfc8d3d105",
+        "c95669d655674b72a60011e3a3b3069be9ff3081",
+        "790bb454782ba90893218c3282c4044de1f23b81",
+        "3382b488faa0776b89431cdfa02faf304c7cc07b"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py",
+        "packages/ai-parrot/tests/knowledge/wiki/test_closure_store.py"
+      ]
+    },
+    "issue:d6029c95ba10": {
+      "issue_id": "issue:d6029c95ba10",
+      "outcome": "resolved",
+      "reason": "Phase/evidence validator plus refusal of empty review and unexplained failed runner.",
+      "task_ids": [
+        "TASK-6930",
+        "TASK-6933"
+      ],
+      "commit_shas": [
+        "886f98e81b7b927b29201df1f05258c20e416c26",
+        "da3202c2600dd3c0e90d5cd83505bba0f9bfe63f",
+        "790bb454782ba90893218c3282c4044de1f23b81",
+        "3382b488faa0776b89431cdfa02faf304c7cc07b"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/resolution_models.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/tests/knowledge/wiki/test_closure_store.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py"
+      ]
+    },
+    "issue:f9942ec169cc": {
+      "issue_id": "issue:f9942ec169cc",
+      "outcome": "resolved",
+      "reason": "tmux data is parsed strictly and claim-free audits report unreadable records.",
+      "task_ids": [
+        "TASK-6931",
+        "TASK-6933"
+      ],
+      "commit_shas": [
+        "3ad34408d504da47530a9011ba2031bfc8d3d105",
+        "c95669d655674b72a60011e3a3b3069be9ff3081",
+        "790bb454782ba90893218c3282c4044de1f23b81",
+        "3382b488faa0776b89431cdfa02faf304c7cc07b"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py",
+        "packages/ai-parrot/tests/sdd/test_issue_claims.py"
+      ]
+    },
+    "issue:ac67579bfbb8": {
+      "issue_id": "issue:ac67579bfbb8",
+      "outcome": "partial",
+      "reason": "Shared Git helpers and binding reads are in place; some duplication remains (issue d84b6078a126).",
+      "task_ids": [
+        "TASK-6930",
+        "TASK-6931",
+        "TASK-6932",
+        "TASK-6933"
+      ],
+      "commit_shas": [
+        "886f98e81b7b927b29201df1f05258c20e416c26",
+        "da3202c2600dd3c0e90d5cd83505bba0f9bfe63f",
+        "3ad34408d504da47530a9011ba2031bfc8d3d105",
+        "c95669d655674b72a60011e3a3b3069be9ff3081",
+        "1f789ca86ce55efdc0e1d6cb63bfccb063afb88f",
+        "6b4b2eada2311a0668f10966b3cff816f8277ecf",
+        "23d187c2075475b70975168859a467ebeb30594a",
+        "790bb454782ba90893218c3282c4044de1f23b81",
+        "3382b488faa0776b89431cdfa02faf304c7cc07b"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py"
+      ]
+    },
+    "issue:9f283eb62d0a": {
+      "issue_id": "issue:9f283eb62d0a",
+      "outcome": "resolved",
+      "reason": "Packaged, Antigravity, Codex and host .claude/commands copies and the wiki are updated; the three host command files were copied on the host and TASK-6934 validation passes 68/68.",
+      "task_ids": [
+        "TASK-6931",
+        "TASK-6934",
+        "TASK-6935"
+      ],
+      "commit_shas": [
+        "b6043eafe533c6b12408f3788033d0e10898e404",
+        "1758bbf2a4c1530581200ca8f8de3bc215286e45",
+        "9fd10d117b36910270baea84b49da53ce22c0158",
+        "3d493570c40bd6aec96ae5339abc59c72fa093c1"
+      ],
+      "resolution_files": [
+        ".agent/workflows/sdd-brief.md",
+        ".agent/workflows/sdd-done.md",
+        ".agent/workflows/sdd-fix.md",
+        ".agents/skills/sdd-brief/SKILL.md",
+        ".agents/skills/sdd-done/SKILL.md",
+        ".agents/skills/sdd-fix/SKILL.md",
+        ".claude/commands/sdd-brief.md",
+        ".claude/commands/sdd-done.md",
+        ".claude/commands/sdd-fix.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-brief.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-brief/SKILL.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-done/SKILL.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-brief.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md",
+        "wiki/sdd-tooling/sdd/delegated-fix-lane.md",
+        "wiki/sdd-tooling/sdd/ledger-outbox.md"
+      ]
+    }
+  }
 }

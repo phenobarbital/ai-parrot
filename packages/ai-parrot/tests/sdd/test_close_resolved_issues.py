@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import importlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -18,9 +21,10 @@ from parrot.sdd.scripts.close_resolved_issues import (
     collect_links,
     main,
 )
-from parrot.knowledge.wiki.ledger.resolution_models import ClosureReceipt
+from parrot.knowledge.wiki.ledger.resolution_models import ClosureReceipt, ClosureValidation
+from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.sdd.scripts import close_resolved_issues as closeout_cli
-from parrot.sdd.scripts import issue_closure
+from parrot.sdd.scripts import issue_claims, issue_closure
 
 ISSUE_A = "issue:aaaaaaaaaaaa"
 ISSUE_B = "issue:bbbbbbbbbbbb"
@@ -392,11 +396,15 @@ def test_confirm_and_retry_propagate_phase_exit_precedence(
     async def fake_confirm(**_: object) -> ClosureReceipt:
         return pending
 
-    async def fake_retry(**_: object) -> list[ClosureReceipt]:
-        return [pending, blocked]
+    async def fake_retry(**_: object) -> list[dict[str, object]]:
+        return [
+            pending.model_dump(mode="json"),
+            {**blocked.model_dump(mode="json"), "operation_id": "b" * 64},
+            {"operation_id": "c" * 64, "phase": "error", "error": "network unavailable"},
+        ]
 
     monkeypatch.setattr(issue_closure, "confirm_closure", fake_confirm)
-    monkeypatch.setattr(issue_closure, "retry_closures", fake_retry)
+    monkeypatch.setattr(issue_closure, "retry_report", fake_retry)
 
     assert main(["--action", "confirm", "--root", str(tmp_path), "--operation", operation]) == 4
     confirm_output = json.loads(capsys.readouterr().out)
@@ -405,6 +413,220 @@ def test_confirm_and_retry_propagate_phase_exit_precedence(
     assert main(["--action", "retry", "--root", str(tmp_path)]) == 3
     retry_output = json.loads(capsys.readouterr().out)
     assert retry_output["status"] == "conflict"
+    assert [row["phase"] for row in retry_output["receipts"]] == ["pending_merge", "blocked", "error"]
+
+
+@pytest.mark.parametrize(
+    ("errors", "complete", "expected"),
+    [
+        (["invalid input"], False, 2),
+        (["invalid input"], True, 0),
+        (["invalid input", "command timed out"], True, 4),
+        (["transient failure", "revision conflict"], False, 3),
+    ],
+)
+def test_retry_exit_uses_every_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    errors: list[str],
+    complete: bool,
+    expected: int,
+) -> None:
+    """Keep row errors visible even when the remaining results determine the exit."""
+    rows = [{"operation_id": str(i) * 64, "phase": "error", "error": error} for i, error in enumerate(errors)]
+    if complete:
+        rows.append({"operation_id": "f" * 64, "phase": "complete"})
+
+    async def fake_retry(**_: object) -> list[dict[str, str]]:
+        return rows
+
+    monkeypatch.setattr(issue_closure, "retry_report", fake_retry)
+    assert main(["--action", "retry", "--root", str(tmp_path)]) == expected
+    assert json.loads(capsys.readouterr().out)["receipts"] == rows
+
+
+def test_cli_claim_adopt_and_quarantine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Claim locally, adopt the selected worker, and quarantine only an unreadable entry."""
+    monkeypatch.delenv("PARROT_SDD_SANDBOX_BACKEND", raising=False)
+    service = LedgerService.from_root(tmp_path)
+    actor = "agent:claim-cli"
+    issue = asyncio.run(service.open_issue("claim cli", "body", discovered_from="spec:FEAT-900", actor=actor))
+    binding_file = tmp_path / "binding.json"
+    _, ledger_dir, store = issue_closure._storage(tmp_path)
+    claim = [
+        "--action",
+        "claim",
+        "--root",
+        str(tmp_path),
+        "--issue",
+        issue,
+        "--actor",
+        actor,
+        "--execution-key",
+        "FEAT-900",
+        "--supervisor-pid",
+        str(os.getpid()),
+        "--binding-file",
+        str(binding_file),
+    ]
+
+    def run(*argv: str) -> tuple[int, dict]:
+        """Return the command's exit code and JSON report."""
+        capsys.readouterr()
+        code = main(list(argv))
+        out = capsys.readouterr().out
+        return code, json.loads(out[out.index("{") :])
+
+    assert run(*claim, "--reason", "unexpected")[0] == 2
+    assert run(*claim, "--dry-run")[0] == 0
+    assert not binding_file.exists() and not (ledger_dir / "closure").exists()
+    binding_file.symlink_to(tmp_path / "missing.json")
+    assert run(*claim)[0] == 2
+    assert asyncio.run(service.issue_expectation(issue)).status == "open"
+    binding_file.unlink()
+    code, report = run(*claim)
+    assert code == 0, report
+    binding = report["binding"]
+    assert json.loads(binding_file.read_text()) == binding
+    expectation = asyncio.run(service.issue_expectation(issue))
+    assert binding["expectation"] == expectation.model_dump(mode="json") and binding["pid"] == os.getpid()
+    assert run(*claim)[0] == 2
+    assert run(*claim, "--binding-file", str(tmp_path / "lost-race.json"))[0] == 3
+    assert not (tmp_path / "lost-race.json").exists()
+
+    binding["phase"] = "launch_pending"
+    binding_file.write_text(json.dumps(binding))
+    assert run("--action", "bind-claim", "--root", str(tmp_path), "--binding-file", str(binding_file))[0] == 0
+
+    def worker(_root: Path, previous: issue_claims.ClaimBinding, session: str) -> issue_claims.ClaimBinding:
+        """Supply the tmux observation while exercising the real adoption checks and write."""
+        assert session == "worker"
+        return previous.model_copy(update={"phase": "handed_off", "tmux_session": session, "tmux_pane": "%1"})
+
+    monkeypatch.setattr(issue_claims, "_worker_binding", worker)
+    adopt = [
+        "--action",
+        "adopt-worker",
+        "--root",
+        str(tmp_path),
+        "--issue",
+        issue,
+        "--tmux-session",
+        "worker",
+        "--reason",
+        "manually started",
+    ]
+    assert run(*adopt)[0] == 2
+    adopt += ["--expected-revision", expectation.lifecycle_event_id]
+    path = store._claim_path(issue, expectation.lifecycle_event_id)
+    before = path.read_bytes()
+    assert run(*adopt, "--dry-run")[0] == 0 and path.read_bytes() == before
+    code, report = run(*adopt)
+    assert code == 0 and report["binding"]["phase"] == "handed_off"
+    assert run(*adopt)[0] == 3
+
+    corrupt = ledger_dir / "closure/operations/corrupt"
+    _write(corrupt, "unreadable")
+    quarantine = ["--action", "quarantine", "--root", str(tmp_path), "--reason", "broken record"]
+    assert run(*quarantine, "--entry", "operations/unknown")[0] == 2
+    assert run(*quarantine, "--entry", path.relative_to(ledger_dir / "closure").as_posix())[0] == 2
+    assert run(*quarantine, "--entry", "operations/corrupt", "--dry-run")[0] == 0
+    assert corrupt.is_file()
+    code, report = run(*quarantine, "--entry", "operations/corrupt")
+    assert code == 0 and not corrupt.exists()
+    destination = Path(report["path"])
+    assert (destination / corrupt.name).read_bytes() == b"unreadable"
+    assert json.loads((destination / "note.json").read_text())["reason"] == "broken record"
+
+
+def test_audit_and_status_report_unreadable_entries_without_claims(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """List storage problems even when the ledger and its claim rows are absent."""
+    _, ledger_dir, _ = issue_closure._storage(tmp_path)
+    closure_root = ledger_dir / "closure"
+    for action, rows in [("audit-claims", "audits"), ("status", "operations")]:
+        assert main(["--action", action, "--root", str(tmp_path)]) == 0
+        assert json.loads(capsys.readouterr().out)[rows] == []
+    assert not closure_root.exists()
+    entries = {"operations/corrupt", f"claims/{'a' * 12}/{'b' * 12}.json"}
+    for entry in entries:
+        _write(closure_root / entry, "invalid")
+    for action, rows in [("audit-claims", "audits"), ("status", "operations")]:
+        assert main(["--action", action, "--root", str(tmp_path)]) == 4
+        report = json.loads(capsys.readouterr().out)
+        assert report["status"] == "pending" and report[rows] == []
+        assert set(report["unreadable"]) == entries
+    monkeypatch.delenv("PARROT_SDD_SANDBOX_BACKEND", raising=False)
+    assert main(["--action", "retry", "--root", str(tmp_path)]) == 3
+    assert [row["phase"] for row in json.loads(capsys.readouterr().out)["receipts"]] == ["error"]
+
+
+@pytest.mark.parametrize(("failed", "errors", "status"), [(2, 0, "ok"), (0, 2, "passed"), (0, 0, "failed")])
+def test_contradictory_verdict_and_empty_review_are_refused(
+    tmp_path: Path, failed: int, errors: int, status: str
+) -> None:
+    """A failed runner requires its own baseline evidence and the review requires a summary."""
+    head = "a" * 40
+    runner = {
+        "runner": "pytest",
+        "suite": "demo",
+        "tests": 1 + failed + errors,
+        "passed": 1,
+        "failed": failed,
+        "errors": errors,
+        "skipped": 0,
+        "cached": 0,
+        "duration_s": 0.1,
+        "exit_code": 1,
+        "status": status,
+    }
+    verdict = {"schema": 1, "status": "passed", "tier": "merge", "runners": [runner], "failures": []}
+
+    def artifact(name: str, payload: dict, media_type: str) -> dict:
+        """Write and reference the exact evidence bytes."""
+        data = json.dumps(payload).encode()
+        (tmp_path / name).write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        return {
+            "artifact_id": digest,
+            "sha256": digest,
+            "relative_path": name,
+            "size_bytes": len(data),
+            "media_type": media_type,
+        }
+
+    def check(summary: str | int) -> None:
+        """Verify the revision-bound review and verdict."""
+        validation = ClosureValidation(
+            head_sha=head,
+            checked_files={},
+            verdict=verdict,
+            documentation_only=False,
+            review=artifact("review.json", {"head_sha": head, "summary": summary}, "application/json"),
+            artifacts=[
+                artifact(
+                    "verdict.json",
+                    {"schema_version": 1, "head_sha": head, "verdict": verdict},
+                    closeout_cli._VERDICT_MEDIA_TYPE,
+                )
+            ],
+        )
+        closeout_cli._verified_artifacts(tmp_path, validation)
+
+    failure = {"runner": "vitest", "nodeid": "test_old", "verdict": "baseline_red", "excerpt": "baseline"}
+    verdict["failures"] = [failure]
+    with pytest.raises(ValueError, match="validation_not_executed_or_passing"):
+        check("Reviewed")
+    failure["runner"] = "pytest"
+    check("Reviewed")
+    with pytest.raises(ValueError, match="empty_review"):
+        check("  ")
+    with pytest.raises(ValueError, match="empty_review"):
+        check(42)
 
 
 @pytest.mark.parametrize(("action", "code"), [("prepare", 0), ("confirm", 4)])

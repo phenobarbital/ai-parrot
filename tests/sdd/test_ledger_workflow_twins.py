@@ -316,8 +316,9 @@ class TestFixTwins:
             content = read_workflow_file(path)
             assert "--action release-claim" in content, path
             assert "--owner-binding" in content, path
+            assert "--action claim" in content, path
             assert "--action bind-claim" in content, path
-            assert "ledger claim" in content, path
+            assert "adopt-worker" in content, path
             assert "wikitoolkit ledger unclaim" not in content, path
 
     def test_all_twins_require_a_pr_on_the_fast_lane(self):

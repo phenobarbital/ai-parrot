@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1101 — Ledger Claim Ownership and Closure Recovery Fixes
 **Spec**: `sdd/specs/scripts-issue-claims-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6930
@@ -198,10 +198,14 @@ Add `test_release_cannot_run_between_ownership_and_publication`, `test_unknown_r
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6932
+- Feature: scripts-issue-claims-fixes
+- Implementation SHA: ac76deb58090a1027f71c5d224e0642788224ea1
+- Closed at (UTC): 2026-12-30T23:02:30+00:00
+- Fix commits: 9630aef67e8541a21a3ba57832f6b8553162ebbd
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 625s · Tokens: n/a |

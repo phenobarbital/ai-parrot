@@ -52,6 +52,56 @@ PR is merged, the base already holds every checked file, or the remote cannot be
 whose files changed again if no PR number is known, so review that case yourself. No workflow runs it automatically.
 Superseding a pending closure can permit a separately guarded claim release.
 
+### Retry rows and exits
+
+`--action retry` makes one bounded pass over every pending closure operation, or over the one named by
+`--operation`, and prints one row per operation. A row carries the receipt `phase`. A row for an operation that
+cannot be read has `phase: "error"` and the reason in `error`.
+
+| Row `phase` | Meaning | Row exit |
+| --- | --- | --- |
+| `complete`, `superseded` | Finished or retired; nothing to do. | 0 |
+| `prepared`, `pending_merge`, `confirmed`, `applied`, `pending_delivery` | In progress, waiting for the PR, the merge or delivery. Retry after integration. | 4 |
+| `blocked` | Refused by a guard. Review it before any retry. | 3 |
+| `error` from a failed retry | Decided by the error text. `conflict`, `stale`, `ambiguous`, `contradictory` or `already_terminal` gives 3. `busy`, `locked`, `pending`, `transient`, `network`, `lock`, `retry`, `incomplete`, `timed out`, `temporarily unavailable` or a timeout gives 4. Any other error gives 2. | 2, 3 or 4 |
+| `error` for an unreadable record | The operation file is corrupt. Retry never reads it; see Unreadable records. | 3 |
+
+The command exit code is aggregated from the rows. It is 3 when any row is 3. Otherwise it is 4 when any row is 4.
+Otherwise it is 2 only when every row is 2, and in every other case, including no rows, it is 0. An invalid row
+next to complete rows therefore still exits 0, so read each row's `error`. The `status` field follows the exit code:
+`complete`, `invalid`, `conflict` or `pending`. `--dry-run` reports `would-retry` and exits 0 without changing anything.
+
+### Unreadable records
+
+A closure record that cannot be parsed or validated is isolated, never repaired. `status`, `audit-claims` and `retry`
+list each one under `unreadable`, keyed by its path under `<ledger-dir>/closure/`, for example `operations/<file>`
+or `claims/<file>`. Readable records stay available.
+
+- `status` exits 4 while any record is unreadable.
+- `retry` reports an unreadable operation with exit 3 and does not retry it.
+- `audit-claims` exits 4. An unreadable operation may own any claim, so every claim carries `closure_storage_error`
+  and none is release-eligible. An unreadable claim binding makes only that claim `unknown`, with `binding: unreadable`,
+  and it is not release-eligible.
+
+### Quarantine
+
+`--action quarantine` sets one unreadable record aside. It repairs, closes, retries, releases and supersedes nothing.
+
+```bash
+parrot sdd closeout resolve-issues --action quarantine --root "$MAIN_ROOT" --entry "$ENTRY" --reason "<reason>" --dry-run
+parrot sdd closeout resolve-issues --action quarantine --root "$MAIN_ROOT" --entry "$ENTRY" --reason "<reason>"
+```
+
+- `--entry` must be an exact key from `unreadable`. A readable or unknown entry is refused with exit 2. The reason
+  follows the release reason rules: nonempty, trimmed, at most 4096 characters.
+- The move runs on the host only. A sandboxed run without `--dry-run` is refused with exit 2.
+- The record moves to `<ledger-dir>/closure/quarantine/<UTC timestamp>-<uuid>-<name>/`. The directory keeps the
+  original file name and holds a `note.json` with the entry, the reason and the time. Success exits 0 with
+  `status: quarantined` and the new `path`. `--dry-run` checks the entry and reports `would-quarantine`.
+- Quarantine removes the record from the scan, so `closure_storage_error` can disappear, and a claim that the record
+  blocked can become release-eligible. Before any release, read the `note.json` and the moved file, then review the
+  claim with `audit-claims`. Quarantining an operation does not supersede it.
+
 ## Event delivery
 
 The local journal at `<ledger-dir>/events.jsonl` (resolved by `LedgerService.from_root`) is the source of pending events. `wikitoolkit ledger outbox prepare` seals a finite, complete prefix into `<ledger-dir>/outbox/pending/<uuid>/`; it does not alter a feature checkout. The integrator then uses a temporary checkout of `origin/dev` to merge the sealed events and regenerate the canonical snapshot. Only after remote content verification succeeds does it write `<ledger-dir>/outbox/receipts/<uuid>.json`.

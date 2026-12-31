@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import subprocess
+from contextlib import AsyncExitStack
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -18,9 +19,12 @@ from parrot.knowledge.wiki.ledger.closure_store import (
     _EVIDENCE_LIMIT,
     ClosureStore,
     _check_path,
+    commit_id,
     _digest,
     _git,
     _json_bytes,
+    repository_id,
+    tree_entry,
 )
 from parrot.knowledge.wiki.ledger.integration import IntegrationError, LedgerIntegrator
 from parrot.knowledge.wiki.ledger.outbox import LedgerOutbox, OutboxLockedError
@@ -50,6 +54,7 @@ _ACTOR = "agent:sdd-done"
 _SHA = re.compile(r"[a-f0-9]{40}")
 _TERMINAL = {"complete", "blocked", "superseded"}
 _PREPARATION_VERIFIED = "Final Git history and evidence verified."
+_FETCH_TIMEOUT = 300
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -75,25 +80,12 @@ def _host_only() -> None:
         raise PermissionError("Ledger closure coordination requires the host.")
 
 
-def _repository(root: Path) -> Path:
-    """Resolve the repository identity shared by its linked worktrees."""
-    return Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n")).resolve(strict=True)
-
-
 def _storage(root: Path) -> tuple[Path, Path, ClosureStore]:
     """Select the same ledger as the service and reject symlinked storage before writes."""
     shared = find_shared_root(root) or root
     directory = load_effective_config(shared).config.ledger_path(shared)
     _check_path(directory)
     return shared, directory, ClosureStore(directory)
-
-
-def _commit(root: Path, ref: str) -> str:
-    """Resolve an exact commit name without accepting ref text as an option."""
-    sha = _git(root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").strip()
-    if not _SHA.fullmatch(sha):
-        raise ValueError("Expected a full SHA-1 commit ID.")
-    return sha
 
 
 def _final_head(root: Path) -> tuple[str | None, str]:
@@ -106,19 +98,15 @@ def _final_head(root: Path) -> tuple[str | None, str]:
         marker = None
     if marker not in {None, "false"}:
         raise ValueError("Resolve deferred signing and refresh assertions and validation before preparation.")
-    return marker, _commit(root, "HEAD")
+    return marker, commit_id(root, "HEAD")
 
 
 def _tree_entry(root: Path, commit: str, path: str) -> tuple[str, str] | None:
     """Read one literal file's Git mode and object, including deletion."""
-    entry = _git(root, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path)
-    if not entry:
-        return None
-    mode, kind, oid = entry.split("\t", 1)[0].split()
-    if kind != "blob" or mode not in {"100644", "100755"}:
-        raise _ProofBlocked(f"{path!r} is not a regular Git file at {commit}.")
-    _git(root, "cat-file", "-e", f"{oid}^{{blob}}")
-    return mode, oid
+    try:
+        return tree_entry(root, commit, path)
+    except ValueError as exc:
+        raise _ProofBlocked(str(exc)) from exc
 
 
 def _prepare_inputs(
@@ -143,16 +131,16 @@ def _prepare_inputs(
         raise ValueError("The base ref must name the index's intended base branch or its exact commit.")
     if base == branch:
         try:
-            base_sha = _commit(root, tracking)
+            base_sha = commit_id(root, tracking)
         except subprocess.CalledProcessError:
-            base_sha = _commit(root, local)
+            base_sha = commit_id(root, local)
     else:
-        base_sha = _commit(root, tracking if base == f"origin/{branch}" else base)
+        base_sha = commit_id(root, tracking if base == f"origin/{branch}" else base)
     if _SHA.fullmatch(base):
         try:
-            intended = _commit(root, tracking)
+            intended = commit_id(root, tracking)
         except subprocess.CalledProcessError:
-            intended = _commit(root, local)
+            intended = commit_id(root, local)
         if not _is_ancestor(root, base_sha, intended):
             raise ValueError("The exact base is outside the intended base branch history.")
     plan = collect_resolution_plan(root, index, base_sha=base_sha, head_sha=before[1])
@@ -197,7 +185,7 @@ OWNERSHIP_REASONS = frozenset(
         "missing_inline_binding",
         "inline_claim_actor_mismatch",
         "inline_binding_mismatch",
-        "inline_claim_changed",
+        "claim_changed",
         "claim_unverifiable",
     }
 )
@@ -222,7 +210,7 @@ async def _require_claim_owner(
 async def _expectation(
     service: LedgerService, store: ClosureStore, intent: ClosureIntent, index: dict, issue_id: str
 ) -> IssueExpectation:
-    """Read ownership and verify the exact running inline binding under its lock."""
+    """Read ownership and verify the exact running inline binding under its caller's lock."""
     expected = await service.issue_expectation(issue_id)
     actor = index.get("claim_actor")
     if index.get("type") != "inline":
@@ -232,12 +220,9 @@ async def _expectation(
     if expected.status != "claimed" or expected.claimed_by != actor:
         raise ValueError("inline_claim_actor_mismatch")
     revision = expected.lifecycle_event_id
-    async with store._binding_lock(issue_id, revision):
-        binding, _ = await asyncio.to_thread(store._read_binding, store._claim_path(issue_id, revision))
-        if binding.expectation != expected or binding.execution_key != intent.feature_key or binding.phase != "running":
-            raise ValueError("inline_binding_mismatch")
-        if await service.issue_expectation(issue_id) != expected:
-            raise ValueError("inline_claim_changed")
+    binding, _ = await asyncio.to_thread(store._read_binding, store._claim_path(issue_id, revision))
+    if binding.expectation != expected or binding.execution_key != intent.feature_key or binding.phase != "running":
+        raise ValueError("inline_binding_mismatch")
     return expected
 
 
@@ -262,44 +247,57 @@ async def prepare_closure(
     root = await asyncio.to_thread(worktree.resolve, strict=True)
     intent, index, recheck = await asyncio.to_thread(_prepare_inputs, root, index_path, base, validation)
     shared, _, store = await asyncio.to_thread(_storage, root)
-    if await asyncio.to_thread(_repository, shared) != Path(intent.repository):
+    if await asyncio.to_thread(repository_id, shared) != Path(intent.repository):
         raise ValueError("The shared ledger root belongs to a different repository.")
     eligible = [row for row in intent.plan.candidates if row.eligible]
-    if eligible:
-        service = await asyncio.to_thread(LedgerService.from_root, shared)
-        for row in eligible:
-            try:
-                intent.expectations[row.issue_id] = await _expectation(service, store, intent, index, row.issue_id)
-            except FileNotFoundError:
-                row.eligible = False
-                row.reason_codes = ["missing_inline_binding"]
-            except BlockingIOError:
-                # Another process holds the binding lock: ownership is not decided yet, so prepare nothing.
-                raise
-            except (OSError, ValueError) as exc:
-                reason = str(exc)
-                # A closed or unknown issue holds no claim; anything else unexplained may still hold one.
-                if isinstance(exc, OSError) or (
-                    reason not in OWNERSHIP_REASONS and not reason.endswith("is not an open or claimed issue")
-                ):
-                    _LOGGER.warning("Claim of %s cannot be verified: %s", row.issue_id, reason)
-                    reason = "claim_unverifiable"
-                row.eligible = False
-                row.reason_codes = [reason]
-    intent.operation_id = store._operation_id(intent)
-    await asyncio.to_thread(recheck)
-    await store.prepare(intent, repo_root=root)
-    _, receipt = await store.load(intent.operation_id)
-    try:
+    async with AsyncExitStack() as claims:
+        if eligible:
+            service = await asyncio.to_thread(LedgerService.from_root, shared)
+            for row in sorted(eligible, key=lambda item: item.issue_id):
+                try:
+                    observed = await service.issue_expectation(row.issue_id)
+                    if observed.status == "claimed":
+                        await claims.enter_async_context(store._binding_lock(row.issue_id, observed.lifecycle_event_id))
+                        if await service.issue_expectation(row.issue_id) != observed:
+                            row.eligible = False
+                            row.reason_codes = ["claim_changed"]
+                            continue
+                    current = await _expectation(service, store, intent, index, row.issue_id)
+                    if current != observed:
+                        row.eligible = False
+                        row.reason_codes = ["claim_changed"]
+                        continue
+                    intent.expectations[row.issue_id] = current
+                except FileNotFoundError:
+                    row.eligible = False
+                    row.reason_codes = ["missing_inline_binding"]
+                except BlockingIOError:
+                    # Another process holds the binding lock: ownership is not decided yet, so prepare nothing.
+                    raise
+                except (OSError, ValueError) as exc:
+                    reason = str(exc)
+                    # A closed or unknown issue holds no claim; anything else unexplained may still hold one.
+                    if isinstance(exc, OSError) or (
+                        reason not in OWNERSHIP_REASONS and not reason.endswith("is not an open or claimed issue")
+                    ):
+                        _LOGGER.warning("Claim of %s cannot be verified: %s", row.issue_id, reason)
+                        reason = "claim_unverifiable"
+                    row.eligible = False
+                    row.reason_codes = [reason]
+        intent.operation_id = store._operation_id(intent)
         await asyncio.to_thread(recheck)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        if receipt.phase == "prepared" and receipt.detail != _PREPARATION_VERIFIED:
-            await _save(
-                store, receipt, phase="blocked", error_code="preparation_changed", issue_results=_excluded(intent)
-            )
-        raise
-    detail = _PREPARATION_VERIFIED if receipt.phase == "prepared" else receipt.detail
-    return await _save(store, receipt, issue_results={**_excluded(intent), **receipt.issue_results}, detail=detail)
+        await store.prepare(intent, repo_root=root)
+        _, receipt = await store.load(intent.operation_id)
+        try:
+            await asyncio.to_thread(recheck)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if receipt.phase == "prepared" and receipt.detail != _PREPARATION_VERIFIED:
+                await _save(
+                    store, receipt, phase="blocked", error_code="preparation_changed", issue_results=_excluded(intent)
+                )
+            raise
+        detail = _PREPARATION_VERIFIED if receipt.phase == "prepared" else receipt.detail
+        return await _save(store, receipt, issue_results={**_excluded(intent), **receipt.issue_results}, detail=detail)
 
 
 def _is_ancestor(root: Path, before: str, after: str) -> bool:
@@ -358,10 +356,11 @@ def _prove(root: Path, intent: ClosureIntent, number: int | None) -> tuple[str, 
                 "--refmap=",
                 "origin",
                 f"{branch}:{observed}",
+                timeout=_FETCH_TIMEOUT,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise _ProofPending("The intended remote base could not be fetched.") from exc
-        tip = _commit(root, observed)
+        tip = commit_id(root, observed)
         integration = _verify_integration(root, intent, origin, number, tip)
         if _git(root, "remote", "get-url", "origin").strip() != origin:
             raise _ProofPending("The configured origin changed during proof collection.")
@@ -376,7 +375,7 @@ def _prove(root: Path, intent: ClosureIntent, number: int | None) -> tuple[str, 
 def _integrating_commit(root: Path, head: str, tip: str) -> str:
     """Find the commit that brought head onto the base line, ignoring later base changes."""
     path = _git(root, "rev-list", "--reverse", "--first-parent", "--ancestry-path", f"{head}..{tip}").split()
-    if not path or _commit(root, f"{path[0]}^1") == head:
+    if not path or commit_id(root, f"{path[0]}^1") == head:
         return head
     return path[0]
 
@@ -463,8 +462,8 @@ async def confirm_closure(*, repo_root: Path, operation_id: str, pr_number: int 
     shared, directory, store = await asyncio.to_thread(_storage, root)
     intent, receipt = await store.load(operation_id)
     repository = Path(intent.repository)
-    if repository != await asyncio.to_thread(_repository, root) or repository != await asyncio.to_thread(
-        _repository, shared
+    if repository != await asyncio.to_thread(repository_id, root) or repository != await asyncio.to_thread(
+        repository_id, shared
     ):
         raise ValueError("Closure repository identity mismatch.")
     if pr_number is not None and receipt.pr_number != pr_number and (receipt.pr_number or receipt.integration_sha):
@@ -562,7 +561,18 @@ async def _confirm(
             results[resolution.issue_id] = applied.outcome
             if applied.outcome in {"applied", "already_applied"} and applied.event_id is not None:
                 events[resolution.issue_id] = applied.event_id
-        receipt = await _save(store, receipt, phase="applied", issue_results=results, event_ids=events)
+        if "unknown_revision" in results.values():
+            return await _save(
+                store,
+                receipt,
+                phase="confirmed",
+                issue_results=results,
+                error_code="revision_unavailable",
+                detail="Lifecycle history is unavailable; retry this operation.",
+            )
+        receipt = await _save(
+            store, receipt, phase="applied", issue_results=results, event_ids=events, error_code=None, detail=""
+        )
     if not receipt.event_ids:
         return await _save(store, receipt, phase="blocked", error_code="closure_conflict")
     outcomes = json.loads(receipt.detail) if receipt.detail else {}
@@ -615,8 +625,8 @@ async def supersede_closure(
     shared, _, store = await asyncio.to_thread(_storage, root)
     intent, receipt = await store.load(operation_id)
     repository = Path(intent.repository)
-    if repository != await asyncio.to_thread(_repository, root) or repository != await asyncio.to_thread(
-        _repository, shared
+    if repository != await asyncio.to_thread(repository_id, root) or repository != await asyncio.to_thread(
+        repository_id, shared
     ):
         raise ValueError("Closure repository identity mismatch.")
     if receipt.phase in {"prepared", "pending_merge"}:
@@ -624,20 +634,63 @@ async def supersede_closure(
     return await store.supersede(operation_id, reason=reason)
 
 
-async def retry_closures(*, repo_root: Path, operation_id: str | None = None) -> list[ClosureReceipt]:
-    """Run one bounded pass over stable pending IDs using their original evidence and expectations."""
+def _unreadable_operation_id(entry: str) -> str | None:
+    """Extract an operation ID from one unreadable closure-store entry."""
+    match = re.fullmatch(r"operations/(?:([a-f0-9]{64})|\.([a-f0-9]{64})\.staging)", entry)
+    return match.group(1) or match.group(2) if match else None
+
+
+async def _retry_pass(
+    *, repo_root: Path, operation_id: str | None = None
+) -> tuple[list[ClosureReceipt], list[tuple[str, Exception]]]:
+    """Retry readable operations and retain every failure for the caller's reporting contract."""
     _host_only()
     root = await asyncio.to_thread(repo_root.resolve, strict=True)
     _, _, store = await asyncio.to_thread(_storage, root)
-    pending = [operation_id] if operation_id is not None else await store.pending()
+    snapshot = await store.scan()
+    unreadable = {
+        unreadable_id: reason
+        for entry, reason in snapshot.unreadable.items()
+        if (unreadable_id := _unreadable_operation_id(entry)) is not None
+    }
+    if operation_id is not None:
+        pending = [operation_id]
+    else:
+        pending = sorted(
+            operation_id for operation_id, (_, receipt) in snapshot.operations.items() if receipt.phase not in _TERMINAL
+        )
+        pending.extend(sorted(set(unreadable) - set(pending)))
     receipts: list[ClosureReceipt] = []
-    failure: Exception | None = None
+    failures: list[tuple[str, Exception]] = []
     for pending_id in pending:
+        if pending_id in unreadable:
+            failures.append((pending_id, ValueError(unreadable[pending_id])))
+            continue
+        if pending_id not in snapshot.operations:
+            failures.append((pending_id, ValueError(f"closure operation {pending_id} is unreadable or missing")))
+            continue
         try:
             receipts.append(await confirm_closure(repo_root=root, operation_id=pending_id))
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             _LOGGER.warning("Closure retry failed for %s", pending_id, exc_info=True)
-            failure = failure or exc
-    if failure is not None:
-        raise failure
+            failures.append((pending_id, exc))
+    return receipts, failures
+
+
+async def retry_report(*, repo_root: Path, operation_id: str | None = None) -> list[dict[str, object]]:
+    """Retry each pending operation once and return one row for every one of them.
+
+    A row holds the receipt fields, or ``operation_id``, ``phase`` ``"error"`` and ``error`` for a failure.
+    """
+    receipts, failures = await _retry_pass(repo_root=repo_root, operation_id=operation_id)
+    rows = [receipt.model_dump(mode="json") for receipt in receipts]
+    rows.extend({"operation_id": failed_id, "phase": "error", "error": str(error)} for failed_id, error in failures)
+    return sorted(rows, key=lambda row: str(row["operation_id"]))
+
+
+async def retry_closures(*, repo_root: Path, operation_id: str | None = None) -> list[ClosureReceipt]:
+    """Run one bounded pass over stable pending IDs using their original evidence and expectations."""
+    receipts, failures = await _retry_pass(repo_root=repo_root, operation_id=operation_id)
+    if failures:
+        raise failures[0][1]
     return receipts

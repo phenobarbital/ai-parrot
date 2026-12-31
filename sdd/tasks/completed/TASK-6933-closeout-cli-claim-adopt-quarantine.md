@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1101 — Ledger Claim Ownership and Closure Recovery Fixes
 **Spec**: `sdd/specs/scripts-issue-claims-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6931, TASK-6932
@@ -227,10 +227,14 @@ Add `test_cli_claim_adopt_and_quarantine`, `test_unbound_claim_cannot_be_bound`,
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6933
+- Feature: scripts-issue-claims-fixes
+- Implementation SHA: 56ed092d0eceb46c3bc2520900b700c318c3bdb7
+- Closed at (UTC): 2026-12-30T23:32:38+00:00
+- Fix commits: none
 
-**Completed by**:
-**Date**:
-**Notes**:
-
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 1000s · Tokens: n/a |
