@@ -1,6 +1,7 @@
 {
   "claim_id": "5ebb60191e9e768b65f789ad",
   "identity": "memory-design-standing",
+  "key": "NAV-11112",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
