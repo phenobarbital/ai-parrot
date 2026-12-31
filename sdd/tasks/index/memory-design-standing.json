@@ -407,7 +407,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -432,8 +432,9 @@
       "parallelism_notes": "TASK-6967 supplies adr_status_resolver and the shared lint inputs. TASK-6961 supplies render_conventions and ConventionsTooLarge. TASK-6962 supplies validated SddConfig.conventions_extra_targets. TASK-6968 supplies schema-one generated and packs mappings.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6969-conventions-generation.md"
+      "completed_at": "2026-12-31T20:33:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6969-conventions-generation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6970",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6967, TASK-6961, TASK-6962, TASK-6968
@@ -247,4 +247,14 @@ In an isolated Git fixture, compare plan_conventions output to standalone genera
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6969
+- Feature: memory-design-standing
+- Implementation SHA: e0f4c52d49b715cfc88e041df1f77d5da3af8ec5
+- Closed at (UTC): 2026-12-31T20:33:05+00:00
+- Fix commits: e0f4c52d49b715cfc88e041df1f77d5da3af8ec5
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 288s · Tokens: n/a |
