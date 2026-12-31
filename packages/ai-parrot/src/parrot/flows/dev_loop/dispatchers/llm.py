@@ -1116,7 +1116,10 @@ class LLMCodeDispatcher:
         *,
         cwd: str = "",
     ) -> List[Dict[str, Any]]:
+        from parrot.flows.dev_loop.sdd_coder.fidelity import task_files_for_brief
+
         body = load_subagent_definition(profile.subagent)
+        conventions = load_project_conventions(cwd or None, files=task_files_for_brief(brief, cwd))
         return [
             {
                 "role": "system",
@@ -1158,7 +1161,7 @@ class LLMCodeDispatcher:
                     + f"- `run_command` only runs: "
                     f"{', '.join(profile.allowed_commands)}.\n\n"
                     f"Subagent instructions:\n{body}\n\n"
-                    f"{CONVENTIONS_PREAMBLE}\n{load_project_conventions(cwd or None)}"
+                    f"{CONVENTIONS_PREAMBLE}\n{conventions}"
                 ),
             },
             {
