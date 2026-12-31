@@ -185,7 +185,7 @@ OWNERSHIP_REASONS = frozenset(
         "missing_inline_binding",
         "inline_claim_actor_mismatch",
         "inline_binding_mismatch",
-        "inline_claim_changed",
+        "claim_changed",
         "claim_unverifiable",
     }
 )
