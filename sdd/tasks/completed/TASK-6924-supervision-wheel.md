@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1097 — SDD Worker Supervision (suspend the host when every worker is quiet)
 **Spec**: `sdd/specs/sdd-supervision.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6923
@@ -117,4 +117,15 @@ Use the existing foreign repository test. Check collected prefixes and inspect t
 
 ## Completion Note
 
-Reserved for the SDD finalizer.
+- Task: TASK-6924
+- Feature: sdd-supervision
+- Implementation SHA: 674b3d1e2dfe78060bacfeedd0e6628fa3c51271
+- Closed at (UTC): 2026-12-31T03:00:18+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | test_wheel_only_foreign_repo.py (test_install_then_every_documented_helper_invocation, test_installed_hook_denies_shared_environment_write) :: command=pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py -q :: prerequisite=host execution outside the worker sandbox |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 484s · Tokens: unknown |
