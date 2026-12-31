@@ -17,7 +17,9 @@ def _report(root: Path, store: StandingStore) -> tuple[StandingLintReport, list[
 
     packs, warnings = load_packs()
     ids = {note.id for pack in packs for note in pack.notes}
-    report = lint_store(store, pack_note_ids=ids, adr_status=adr_status_resolver(root), tracked_files=tracked_files(root))
+    report = lint_store(
+        store, pack_note_ids=ids, adr_status=adr_status_resolver(root), tracked_files=tracked_files(root)
+    )
     return report, warnings
 
 
