@@ -89,8 +89,8 @@ _EXIT_TIMEOUT_SECONDS = 5.0
 _WAIT_STEP_SECONDS = 0.1
 _COMMAND_TIMEOUT_SECONDS = 10.0
 _CANCEL_COMMAND = "parrot sdd supervision cancel"
-# Keep the host path disabled until the operator records the passing AC24 dry run.
-_HOST_SUSPEND_ENABLED = False
+# Gate for the real suspend; enabled after the operator's AC24 dry run passed (2026-12-31).
+_HOST_SUSPEND_ENABLED = True
 _DRY_RUN_REQUIRED = "host suspension is disabled pending dry-run verification; use arm --dry-run"
 
 # Discovery results per repository, scoped to one write_report call.
