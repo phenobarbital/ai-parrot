@@ -60,7 +60,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def host_processes():
+def host_processes(monkeypatch: pytest.MonkeyPatch):
     """Fail any test that starts a real process: suspend, tmux, logind or a desktop notification.
 
     ``subprocess.run`` builds on ``Popen``, so this covers the dispatch and the ``_run`` helper. The
@@ -80,6 +80,9 @@ def host_processes():
     with pytest.MonkeyPatch.context() as guard:
         guard.setattr(subprocess, "Popen", RefusedProcess)
         yield attempts
+        # Undo the test's own patches while the guard is still installed. A test that patched Popen
+        # saved the refusal as the "original"; undoing afterwards would leave it in place for good.
+        monkeypatch.undo()
     assert not attempts, f"real host processes attempted: {attempts!r}"
 
 
