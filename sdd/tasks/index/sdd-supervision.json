@@ -34,7 +34,7 @@
     "digest": "sha256:27b27201e1ba2abe20ad5f719eef3fe314b1a44f0e70a0be331b28e1de273ea4"
   },
   "acceptance_contract": "required",
-  "acceptance_contract_sha": "b366919d35c17559a11d61e06c7807224a8916f8dcee481f40097d9e65fc63b6",
+  "acceptance_contract_sha": "a34a39cd4bb6f842e3077eb6cac28eb31f31dd8b82288828de2f2954f6b47261",
   "tasks": [
     {
       "id": "TASK-6916",
