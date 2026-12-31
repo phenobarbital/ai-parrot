@@ -477,7 +477,8 @@ existing asset and installer tests below cover them.
 | Test | Description |
 |---|---|
 | `test_sdd_cli_mounts_every_helper` (existing) | the new module is mounted and every verb answers `--help` with exit 0 |
-| `test_installer.py` (existing) | the three new asset targets install on their hosts |
+| `test_installer.py` (existing) | the three new asset targets install on their hosts; `test_packaged_skills_match_repo` resolves paths from the repository root, not the working directory (v0.3) |
+| `test_check_asset_sync.py` (existing) | the pinned packaged-target count rises from 96 to 99 (v0.3) |
 | `test_wheel_only_foreign_repo.py` (existing) | documented `parrot sdd supervision` invocations run from a wheel in a foreign repository |
 
 ### Validation Contract
@@ -828,3 +829,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.1 | 2026-12-30 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-30 | Jesus Lara | Transcript age replaces pane output for Claude sessions after the failed host dry run (§2, §3, §4, AC5, §7, §8) |
 | 0.2 | 2026-12-30 | Codex | Require reliable polls, owned launch and cancellation, worker guards, reaped CPU accounting, complete report history and durable suspend errors. |
+| 0.3 | 2026-12-31 | Jesus Lara | Owner approved two test-only edits in the M3 packaging task: the asset count in `tests/sdd_scripts/test_check_asset_sync.py` and repository-root paths in `packages/ai-parrot/tests/sdd/test_installer.py` (§4). |

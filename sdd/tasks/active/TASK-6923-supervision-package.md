@@ -33,6 +33,8 @@ M3 bundles all three tracked sources in one generator pass. The installer fixtur
 | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-supervision/SKILL.md` | CREATE | Generate the shipped copy of `.agents/skills/sdd-supervision/SKILL.md`. |
 | `packages/ai-parrot/src/parrot/sdd/_assets/manifest.json` | MODIFY | Regenerate the sorted manifest for all three new targets. |
 | `packages/ai-parrot/tests/sdd/fixtures/asset_targets.json` | MODIFY | Insert the three new paths in sorted fixture order. |
+| `tests/sdd_scripts/test_check_asset_sync.py` | MODIFY | Raise the pinned target count from 96 to 99 and note FEAT-1097 (+3) in its comment (spec v0.3). |
+| `packages/ai-parrot/tests/sdd/test_installer.py` | MODIFY | `test_packaged_skills_match_repo` only: resolve paths from the repository root (spec v0.3). |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -74,6 +76,14 @@ No new imports. Invoke the existing asset script from the worktree root.
     },
     {
       "path": "packages/ai-parrot/tests/sdd/fixtures/asset_targets.json",
+      "action": "MODIFY"
+    },
+    {
+      "path": "tests/sdd_scripts/test_check_asset_sync.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/tests/sdd/test_installer.py",
       "action": "MODIFY"
     }
   ],
@@ -159,6 +169,17 @@ python scripts/sdd/check_asset_sync.py --write
 
 - [ ] Verify manifest membership for Claude command on all hosts, shared skill on Codex and Google and workflow on Google.
 - [ ] Verify installation accepts the explicit invocation guard and the copies retain the safe command text.
+
+## Current Work: two test-only fixes (spec v0.3, approved by the owner 2026-12-31)
+
+The generated copies, manifest and fixture already exist in this worktree when recovered; verify them, then:
+
+1. `tests/sdd_scripts/test_check_asset_sync.py`, `test_no_rulebook_and_no_dot_rules_ship`: 96 becomes 99;
+   extend the trailing comment with "FEAT-1097 sdd-supervision command, workflow and skill (+3)". Change nothing else.
+2. `packages/ai-parrot/tests/sdd/test_installer.py`, `test_packaged_skills_match_repo` only: build the repo and
+   asset paths from the repository root derived from `__file__`, not from the working directory. Under pytest in a
+   worktree the working directory is the primary checkout (issue:75b58e4dc9af). Also resolve `load_manifest()`
+   only as it is today. Do not touch other tests in the module.
 
 ## Acceptance Criteria
 
