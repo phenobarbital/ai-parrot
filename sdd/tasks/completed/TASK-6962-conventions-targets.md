@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: none
@@ -121,4 +121,14 @@ Construct the model with an empty list and a package-copy path. Check rejection 
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6962
+- Feature: memory-design-standing
+- Implementation SHA: 22a847d26035f923a1b4732508d997b1bd586280
+- Closed at (UTC): 2026-12-31T19:49:44+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: unknown · Tokens: n/a |

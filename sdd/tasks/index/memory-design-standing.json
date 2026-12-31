@@ -230,7 +230,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -242,8 +242,9 @@
       "parallelism_notes": "Independent work on packages/ai-parrot/src/parrot/sdd/config.py using the approved M10 contract.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6962-conventions-targets.md"
+      "completed_at": "2026-12-31T19:49:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6962-conventions-targets.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6963",
