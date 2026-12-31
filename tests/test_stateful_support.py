@@ -35,9 +35,7 @@ def test_machine_settings_gate_default(stateful_support: ModuleType, monkeypatch
         else:
             monkeypatch.setenv(stateful_support.PROFILE_ENV, profile)
         for wire in (False, True):
-            _assert_settings(
-                stateful_support.machine_settings(wire=wire), derandomize=True, examples=100, steps=30
-            )
+            _assert_settings(stateful_support.machine_settings(wire=wire), derandomize=True, examples=100, steps=30)
     assert settings.default is default
 
 
