@@ -54,6 +54,11 @@ def test_fidelity_allows_declared_sdd_docs_never_protected_state():
     assert not r.ok and r.sdd_touched == ["sdd/tasks/index/x.json"] and r.unexpected == []
     r = check_fidelity(["sdd/ledger/issues.jsonl"], ["sdd/ledger/issues.jsonl"])
     assert not r.ok and r.sdd_touched == ["sdd/ledger/issues.jsonl"]
+    for target in ("sdd/standing", "sdd/standing/notes/x.md", "sdd/standing/INDEX.md"):
+        r = check_fidelity([target], [target])
+        assert not r.ok and r.sdd_touched == [target] and r.unexpected == []
+    # A declared sibling that merely shares the name prefix stays an ordinary deliverable.
+    assert check_fidelity(["sdd/standing-orders.md"], ["sdd/standing-orders.md"]).ok
     # An undeclared sdd/ path is still reported in BOTH lists.
     r = check_fidelity(["sdd/WORKFLOW.md"], ["sdd/WORKFLOW.md", "sdd/x.json"])
     assert not r.ok and r.unexpected == ["sdd/x.json"] and r.sdd_touched == ["sdd/x.json"]

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
+from parrot.flows.dev_loop.protected_paths import STANDING_PREFIX, is_protected_agent_config
 from parrot.flows.dev_loop.test_scope.contract import parse_validation_commands
 from parrot.sdd.scripts.check_task_graph import check_graph, parse_declared_files
 from parrot.sdd.scripts.converge import (
@@ -324,7 +324,11 @@ def _check_packet(
             raise _invalid("A task packet declares an unsafe path.")
         resolved = (root / path).resolve().relative_to(root).as_posix()
         for candidate in (path, resolved):
-            if is_protected_agent_config(candidate) or candidate.startswith((".git/", "sdd/tasks/", "sdd/ledger/")):
+            if (
+                is_protected_agent_config(candidate)
+                or candidate.startswith((".git/", "sdd/tasks/", "sdd/ledger/", STANDING_PREFIX))
+                or candidate == STANDING_PREFIX.rstrip("/")
+            ):
                 raise _invalid("A task packet declares a protected path.")
         if path not in approved_files:
             raise _Stop("paused", 1, "A declared path is absent from the spec and the original task.")
