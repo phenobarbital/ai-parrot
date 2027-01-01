@@ -1,0 +1,115 @@
+{
+  "feature": "scripts-issue-claims-fixes-2",
+  "feature_id": "FEAT-1111",
+  "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2027-01-01T02:13:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/sdd/test_issue_claims.py",
+          "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py",
+          "packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py",
+          "packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py",
+          "tests/sdd/test_ledger_workflow_twins.py",
+          "tests/sdd/test_sdd_fix_docs.py",
+          "tests/sdd_scripts/test_sdd_brief_command_contract.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:736a8cadedad224a8af70fdf855442a1b5cbc1ce83b53086e46fe91c8c2e8596"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "96ddf8207b8f60e6bf3260b7334909a2ad6be9cf8bab355e1564dd4e52c61676",
+  "claim_actor": "agent:sdd-fix:2df9b774",
+  "ledger_issues": [
+    "issue:67c78430847b"
+  ],
+  "tasks": [
+    {
+      "id": "TASK-7027",
+      "slug": "unbound-claim-error-and-cli-reporting",
+      "title": "UnboundClaimError and CLI claimed_unbound conflict reporting",
+      "feature_id": "FEAT-1111",
+      "feature": "scripts-issue-claims-fixes-2",
+      "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC6"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependencies; introduces UnboundClaimError and the claimed_unbound CLI report in issue_claims.py and close_resolved_issues.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7027-unbound-claim-error-and-cli-reporting.md"
+    },
+    {
+      "id": "TASK-7028",
+      "slug": "workflow-twins-unbound-claim-guidance",
+      "title": "Workflow twins unbound-claim guidance",
+      "feature_id": "FEAT-1111",
+      "feature": "scripts-issue-claims-fixes-2",
+      "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7027"
+      ],
+      "acceptance_criteria": [
+        "AC4"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the claimed_unbound status and revision field added by TASK-7027 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7028-workflow-twins-unbound-claim-guidance.md"
+    },
+    {
+      "id": "TASK-7029",
+      "slug": "documentation-delegated-fix-lane",
+      "title": "Documentation — delegated-fix-lane",
+      "feature_id": "FEAT-1111",
+      "feature": "scripts-issue-claims-fixes-2",
+      "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7027"
+      ],
+      "acceptance_criteria": [
+        "AC5"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the claimed_unbound CLI contract implemented in TASK-7027 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) in wiki/sdd-tooling/sdd/delegated-fix-lane.md.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7029-documentation-delegated-fix-lane.md"
+    }
+  ]
+}
