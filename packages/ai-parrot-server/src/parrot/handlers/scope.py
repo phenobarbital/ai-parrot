@@ -353,9 +353,17 @@ def normalize_visibility(value: Any) -> str:
 def scope_grants(*, tenant: str | None, visibility: str, allowed_groups: Iterable[str], scope: RequestScope) -> bool:
     """Pure grant rule; ignores ownership.
 
-    Returns ``False`` when either tenant is ``None`` or they differ; otherwise
-    ``True`` for superuser/administrator, ``tenant`` visibility, or ``groups``
-    visibility with intersecting groups.
+    Args:
+        tenant: The record's tenant.
+        visibility: The record's visibility level.
+        allowed_groups: Groups permitted to access a groups-visible record.
+        scope: The caller's request scope.
+
+    Returns:
+        True when both tenants are non-None and equal, and the caller is a
+        superuser or administrator, visibility is tenant, or visibility is
+        groups with an intersection. The tenant gate applies before either
+        privilege bypass. Ownership is not checked.
     """
     if scope.tenant is None or tenant is None or tenant != scope.tenant:
         return False
@@ -374,10 +382,18 @@ def scope_grants_read(
 ) -> bool:
     """Pure multi-tenant READ grant rule; ignore ownership, never authorize writes.
 
-    Deny None and tenants outside scope.tenants before checking privileges.
-    Within the set, superusers bypass visibility; administrators bypass it
-    only for scope.tenant. Otherwise grant tenant visibility or groups
-    visibility with an intersection. Private and unknown levels deny.
+    Args:
+        tenant: The record's tenant.
+        visibility: The record's visibility level.
+        allowed_groups: Groups permitted to access a groups-visible record.
+        scope: The caller's request scope.
+
+    Returns:
+        True for a record in the caller's tenant memberships when the caller
+        is a superuser, an administrator of the active tenant, or visibility
+        is tenant or groups with an intersection. Membership is checked before
+        either privilege bypass; administrators bypass visibility only for
+        the active tenant. Ownership is not checked and writes are not granted.
     """
     if tenant is None or tenant not in scope.tenants:
         return False
