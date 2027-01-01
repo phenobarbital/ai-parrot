@@ -384,9 +384,7 @@ async def test_standing_protected_through_delivery(git_sandbox_feature: tuple, n
 
 
 @pytest.mark.parametrize("change", ["edit", "move_out", "move_in"])
-async def test_standing_committed_changes_refused(
-    git_sandbox_feature: tuple, noop_probe: object, change: str
-) -> None:
+async def test_standing_committed_changes_refused(git_sandbox_feature: tuple, noop_probe: object, change: str) -> None:
     """A committed standing edit or rename fails consolidation despite a declared destination."""
     declared = _NOTE + ".moved" if change == "move_in" else "pkg/t2.py"
     engine, worktree, path = await _standing_attempt(git_sandbox_feature, noop_probe, declared=declared)
