@@ -96,7 +96,7 @@
       "feature_id": "FEAT-1111",
       "feature": "scripts-issue-claims-fixes-2",
       "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -109,8 +109,9 @@
       "parallelism_notes": "Documents the claimed_unbound CLI contract implemented in TASK-7027 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) in wiki/sdd-tooling/sdd/delegated-fix-lane.md.",
       "assigned_to": null,
       "started_at": "2027-01-01T02:33:13+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7029-documentation-delegated-fix-lane.md"
+      "completed_at": "2027-01-01T02:42:33+00:00",
+      "file": "sdd/tasks/completed/TASK-7029-documentation-delegated-fix-lane.md",
+      "verification": "verified"
     }
   ]
 }
