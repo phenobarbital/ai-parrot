@@ -59,6 +59,10 @@ _REPORT_LINES = 20
 _REPORT_MODE = 0o600
 _UNAVAILABLE = "unavailable"
 _TERMINAL_STATUSES = ("done", "done-with-issues")  # mirrors worktree_status._TERMINAL_STATUSES
+# The brief key is read with a regex on purpose, not with brief_meta.parse_brief. The watcher runs
+# with the state directory as its working directory and reports workers of any repository, while
+# parse_brief validates base_branch against the SDD configuration of the current repository and
+# imports yaml, pydantic and the ledger models. The report needs only ``key``.
 _BRIEF_KEY = re.compile(r"^key:[ \t]*[\"']?([^\s\"']+)", re.MULTILINE)
 _TMUX = ("tmux", "-u", "-L", "default")
 _PANE_IDENTITY = "\t".join(("#{session_id}", "#{session_name}", "#{pane_id}", "#{pane_dead}", "#{pane_pid}"))
@@ -92,9 +96,6 @@ _WAIT_STEP_SECONDS = 0.1
 _MIN_SAMPLE_SECONDS = 5.0
 _COMMAND_TIMEOUT_SECONDS = 10.0
 _CANCEL_COMMAND = "parrot sdd supervision cancel"
-# Gate for the real suspend; enabled after the operator's AC24 dry run passed (2026-12-31).
-_HOST_SUSPEND_ENABLED = True
-_DRY_RUN_REQUIRED = "host suspension is disabled pending dry-run verification; use arm --dry-run"
 
 # Discovery results per repository, scoped to one write_report call.
 _DISCOVERY_CACHE: ContextVar[dict[Path, "list[WorktreeReport] | None"] | None] = ContextVar(
@@ -910,10 +911,10 @@ def _save_state(directory: Path, state: dict[str, object], wall_clock: Callable[
     Raises:
         OSError: The state could not be published.
     """
-    from parrot.sdd.scripts.worker_notification import _write
+    from parrot.sdd.scripts.worker_notification import write_json
 
     state["updated_at"] = datetime.fromtimestamp(wall_clock(), tz=timezone.utc).isoformat()
-    if not _write(directory / _STATE_NAME, state):
+    if not write_json(directory / _STATE_NAME, state):
         raise OSError(f"cannot write {directory / _STATE_NAME}")
 
 
@@ -1778,9 +1779,6 @@ def watch(
     env: Mapping[str, str] | None = None,
 ) -> int:
     """Claim the matching arm launch and watch until disarm, dispatch or failure."""
-    if not dry_run and run is _run and not _HOST_SUSPEND_ENABLED:
-        _complain(_DRY_RUN_REQUIRED)
-        return 2
     values = os.environ if env is None else env
     try:
         claim = _claim(
@@ -1832,8 +1830,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.verb == "cancel":
             return _cancel()
         reason = _duration_error(args.quiet_minutes, args.grace_seconds)
-        if reason is None and not args.dry_run and not _HOST_SUSPEND_ENABLED:
-            reason = _DRY_RUN_REQUIRED
         if reason is not None:
             _complain(reason)
             return 2

@@ -1725,7 +1725,6 @@ def test_watch_dispatch_releases_lock_before_waiting(
             assert results == [1]
             return None, ""
 
-    monkeypatch.setattr(supervision, "_HOST_SUSPEND_ENABLED", True)
     monkeypatch.setattr(supervision.subprocess, "Popen", Process)
     assert run_watch(host, monkeypatch, cli=True) == int(launch_failure)
     assert launches == [supervision.SUSPEND_COMMAND]
@@ -1815,15 +1814,24 @@ def test_watch_failed_identity_probe_aborts_grace(watch_host: Host, monkeypatch:
     assert supervision.SUSPEND_COMMAND not in host.calls
 
 
-def test_supervision_main_requires_host_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the gate closed, no CLI launch without --dry-run reaches the host runner."""
+def test_supervision_main_rejects_bad_durations_before_any_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An invalid duration exits 2 on both launch verbs without reaching the host runner."""
     run = FakeRun()
-    monkeypatch.setattr(supervision, "_HOST_SUSPEND_ENABLED", False)
     monkeypatch.setattr(supervision, "_run", run)
-    assert supervision.main(["arm"]) == 2
-    assert supervision.main(["watch", "--quiet-minutes", "30", "--grace-seconds", "120"]) == 2
+    assert supervision.main(["arm", "--quiet-minutes", "nan"]) == 2
     assert supervision.main(["arm", "--dry-run", "--quiet-minutes", "nan"]) == 2
+    assert supervision.main(["watch", "--quiet-minutes", "nan", "--grace-seconds", "120"]) == 2
     assert run.calls == []
+
+
+def test_supervision_has_no_suspend_gate() -> None:
+    """The always-open gate is gone and the JSON writer is public (issue:55dd4a3ca03e)."""
+    from parrot.sdd.scripts import worker_notification
+
+    assert not hasattr(supervision, "_HOST_SUSPEND_ENABLED")
+    assert not hasattr(supervision, "_DRY_RUN_REQUIRED")
+    assert callable(worker_notification.write_json)
+    assert not hasattr(worker_notification, "_write")
 
 
 @pytest.mark.parametrize("route", ["dispatch", "run", "arm"])
@@ -1833,7 +1841,6 @@ def test_host_guard_refuses_real_processes(
     """The enabled dispatch, the run helper and an unpatched arm are all stopped before a process starts."""
     # Check the guard first: without it, the calls below would reach the real host.
     assert subprocess.Popen.__name__ == "RefusedProcess"
-    monkeypatch.setattr(supervision, "_HOST_SUSPEND_ENABLED", True)
     with pytest.raises(pytest.fail.Exception, match="real host process"):
         if route == "dispatch":
             run_watch(watch_host, monkeypatch, cli=True)
