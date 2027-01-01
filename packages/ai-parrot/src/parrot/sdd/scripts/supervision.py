@@ -1666,27 +1666,30 @@ def _report_grace(
     """Write the report with no lock held, then publish it only while this run still owns a sampling phase.
 
     Report generation runs Git and tmux for every worktree, so the control lock stays free for
-    ``cancel`` and ``status`` meanwhile. A run revoked or replaced in that time gets its report
-    deleted and ``None``.
+    ``cancel`` and ``status`` meanwhile. The report is staged in a hidden directory and moved into
+    place under the lock: ``cancel`` kills the watcher's session, so a process that dies before
+    that move must leave no visible report. A run revoked or replaced meanwhile gets ``None``.
 
     Raises:
         OSError: The report or state could not be written. The caller must not suspend.
     """
-    path = write_report(
-        history.samples,
-        set(history.current),
-        history.quiet,
-        wall_now=wall_clock(),
-        run=run,
-        directory=claim.directory,
-    )
-    with _locked(claim.directory):
-        state = _load_state(claim.directory)
-        if state is None or state["run_id"] != claim.run_id or state["phase"] not in _SAMPLING_PHASES:
-            path.unlink(missing_ok=True)
-            return None
-        state.update(phase="grace", report_path=str(path), workers=history.entries(), error=None)
-        _save_state(claim.directory, state, wall_clock)
+    with tempfile.TemporaryDirectory(prefix=".report-", dir=claim.directory) as staging:
+        staged = write_report(
+            history.samples,
+            set(history.current),
+            history.quiet,
+            wall_now=wall_clock(),
+            run=run,
+            directory=Path(staging),
+        )
+        with _locked(claim.directory):
+            state = _load_state(claim.directory)
+            if state is None or state["run_id"] != claim.run_id or state["phase"] not in _SAMPLING_PHASES:
+                return None
+            path = claim.directory / staged.name
+            os.replace(staged, path)
+            state.update(phase="grace", report_path=str(path), workers=history.entries(), error=None)
+            _save_state(claim.directory, state, wall_clock)
     return path
 
 

@@ -1813,6 +1813,8 @@ def test_cancel_during_report_discards_it(watch_host: Host, monkeypatch: pytest.
     def interrupted_report(*args: object, **kwargs: object) -> Path:
         """Revoke the watcher after the file exists and before it can publish grace."""
         path = original(*args, **kwargs)
+        # A cancel may kill the watcher here, so nothing must be visible yet.
+        assert list(host.directory.glob("report-*.md")) == []
         canceller = threading.Thread(target=lambda: results.append(host.cancel()), daemon=True)
         canceller.start()
         canceller.join(timeout=2)
@@ -1824,6 +1826,7 @@ def test_cancel_during_report_discards_it(watch_host: Host, monkeypatch: pytest.
     assert results == [0]
     assert host.state() is None
     assert list(host.directory.glob("report-*.md")) == []
+    assert list(host.directory.glob(".report-*")) == []
     assert supervision.SUSPEND_COMMAND not in host.calls
 
 
