@@ -9,6 +9,7 @@ from typing import List
 
 import pytest
 
+from parrot.flows.dev_loop.sdd_coder import engine as engine_module
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import PlannedTask, RosterConfig, RosterSeat
 from parrot.flows.dev_loop.task_scheduler import TaskScheduler
@@ -319,6 +320,119 @@ async def test_engine_refuses_moved_agent_configuration(git_sandbox_feature, noo
     assert ".claude/commands/demo.md" in result.unexpected_files
     assert result.diagnostics.startswith("protected_host_path:")
     assert (worktree / ".claude" / "commands" / "demo.md").exists()
+
+
+_NOTE = "sdd/standing/notes/n.md"
+
+
+async def _standing_attempt(
+    git_sandbox_feature: tuple, noop_probe: object, *, declared: str = "pkg/t2.py"
+) -> tuple[SddCoderEngine, Path, Path]:
+    """Seed a standing note on the feature branch and open a TASK-0002 attempt declaring ``declared``."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    await _write_and_commit(worktree, _NOTE, "# standing note\n" * 20, "add standing note")
+    if declared != "pkg/t2.py":
+        task_file = "sdd/tasks/active/TASK-0002-demo.md"
+        text = (worktree / task_file).read_text()
+        assert "pkg/t2.py" in text
+        await _write_and_commit(worktree, task_file, text.replace("pkg/t2.py", declared), "redeclare")
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    path = Path(await engine._manager_for(ctx, "TASK-0002", 1).create("TASK-0002.a1"))
+    (path / "pkg").mkdir(exist_ok=True)
+    return engine, worktree, path
+
+
+async def _state(tree: Path) -> tuple[str, str, str]:
+    """HEAD, index contents and status of one checkout."""
+    _rc, head, _err = await _git("rev-parse", "HEAD", cwd=tree)
+    _rc, index, _err = await _git("ls-files", "--stage", cwd=tree)
+    _rc, status, _err = await _git("status", "--porcelain", "--untracked-files=all", cwd=tree)
+    return head, index, status
+
+
+@pytest.mark.parametrize("change", ["edit", "new", "quoted", "move_out", "move_in"])
+async def test_standing_protected_through_delivery(git_sandbox_feature: tuple, noop_probe: object, change: str) -> None:
+    """An uncommitted standing change is refused before anything is staged, even when declared."""
+    declared = {"edit": _NOTE, "new": "sdd/standing/notes/new.md"}.get(change, "pkg/t2.py")
+    engine, worktree, path = await _standing_attempt(git_sandbox_feature, noop_probe, declared=declared)
+    (path / "pkg" / "t2.py").write_text("# ordinary declared work\n")
+    if change == "edit":
+        (path / _NOTE).write_text("changed\n")
+    elif change == "new":
+        (path / declared).write_text("new\n")
+    elif change == "quoted":
+        (path / 'sdd/standing/notes/a "b"\nc.md').write_text("new\n")
+    else:
+        (path / "pkg" / "t2.py").unlink()
+        source, target = (_NOTE, "pkg/t2.py") if change == "move_out" else ("pkg/__init__.py", _NOTE + ".moved")
+        rc, _out, err = await _git("mv", source, target, cwd=path)
+        assert rc == 0, err
+    attempt, feature_tree = await _state(path), await _state(worktree)
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "fidelity_violation", result.diagnostics
+    assert result.diagnostics.startswith("protected_standing_path:")
+    assert any(p.startswith("sdd/standing/") for p in result.unexpected_files)
+    assert await _state(path) == attempt
+    assert await _state(worktree) == feature_tree
+
+
+@pytest.mark.parametrize("change", ["edit", "move_out", "move_in"])
+async def test_standing_committed_changes_refused(
+    git_sandbox_feature: tuple, noop_probe: object, change: str
+) -> None:
+    """A committed standing edit or rename fails consolidation despite a declared destination."""
+    declared = _NOTE + ".moved" if change == "move_in" else "pkg/t2.py"
+    engine, worktree, path = await _standing_attempt(git_sandbox_feature, noop_probe, declared=declared)
+    if change == "edit":
+        await _write_and_commit(path, _NOTE, "changed\n", "edit note")
+    else:
+        source, target = (_NOTE, "pkg/t2.py") if change == "move_out" else ("pkg/__init__.py", declared)
+        rc, _out, err = await _git("mv", source, target, cwd=path)
+        assert rc == 0, err
+        rc, _out, err = await _git("commit", "-m", "move", cwd=path)
+        assert rc == 0, err
+    attempt, feature_tree = await _state(path), await _state(worktree)
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "fidelity_violation", result.diagnostics
+    assert (declared if change == "move_in" else _NOTE) in result.unexpected_files
+    assert await _state(path) == attempt
+    assert await _state(worktree) == feature_tree
+
+
+@pytest.mark.parametrize("probe", ["status", "diff", "sides"])
+async def test_standing_failed_probe_prevents_delivery(
+    git_sandbox_feature: tuple, noop_probe: object, monkeypatch: pytest.MonkeyPatch, probe: str
+) -> None:
+    """A status or diff probe that fails delivers nothing."""
+    engine, worktree, path = await _standing_attempt(git_sandbox_feature, noop_probe)
+    await _write_and_commit(path, "pkg/t2.py", "# t2\n", "implement TASK-0002")
+    real = engine_module._git
+
+    async def failing(*args: str, cwd: str) -> tuple[int, str, str]:
+        hit = {
+            "status": args[0] == "status" and cwd == str(path),
+            "diff": args[:3] == ("diff", "--name-only", "-z") and "--no-renames" not in args,
+            "sides": args[0] == "diff" and "--no-renames" in args,
+        }[probe]
+        return (128, "", "boom") if hit else await real(*args, cwd=cwd)
+
+    monkeypatch.setattr(engine_module, "_git", failing)
+    feature_tree = await _state(worktree)
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "failed", result.diagnostics
+    assert "_probe_failed: boom" in result.diagnostics
+    assert await _state(worktree) == feature_tree
 
 
 async def test_engine_fidelity_violation_keeps_branch(git_sandbox_feature, noop_probe):
