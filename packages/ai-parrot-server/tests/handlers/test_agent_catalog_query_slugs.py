@@ -31,6 +31,7 @@ from parrot.handlers.scope import RequestScope
 from parrot.handlers.user_objects import UserObjectsHandler
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.config import QuerySlugDatasource
+from parrot.tools.infographic_recipes.runner import RecipeRunException, RecipeRunner
 from parrot.tools.pythonpandas import PythonPandasTool
 from parrot_tools.querysource.catalog import SlugRecord
 
@@ -663,3 +664,82 @@ async def test_reader_revocation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert "restricted_report" not in clearance_revoked.get_active_dataframes()
 
     assert await store.get(base.entry_id or "") == base
+
+
+async def _associated_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[DatasetManager, _AssociationStore, dict[str, Any]]:
+    """Build a session manager holding one base and one loaded associated dataset.
+
+    Returns:
+        The session manager, its store and the mutable reader state (``permitted``).
+    """
+    store = _AssociationStore()
+    await store.save(_entry("base_report", tenant="verizon", source_tenant="verizon"))
+    associated = _entry("restricted_report", tenant=None, source_tenant="verizon")
+    await store.attach_query_slugs("verizon", "verizon_analyst", "editor-1", [associated])
+    catalog = DataCatalog(
+        store,
+        grant=CatalogGrant(names=["base_report"], tenant="verizon", default_category="analytics"),
+        authenticated_clearance=Confidentiality.CONFIDENTIAL,
+        ttl=0,
+    )
+    scope = RequestScope(
+        user_id="reader-1",
+        tenant="verizon",
+        tenants=frozenset({"verizon"}),
+        groups=frozenset({"verizon_catalog_readers"}),
+    )
+    state: dict[str, Any] = {"permitted": True}
+
+    async def source_allowed(*_args: Any, **_kwargs: Any) -> bool:
+        return state["permitted"] is True
+
+    async def load_source(slug: str, _origin: str, _tenant: str) -> tuple[SlugRecord | None, bool]:
+        return _record(slug), False
+
+    monkeypatch.setattr(user_objects_module, "source_allowed", source_allowed)
+    monkeypatch.setattr(user_objects_module, "_load_source", load_source)
+    agent = SimpleNamespace(
+        name="verizon_analyst", _dataset_manager=DatasetManager(generate_guide=False, data_catalog=catalog)
+    )
+    manager = await UserObjectsHandler()._configure_catalog_dataset_manager(
+        {},
+        agent,
+        agent.name,
+        None,
+        catalog,
+        request=SimpleNamespace(
+            app={"abac": SimpleNamespace(_evaluator=object())}, match_info={"agent_id": "verizon_analyst"}
+        ),
+        scope=scope,
+        permission_context=_permission_context("reader-1", scope.groups),
+    )
+
+    async def fetch(_source: Any, **_params: Any) -> pd.DataFrame:
+        return pd.DataFrame({"origin": ["verizon", "other"], "value": [7, 9]})
+
+    monkeypatch.setattr(type(manager._datasets["restricted_report"].source), "fetch", fetch)
+    await manager.materialize("restricted_report")
+    return manager, store, state
+
+
+@pytest.mark.asyncio
+async def test_associated_recipe_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An infographic recipe reads an associated dataset while authorized, and not after revocation."""
+    manager, _store, state = await _associated_session(monkeypatch)
+    runner = RecipeRunner(SimpleNamespace(), manager)
+    recipe = SimpleNamespace(
+        name="report",
+        data_sources=[
+            SimpleNamespace(dataset="restricted_report", alias="rows", sql=None, conditions=None, force_refresh=False)
+        ],
+    )
+
+    frames = await runner._fetch_frames(recipe, {}, None)
+    assert frames["rows"]["value"].tolist() == [7, 9]
+
+    state["permitted"] = False
+    with pytest.raises(RecipeRunException):
+        await runner._fetch_frames(recipe, {}, None)
+
