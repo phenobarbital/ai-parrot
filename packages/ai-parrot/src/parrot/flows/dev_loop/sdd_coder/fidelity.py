@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.procs import SPAWN_FAILED_RC, run_bounded
-from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
+from parrot.flows.dev_loop.protected_paths import STANDING_PREFIX, is_protected_agent_config
 
 #: Wall-clock cap for the banned-import ruff pass.
 RUFF_TIMEOUT_S: float = 120.0
@@ -22,13 +22,21 @@ _NEXT_HEADING = re.compile(r"^## ", re.M)
 _BACKTICK_PATH = re.compile(r"`([^`\s]+)`")
 _SEPARATOR_ROW = re.compile(r"^\|?[\s|:-]+\|?$")
 
-PROTECTED_SDD_PREFIXES: tuple[str, ...] = ("sdd/tasks/", "sdd/ledger/")
-"""Orchestrator-owned SDD state a coder branch may never change, declared or not (FEAT-597 AC5)."""
+PROTECTED_SDD_PREFIXES: tuple[str, ...] = ("sdd/tasks/", "sdd/ledger/", STANDING_PREFIX)
+"""Orchestrator-owned SDD state and the owner-controlled standing store a coder branch may never change, declared or not (FEAT-597 AC5)."""
 
 
 def is_protected_sdd_path(path: str) -> bool:
-    """True when `path` lives under a `PROTECTED_SDD_PREFIXES` prefix (task files, per-spec index, id ledger, issue snapshots)."""
-    return path.startswith(PROTECTED_SDD_PREFIXES)
+    """Identify orchestrator state and the standing directory, including its root.
+
+    Args:
+        path: Repository-relative path, as git prints it.
+
+    Returns:
+        True when `path` lives under a `PROTECTED_SDD_PREFIXES` prefix (task files, per-spec index, id ledger,
+        issue snapshots, standing notes) or is the standing directory itself.
+    """
+    return path == STANDING_PREFIX.rstrip("/") or path.startswith(PROTECTED_SDD_PREFIXES)
 
 
 #: Placeholder token for numbered migrations (e.g., ``migrations/<NNN>_name.sql``).
