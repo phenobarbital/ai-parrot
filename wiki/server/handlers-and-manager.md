@@ -253,8 +253,10 @@ through `resolve_session_tenant`. The session heuristics are not consulted, even
 
 - A resolver that returns no tenant is denied with 403. The `"global"` fallback applies only when no
   resolver is installed and `PARROT_SAAS_MODE` is off.
-- **Crews.** Definitions are stored under the `tenant` column (primary key `(tenant, name)`). The
-  in-memory key is `{tenant}:{name}`, with `global` for untagged crews. After installation a caller
+- **Crews.** `CREW_DEFINITION_STORAGE` selects the backend. The default, `redis`, uses keys
+  `crew:{tenant}:{name}`; legacy `crew:{name}` keys holding an untagged crew count as `global`. The
+  Postgres backend uses a `tenant` column (primary key `(tenant, name)`). The in-memory key is
+  `{tenant}:{name}`, with `global` for untagged crews. After installation a caller
   lists only crews stored under the selected tenant. Crews stored under `global` or under another
   program disappear from that caller's view.
 - **Jobs.** The tenant is `job.metadata["tenant"]`, stamped when the crew executes. Jobs without it
@@ -275,9 +277,10 @@ Nothing moves or copies rows, and no handler reads another tenant's rows as a fa
 Complete these steps before enabling either resolver key. Existing records stay under the tenant
 they were written with.
 
-1. **Inventory.** Count records by stored tenant value in crew definitions (`tenant` column), saved
-   executions (`tenant` field) and job metadata (`tenant` key, with absence meaning `global`). Back
-   up these stores before any change.
+1. **Inventory.** Count records by stored tenant value in crew definitions (on Redis, the tenant
+   segment of `crew:{tenant}:{name}` plus legacy `crew:{name}` keys as `global`; on Postgres, the
+   `tenant` column), saved executions (`tenant` field) and job metadata (`tenant` key). An execution
+   or job without a tenant counts as `global`. Back up these stores before any change.
 2. **Ownership mapping.** For each stored tenant value, record which program's users should see it.
    Treat `global` rows as an explicit owner decision. Do not rewrite rows in bulk without review,
    because no built-in migration command exists.
@@ -287,9 +290,12 @@ they were written with.
    Confirm that the selector and the installer run in the order shown above.
 4. **Rollout.** Enable the selector and the installer call in `Main.configure`. Keep the backup until
    verification has passed in production.
-5. **Rollback.** Remove the selector registration and the installer call, or register a different
-   resolver, then restart. Rows are never moved, so the legacy heuristics see the same stored values
-   again. Restore from backup any row you changed by hand during mapping.
+5. **Rollback.** Remove every resolver registration (the selector and installer call, and any custom
+   resolver under either key), then restart. Replacing the resolver is a forward fix, not a rollback:
+   the session heuristics stay unused while any resolver is installed. Rows that existed before
+   enabling keep their stored tenant. Rows written while a resolver was enabled carry the selected
+   program, so the legacy heuristics hide them when that differs from `tenant_id` or `programs[0]`;
+   inventory and map those too. Restore from backup any row you changed by hand during mapping.
 
 ### Scoped AgentTalk instances (FEAT-969)
 
