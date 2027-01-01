@@ -1555,7 +1555,7 @@ def test_final_poll_is_required(watch_host: Host, monkeypatch: pytest.MonkeyPatc
 
     def at_deadline() -> None:
         assert host.state()["phase"] == "grace"
-        assert host.clock.now == 30 + (grace or supervision._WAIT_STEP_SECONDS)
+        assert host.clock.now == 30 + max(grace, supervision._MIN_SAMPLE_SECONDS)
         if change == "new-worker":
             write_proc(host.proc, 200, start=6000)
             host.workers.append(pane_row("$2", "sdd-feat-b", "%2", pid="200", path="/repo/b"))
@@ -1573,6 +1573,24 @@ def test_final_poll_is_required(watch_host: Host, monkeypatch: pytest.MonkeyPatc
     assert run_watch(host, monkeypatch, grace=grace) == 0
     assert host.state() is None
     assert supervision.SUSPEND_COMMAND not in host.calls
+
+
+def test_final_interval_is_long_enough_for_cpu(
+    watch_host: Host, monkeypatch: pytest.MonkeyPatch, clock_100: None
+) -> None:
+    """With zero grace one CPU tick in the final interval stays below the busy threshold (issue:b93f0985a823)."""
+    host = watch_host
+
+    def one_tick() -> None:
+        assert host.state()["phase"] == "grace"
+        assert host.clock.now == 30 + supervision._MIN_SAMPLE_SECONDS
+        write_proc(host.proc, 100, start=5000, utime=1)
+
+    host.clock.events.extend((lambda: None, one_tick))
+    assert run_watch(host, monkeypatch, grace=0.0) == 0
+    assert host.clock.now == 30 + supervision._MIN_SAMPLE_SECONDS
+    assert host.calls.count(supervision.SUSPEND_COMMAND) == 1
+    assert host.state() is None
 
 
 def test_watch_suspends_once_and_disarms(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1716,7 +1734,7 @@ def test_watch_reports_workers_that_vanish(watch_host: Host, monkeypatch: pytest
     assert len(reports) == (2 if vanish_on == 45 else 1)
     assert host.clock.now > vanish_on
     if vanish_on == 45:
-        assert host.clock.now == 45 + supervision._WAIT_STEP_SECONDS
+        assert host.clock.now == 45 + supervision._MIN_SAMPLE_SECONDS
     report = reports[-1].read_text()
     quiet = 30 if vanish_on == 45 else 0
     for line in ("sdd-feat-a (session $1)", "Presence: vanished", "Verdict: finished", f"Quiet time: {quiet} s"):

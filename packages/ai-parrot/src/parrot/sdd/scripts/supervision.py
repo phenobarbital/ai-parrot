@@ -88,6 +88,8 @@ _PHASES = ("starting", *_SAMPLING_PHASES, "suspending", "cancelling", "suspend-f
 _ARM_TIMEOUT_SECONDS = 10.0
 _EXIT_TIMEOUT_SECONDS = 5.0
 _WAIT_STEP_SECONDS = 0.1
+# Shortest interval a CPU comparison may cover: over less, one tick exceeds BUSY_CPU_PERCENT.
+_MIN_SAMPLE_SECONDS = 5.0
 _COMMAND_TIMEOUT_SECONDS = 10.0
 _CANCEL_COMMAND = "parrot sdd supervision cancel"
 # Gate for the real suspend; enabled after the operator's AC24 dry run passed (2026-12-31).
@@ -1732,7 +1734,7 @@ def _watch_claimed(
 
             if error is None:
                 remaining = deadline - clock()
-                delay = min(POLL_SECONDS, remaining) if remaining > 0 else _WAIT_STEP_SECONDS
+                delay = max(_MIN_SAMPLE_SECONDS, min(POLL_SECONDS, remaining))
                 continue
 
         history.invalidate()
