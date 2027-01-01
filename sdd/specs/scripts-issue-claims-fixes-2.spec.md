@@ -56,7 +56,7 @@ the reported revision (`issue:67c78430847b`).
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:631d00bf390e44765e11349f0a9cc3bcfafb4d14b5ebab2199e12f267a74e532 evaluation_digest=sha256:901cfe6a212b3d0029aeaab94a1bde51bb972a4894e82267e510788811edf0f0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d24d4d61ce3f697cc550ef6e7b742e87f63842a05ae34a11fd5c537d695b500e evaluation_digest=sha256:0cfb2be852211cc47202d80d4a1b748498ec539ad4d8308d85cad317e66b561f rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -244,8 +244,6 @@ tests:
 - tests/sdd_scripts/test_sdd_brief_command_contract.py
 markers: none
 
----
-
 ## 5. Acceptance Criteria
 
 - [ ] **AC1** When `claim_and_bind()` fails after `LedgerService.claim()` succeeds, it raises `UnboundClaimError`
@@ -343,7 +341,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:631d00bf390e44765e11349f0a9cc3bcfafb4d14b5ebab2199e12f267a74e532 evaluation_digest=sha256:901cfe6a212b3d0029aeaab94a1bde51bb972a4894e82267e510788811edf0f0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d24d4d61ce3f697cc550ef6e7b742e87f63842a05ae34a11fd5c537d695b500e evaluation_digest=sha256:0cfb2be852211cc47202d80d4a1b748498ec539ad4d8308d85cad317e66b561f rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -398,10 +396,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/scripts-issue-claims-fixes-2.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:901cfe6a212b3d0029aeaab94a1bde51bb972a4894e82267e510788811edf0f0",
+  "evaluation_digest": "sha256:0cfb2be852211cc47202d80d4a1b748498ec539ad4d8308d85cad317e66b561f",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:631d00bf390e44765e11349f0a9cc3bcfafb4d14b5ebab2199e12f267a74e532",
+  "input_digest": "sha256:d24d4d61ce3f697cc550ef6e7b742e87f63842a05ae34a11fd5c537d695b500e",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
