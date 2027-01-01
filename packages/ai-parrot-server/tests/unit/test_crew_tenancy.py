@@ -1,12 +1,17 @@
 """Unit tests for the session-derived tenant resolver (FEAT-446 TASK-2322)."""
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from parrot import conf
 from parrot.handlers.crew._tenancy import resolve_session_tenant
+from parrot.handlers.crew.execution_handler import CrewExecutionHandler
+from parrot.handlers.crew.execution_history_handler import CrewExecutionHistoryHandler
+from parrot.handlers.crew.handler import CrewHandler
 from parrot.handlers.scope import RequestScope
 
 
@@ -132,3 +137,76 @@ class TestInstalledResolver:
     async def test_resolver_failure_is_503(self):
         with pytest.raises(web.HTTPServiceUnavailable):
             await resolve_session_tenant(self._request(RuntimeError("down")))
+
+    @staticmethod
+    async def _get(
+        handler_type: type[CrewHandler] | type[CrewExecutionHistoryHandler], view: MagicMock
+    ) -> web.StreamResponse:
+        """Call the GET implementation with the session already set on the request."""
+        method = handler_type.get
+        while hasattr(method, "__wrapped__"):
+            method = method.__wrapped__
+        return await method(view)
+
+    async def test_handlers_use_active_tenant(self) -> None:
+        """The selected partition reaches each handler's downstream operation."""
+        view = MagicMock()
+        view.request = self._request("active")
+        view.match_parameters.return_value = {}
+        view.get_arguments.return_value = {"name": "crew"}
+        view.bot_manager.get_crew = AsyncMock(return_value=(None, None))
+        view.error.side_effect = lambda response, status: web.json_response(response, status=status)
+
+        lookup_response = await self._get(CrewHandler, view)
+        assert lookup_response.status == 404
+        view.bot_manager.get_crew.assert_awaited_once_with("crew", tenant="active")
+        view.bot_manager.get_crew.reset_mock()
+
+        execution_response = await CrewExecutionHandler.execute_crew(view, {"crew_id": "crew", "query": "Hi"})
+        assert execution_response.status == 404
+        view.bot_manager.get_crew.assert_awaited_once_with("crew", as_new=True, tenant="active")
+        view.job_manager.create_job.assert_not_called()
+
+        history_query = {"crew_name": "crew"}
+        view.get_arguments.return_value = history_query
+        view._get_tenant_user = CrewExecutionHistoryHandler._get_tenant_user.__get__(view)
+        view._get_authenticated_user_id = AsyncMock(return_value="alice")
+        view._list = AsyncMock(return_value=web.json_response({"items": []}))
+
+        history_response = await self._get(CrewExecutionHistoryHandler, view)
+        assert history_response.status == 200
+        view._list.assert_awaited_once_with("active", "alice", history_query)
+
+    @pytest.mark.parametrize(
+        ("selected", "declared", "error"),
+        [(None, None, web.HTTPForbidden), ("active", "first", web.HTTPBadRequest)],
+        ids=["no-selection", "conflicting-declaration"],
+    )
+    async def test_handlers_reject_invalid_tenant(
+        self, selected: str | None, declared: str | None, error: type[web.HTTPError]
+    ) -> None:
+        """A missing selection or conflicting declaration stops dispatch."""
+        view = MagicMock()
+        view.request = self._request(selected)
+        view.match_parameters.return_value = {}
+        declaration = {"tenant": declared} if declared is not None else {}
+        view.get_arguments.return_value = {"name": "crew", **declaration}
+        view.bot_manager.get_crew = AsyncMock()
+
+        with pytest.raises(error):
+            await self._get(CrewHandler, view)
+        view.bot_manager.get_crew.assert_not_called()
+
+        with pytest.raises(error):
+            await CrewExecutionHandler.execute_crew(view, {"crew_id": "crew", "query": "Hi", **declaration})
+        view.bot_manager.get_crew.assert_not_called()
+        view.job_manager.create_job.assert_not_called()
+
+        view.get_arguments.return_value = {"crew_name": "crew", **declaration}
+        view._get_tenant_user = CrewExecutionHistoryHandler._get_tenant_user.__get__(view)
+        view._get_authenticated_user_id = AsyncMock(return_value="alice")
+        view._list = AsyncMock()
+
+        with pytest.raises(error):
+            await self._get(CrewExecutionHistoryHandler, view)
+        view._list.assert_not_called()
