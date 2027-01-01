@@ -43,7 +43,7 @@
       "feature": "handlers-scope-tech-debt",
       "feature_id": "FEAT-1110",
       "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -54,8 +54,9 @@
       "parallelism_notes": "Only the RequestScope docstring changes. The other scope.py writers follow this edit.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:56:49+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6988-request-scope-narrowing.md"
+      "completed_at": "2027-01-01T02:02:25+00:00",
+      "file": "sdd/tasks/completed/TASK-6988-request-scope-narrowing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6989",
