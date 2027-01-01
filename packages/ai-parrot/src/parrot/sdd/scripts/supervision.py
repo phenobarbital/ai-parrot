@@ -165,18 +165,19 @@ def _parse_stat(text: str) -> _Proc:
 
 def _start_ticks(proc_root: Path, pid: int) -> int:
     """Return the start ticks (field 22) of ``pid``; OSError when it is unreadable."""
-    return _parse_stat((proc_root / str(pid) / "stat").read_text()).start
+    return _parse_stat((proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")).start
 
 
 def _scan(proc_root: Path) -> dict[int, _Proc]:
     """Read every process once. A process that exits during the scan is skipped; the caller's
-    fingerprint comparison decides whether that exit changed the tree."""
+    fingerprint comparison decides whether that exit changed the tree. A command name that is not
+    valid UTF-8 is decoded with replacement: only the fields after it are used."""
     procs: dict[int, _Proc] = {}
     for entry in proc_root.iterdir():
         if not _is_decimal(entry.name):
             continue
         try:
-            text = (entry / "stat").read_text()
+            text = (entry / "stat").read_text(encoding="utf-8", errors="replace")
         except (FileNotFoundError, ProcessLookupError):  # ENOENT or ESRCH: exited during the scan
             continue
         procs[int(entry.name)] = _parse_stat(text)
