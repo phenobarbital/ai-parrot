@@ -262,9 +262,11 @@ through `resolve_session_tenant`. The session heuristics are not consulted, even
   mismatch is reported as not found.
 - **Execution history.** Saved executions are filtered by `tenant` and `user_id`. Detail, replay and
   delete of another tenant's row return not found.
-- **Legacy users with several programs.** Without a resolver, the crew path takes `programs[0]`. With
-  the adapter, the tenant is the selected program. Without a selection, a multi-program caller is
-  denied with 403. Rows under `programs[0]` stay invisible until that program is selected.
+- **Legacy users with several programs.** Without a resolver, the crew path takes the session's
+  `tenant_id` claim, then `programs[0]`, then `"global"` (403 instead when `PARROT_SAAS_MODE` is on).
+  With the adapter, the tenant is the selected program and the `tenant_id` claim is ignored. Without a
+  selection, a multi-program caller is denied with 403. Rows stored under the old `tenant_id` or
+  `programs[0]` value stay invisible unless that same program is selected.
 
 Nothing moves or copies rows, and no handler reads another tenant's rows as a fallback.
 
