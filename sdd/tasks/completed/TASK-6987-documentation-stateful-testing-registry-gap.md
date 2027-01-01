@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1105 — AgentRegistry.unregister clears roost and policy state
 **Spec**: `sdd/specs/registry-registry-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -158,10 +158,14 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6987
+- Feature: registry-registry-fixes
+- Implementation SHA: ddd9785eee05307c739a598cfd3bedd9b2783320
+- Closed at (UTC): 2027-01-01T01:52:45+00:00
+- Fix commits: none
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 39s · Tokens: 70354 total |

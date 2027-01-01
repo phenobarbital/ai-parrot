@@ -66,7 +66,7 @@
       "feature_id": "FEAT-1105",
       "feature": "registry-registry-fixes",
       "spec": "sdd/specs/registry-registry-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -77,8 +77,9 @@
       "parallelism_notes": "No dependency: edits only the wiki page; it documents no symbol that TASK-6986 creates.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:46:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6987-documentation-stateful-testing-registry-gap.md"
+      "completed_at": "2027-01-01T01:52:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6987-documentation-stateful-testing-registry-gap.md",
+      "verification": "verified"
     }
   ]
 }
