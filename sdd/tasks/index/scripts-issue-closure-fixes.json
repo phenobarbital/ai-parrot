@@ -1,0 +1,205 @@
+{
+  "feature": "scripts-issue-closure-fixes",
+  "feature_id": "FEAT-1109",
+  "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2027-01-01T02:09:13Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/wiki/test_closure_store.py",
+          "packages/ai-parrot/tests/sdd/test_issue_closure.py",
+          "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py",
+          "packages/ai-parrot/tests/sdd/test_issue_claims.py",
+          "packages/ai-parrot/tests/sdd/test_issue_resolution_plan.py",
+          "packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:e4b21295c3e46b5a80b8e278cb37824be8a9a4e521315253c2308674a80a9e25"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "ae9d0ed9c67fc97d2ae969b6878a378e603f6e73da499568229a348e49cdc717",
+  "tasks": [
+    {
+      "id": "TASK-7003",
+      "slug": "closure-scan-limit-key",
+      "title": "Report a spent claim entry limit under a key quarantine refuses",
+      "feature_id": "FEAT-1109",
+      "feature": "scripts-issue-closure-fixes",
+      "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC11"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: first task to edit closure_store.py, close_resolved_issues.py and their two test files.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7003-closure-scan-limit-key.md"
+    },
+    {
+      "id": "TASK-7004",
+      "slug": "retry-pass-sqlite-isolation",
+      "title": "Keep the other retry rows when one operation raises a sqlite error",
+      "feature_id": "FEAT-1109",
+      "feature": "scripts-issue-closure-fixes",
+      "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC3"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: first task to edit issue_closure.py and test_issue_closure.py; shares no file with TASK-7003.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7004-retry-pass-sqlite-isolation.md"
+    },
+    {
+      "id": "TASK-7005",
+      "slug": "retry-exit-any-error-row",
+      "title": "Exit non-zero from closure retry when any row is an invalid-input error",
+      "feature_id": "FEAT-1109",
+      "feature": "scripts-issue-closure-fixes",
+      "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7003"
+      ],
+      "acceptance_criteria": [
+        "AC4"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serialized after TASK-7003: both modify close_resolved_issues.py and tests/sdd/test_close_resolved_issues.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7005-retry-exit-any-error-row.md"
+    },
+    {
+      "id": "TASK-7006",
+      "slug": "closure-store-single-enumerator",
+      "title": "One operation enumerator, one repository helper and UTF-8 Git decoding in the closure store",
+      "feature_id": "FEAT-1109",
+      "feature": "scripts-issue-closure-fixes",
+      "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7003"
+      ],
+      "acceptance_criteria": [
+        "AC7",
+        "AC8"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serialized after TASK-7003: both modify closure_store.py (ClosureStore._scan) and tests/knowledge/wiki/test_closure_store.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7006-closure-store-single-enumerator.md"
+    },
+    {
+      "id": "TASK-7007",
+      "slug": "closure-ownership-regression",
+      "title": "Regression test — a claim of another execution is reported by prepare and never closed",
+      "feature_id": "FEAT-1109",
+      "feature": "scripts-issue-closure-fixes",
+      "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7004"
+      ],
+      "acceptance_criteria": [
+        "AC5",
+        "AC6"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serialized after TASK-7004: both append to tests/sdd/test_issue_closure.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7007-closure-ownership-regression.md"
+    },
+    {
+      "id": "TASK-7008",
+      "slug": "retry-rows-unreadable-marker",
+      "title": "Mark unreadable retry rows and drop the second store scan from the retry action",
+      "feature_id": "FEAT-1109",
+      "feature": "scripts-issue-closure-fixes",
+      "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7005",
+        "TASK-7007"
+      ],
+      "acceptance_criteria": [
+        "AC9",
+        "AC11"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serialized after TASK-7005 (same function _retry_action in close_resolved_issues.py and its test file) and TASK-7007 (tests/sdd/test_issue_closure.py; through it after TASK-7004, which edits _retry_pass in issue_closure.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7008-retry-rows-unreadable-marker.md"
+    },
+    {
+      "id": "TASK-7009",
+      "slug": "closure-retry-documentation",
+      "title": "Documentation — ledger-outbox retry exits, row marker and the claim limit key",
+      "feature_id": "FEAT-1109",
+      "feature": "scripts-issue-closure-fixes",
+      "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7003",
+        "TASK-7005",
+        "TASK-7008"
+      ],
+      "acceptance_criteria": [
+        "AC10"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents CLAIMS_LIMIT_ENTRY from TASK-7003 (closure_store.py), the aggregate exit from TASK-7005 (_retry_action) and UNREADABLE_RECORD from TASK-7008 (issue_closure.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7009-closure-retry-documentation.md"
+    }
+  ]
+}
