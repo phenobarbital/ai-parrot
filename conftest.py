@@ -101,6 +101,11 @@ pytest_sessionstart = _load_tests_helper(  # noqa: F401 - registers the session 
     _WORKTREE_ROOT, "xdist_invocation_dir.py", "parrot_xdist_invocation_dir"
 ).pytest_sessionstart
 
+# FEAT-1103: machine settings and async bridges for stateful suites; the package conftests bind the same module.
+_stateful = _load_tests_helper(_WORKTREE_ROOT, "stateful_support.py", "parrot_stateful_support")
+stateful_support = _stateful.stateful_support
+stateful_working_memory = _stateful.stateful_working_memory
+
 # Prepend the worktree package src directories so they shadow the main-repo
 # editable-install .pth entries.
 _EXTRA_PATHS = [

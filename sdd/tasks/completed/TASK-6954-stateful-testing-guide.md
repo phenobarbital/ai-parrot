@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1103 — Model-Based Stateful Testing with Hypothesis State Machines
 **Spec**: `sdd/specs/stateful-test-hypothesis.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6946, TASK-6947, TASK-6948, TASK-6949, TASK-6950, TASK-6951, TASK-6952, TASK-6953
@@ -153,4 +153,14 @@ Use the FEAT-1103 implementation worktree and check prerequisites in `sdd/tasks/
 
 ## Completion Note
 
-Pending implementation and verification through `parrot sdd task finalize`.
+- Task: TASK-6954
+- Feature: stateful-test-hypothesis
+- Implementation SHA: 2889fc7767bf05743934c3025b8c2a384a20e4bf
+- Closed at (UTC): 2026-12-31T20:22:31+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 185s · Tokens: n/a |

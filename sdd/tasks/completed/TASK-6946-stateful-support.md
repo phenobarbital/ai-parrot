@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1103 — Model-Based Stateful Testing with Hypothesis State Machines
 **Spec**: `sdd/specs/stateful-test-hypothesis.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6945
@@ -320,4 +320,14 @@ Use the FEAT-1103 implementation worktree and check prerequisites in `sdd/tasks/
 
 ## Completion Note
 
-Pending implementation and verification through `parrot sdd task finalize`.
+- Task: TASK-6946
+- Feature: stateful-test-hypothesis
+- Implementation SHA: 9fc4add9386a6dc699890a6e45472dad73e49dc1
+- Closed at (UTC): 2026-12-31T19:48:21+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 271s · Tokens: n/a |
