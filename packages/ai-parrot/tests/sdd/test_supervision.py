@@ -1390,6 +1390,34 @@ def test_status_and_cancel_handle_stale_state(host: Host, capsys: pytest.Capture
     assert host.state() is None and host.sessions == {}
 
 
+def test_status_lists_closed_sessions_separately(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """A closed session is listed by name only, below the watched workers (issue:f8231a4a9f4d)."""
+    run_id = host.watching()
+    closed = {
+        "session_id": "$2",
+        "name": "sdd-feat-b",
+        "path": "/repo/b",
+        "presence": "vanished",
+        "quiet_seconds": 0.0,
+        "last_signal": "output",
+    }
+    assert supervision._publish(host.directory, run_id, workers=[closed, *host.state()["workers"]])
+    capsys.readouterr()
+
+    assert host.status() == 0
+    out = capsys.readouterr().out
+
+    assert "- sdd-feat-a ($1): live, quiet time unknown, last signal none\n" in out
+    assert "Closed sessions (no longer watched):\n- sdd-feat-b ($2)\n" in out
+    assert out.index("sdd-feat-a") < out.index("Closed sessions")
+    assert "vanished" not in out and "quiet 0 s" not in out and "last signal output" not in out
+    assert host.state()["workers"][0] == closed
+
+    assert supervision._describe_workers({"workers": host.state()["workers"][1:]}) == [
+        "- sdd-feat-a ($1): live, quiet time unknown, last signal none"
+    ]
+
+
 def test_failed_suspend_survives_status(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
     """Reads keep the evidence; cancel clears it and a rearm replaces it."""
     run_id = host.watching()

@@ -1125,15 +1125,24 @@ def _worker_entries(samples: Sequence[WorkerSample]) -> list[dict[str, object]]:
 
 
 def _describe_workers(state: Mapping[str, object]) -> list[str]:
-    """Render one line per worker recorded in the state."""
-    lines = []
+    """Render one line per watched worker, then the closed sessions without quiet time or signal.
+
+    A session that left the tmux listing is no longer watched; its last activity would read as a
+    worker still being waited on, so only its name and session ID are shown.
+    """
+    lines: list[str] = []
+    closed: list[str] = []
     for worker in state["workers"]:
+        label = f"- {worker.get('name')} ({worker.get('session_id')})"
+        if worker.get("presence") == "vanished":
+            closed.append(label)
+            continue
         quiet = worker.get("quiet_seconds")
         activity = "quiet time unknown" if quiet is None else f"quiet {quiet:.0f} s"
-        lines.append(
-            f"- {worker.get('name')} ({worker.get('session_id')}): {worker.get('presence')}, {activity}, "
-            f"last signal {worker.get('last_signal') or 'none'}"
-        )
+        signal = worker.get("last_signal") or "none"
+        lines.append(f"{label}: {worker.get('presence')}, {activity}, last signal {signal}")
+    if closed:
+        lines.extend(("Closed sessions (no longer watched):", *closed))
     return lines
 
 
