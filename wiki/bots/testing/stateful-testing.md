@@ -191,11 +191,11 @@ command sequence.
     `issue:5e6c872c1cef`, which records that `ToolManager._categories` has no writer. When a
     writer lands, this invariant fails. Update the invariant and its citation in the same change.
   - Registry: two directed tests, `test_unregister_removes_roost_entry` and
-    `test_unregister_clears_policy_failure`, are strict xfails. Each raises only its own private
-    exception (`_StaleRoostEntry` or `_StalePolicyFailure`) and cites `issue:6f13e42a0e90`.
-    Fixture errors and ordinary assertions still fail. Fixing either leak produces a strict XPASS,
-    which fails the run until the marker is removed. The registry machine does not model roost or
-    policy state. It checks only the listing, `has()` and factory identity.
+    `test_unregister_clears_policy_failure`, are regression tests for `issue:6f13e42a0e90`
+    (fixed in FEAT-1105): `AgentRegistry.unregister` now drops the removed agent's roost
+    capability entries, policy-source failures and pending DB permissions. They were strict
+    xfails while the leak existed. The registry machine does not model roost or policy state.
+    It checks only the listing, `has()` and factory identity.
 - **Commit a shrunk failure as a directed test.** Copy the steps that Hypothesis prints for a
   failure into a plain test next to the machine. `test_working_memory_machine_detects_seeded_bug`
   shows the pattern. It runs the rules directly against a toolkit whose `drop_stored` reports
