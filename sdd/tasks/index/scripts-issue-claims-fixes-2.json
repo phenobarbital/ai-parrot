@@ -73,7 +73,7 @@
       "feature_id": "FEAT-1111",
       "feature": "scripts-issue-claims-fixes-2",
       "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -86,8 +86,9 @@
       "parallelism_notes": "Documents the claimed_unbound status and revision field added by TASK-7027 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py).",
       "assigned_to": null,
       "started_at": "2027-01-01T02:33:13+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7028-workflow-twins-unbound-claim-guidance.md"
+      "completed_at": "2027-01-01T04:17:41+00:00",
+      "file": "sdd/tasks/completed/TASK-7028-workflow-twins-unbound-claim-guidance.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-7029",

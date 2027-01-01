@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1111 — Unbound Claim Conflict Reporting
 **Spec**: `sdd/specs/scripts-issue-claims-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-7027
@@ -239,4 +239,15 @@ comparing `.claude/commands/sdd-{fix,brief}.md` to `_assets/` are expected to wa
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-7028
+- Feature: scripts-issue-claims-fixes-2
+- Implementation SHA: 86b441598e827e79457d3fe65e6c0b4fc8cc657c
+- Closed at (UTC): 2027-01-01T04:17:41+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py :: command=pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py -q :: prerequisite=network access to pypi.org or PARROT_WHEEL_PATH |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 · Duration: 224s · Tokens: 178825 total |
