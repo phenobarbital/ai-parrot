@@ -1578,22 +1578,31 @@ class _WatchHistory:
 def _report_grace(
     claim: _Claim, history: _WatchHistory, *, run: Runner, wall_clock: Callable[[], float]
 ) -> Path | None:
-    """Write and publish a report only while this run still owns the sampling phase."""
+    """Write the report with no lock held, then publish it only while this run still owns a sampling phase.
+
+    Report generation runs Git and tmux for every worktree, so the control lock stays free for
+    ``cancel`` and ``status`` meanwhile. A run revoked or replaced in that time gets its report
+    deleted and ``None``.
+
+    Raises:
+        OSError: The report or state could not be written. The caller must not suspend.
+    """
+    path = write_report(
+        history.samples,
+        set(history.current),
+        history.quiet,
+        wall_now=wall_clock(),
+        run=run,
+        directory=claim.directory,
+    )
     with _locked(claim.directory):
         state = _load_state(claim.directory)
         if state is None or state["run_id"] != claim.run_id or state["phase"] not in _SAMPLING_PHASES:
+            path.unlink(missing_ok=True)
             return None
-        path = write_report(
-            history.samples,
-            set(history.current),
-            history.quiet,
-            wall_now=wall_clock(),
-            run=run,
-            directory=claim.directory,
-        )
         state.update(phase="grace", report_path=str(path), workers=history.entries(), error=None)
         _save_state(claim.directory, state, wall_clock)
-        return path
+    return path
 
 
 def _notify_grace(path: Path, *, run: Runner, env: Mapping[str, str]) -> None:

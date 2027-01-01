@@ -1743,6 +1743,49 @@ def test_watch_reports_workers_that_vanish(watch_host: Host, monkeypatch: pytest
     assert host.calls.count(capture_argv("%1")) == (1 if vanish_on == 45 else 0)
 
 
+def test_report_is_written_without_the_control_lock(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Status completes while a report is being generated (issue:1658d923370e)."""
+    host = watch_host
+    original = supervision.write_report
+    results: list[int] = []
+
+    def slow_report(*args: object, **kwargs: object) -> Path:
+        """Require status to complete before report generation resumes."""
+        reader = threading.Thread(target=lambda: results.append(host.status()), daemon=True)
+        reader.start()
+        reader.join(timeout=2)
+        assert not reader.is_alive()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(supervision, "write_report", slow_report)
+    assert run_watch(host, monkeypatch) == 0
+    assert results == [0]
+    assert host.calls.count(supervision.SUSPEND_COMMAND) == 1
+
+
+def test_cancel_during_report_discards_it(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run cancelled while its report is generated publishes nothing and deletes that report."""
+    host = watch_host
+    original = supervision.write_report
+    results: list[int] = []
+
+    def interrupted_report(*args: object, **kwargs: object) -> Path:
+        """Revoke the watcher after the file exists and before it can publish grace."""
+        path = original(*args, **kwargs)
+        canceller = threading.Thread(target=lambda: results.append(host.cancel()), daemon=True)
+        canceller.start()
+        canceller.join(timeout=2)
+        assert not canceller.is_alive()
+        return path
+
+    monkeypatch.setattr(supervision, "write_report", interrupted_report)
+    assert run_watch(host, monkeypatch) == 0
+    assert results == [0]
+    assert host.state() is None
+    assert list(host.directory.glob("report-*.md")) == []
+    assert supervision.SUSPEND_COMMAND not in host.calls
+
+
 def test_watch_failed_identity_probe_aborts_grace(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     """An inconclusive final identity probe leaves no dispatch permission."""
     host = watch_host
