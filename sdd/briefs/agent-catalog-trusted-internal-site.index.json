@@ -1,0 +1,37 @@
+{
+  "feature": "agent-catalog-trusted-internal-site",
+  "feature_id": "BRIEF-41f54fd68299",
+  "spec": "sdd/briefs/agent-catalog-trusted-internal-site.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2027-01-01T01:45:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [
+    "issue:41f54fd68299"
+  ],
+  "claim_actor": "agent:sdd-brief:d4a13ed7",
+  "tasks": [
+    {
+      "id": "HOTFIX-41f54fd68299-1",
+      "slug": "load-source-without-sentinel",
+      "title": "Load agent catalog source definitions without TRUSTED_INTERNAL",
+      "feature_id": "BRIEF-41f54fd68299",
+      "feature": "agent-catalog-trusted-internal-site",
+      "spec": "sdd/briefs/agent-catalog-trusted-internal-site.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "Single task; owns handlers/agent_catalog.py and its test file.",
+      "assigned_to": "sdd-worker",
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/agent-catalog-trusted-internal-site/tasks/HOTFIX-41f54fd68299-1-load-source-without-sentinel.md",
+      "discovered_from": "issue:41f54fd68299"
+    }
+  ]
+}
