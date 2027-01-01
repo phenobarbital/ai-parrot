@@ -22,6 +22,7 @@ from parrot.handlers.agent_rate_limit import (
     AgentTalkRateLimiter,
     resolve_agent_talk_principal,
 )
+from parrot.handlers.datacatalog import DataCatalogHandler
 from parrot.handlers.scope import NAVIGATOR_ACTIVE_PROGRAM_SELECTOR, install_navigator_tenant_resolver
 from parrot.handlers.studio._base import StudioBaseView
 from parrot.handlers.studio.access import StudioTenantRequired
@@ -64,6 +65,30 @@ def _view(request: web.Request) -> StudioBaseView:
     view = StudioBaseView(request)
     view.session = request["NAV_SESSION"]
     return view
+
+
+# Catalog administration, a consumer outside Studio
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ({"superuser": True}, True),
+        ({"is_superuser": True}, False),
+        ({"groups": ["superuser"]}, False),
+        ({"superuser": "true"}, False),
+    ],
+)
+async def test_catalog_adapter_admin(flags: dict[str, object], expected: bool) -> None:
+    """Only the strict session Boolean confers catalog administration."""
+    app = _app(AsyncMock(return_value="B"))
+    info = {"user_id": "alice", "programs": ["A", "B"], **flags}
+    view = SimpleNamespace(request=_request(app, session_info=info))
+
+    scope = await DataCatalogHandler._scope(view)
+
+    assert scope.tenant == "B"
+    assert DataCatalogHandler._is_admin(view, scope) is expected
 
 
 # Agent Studio partitioning
