@@ -542,6 +542,79 @@ def test_cli_claim_adopt_and_quarantine(
     assert json.loads((destination / "note.json").read_text())["reason"] == "broken record"
 
 
+@pytest.mark.parametrize("revision_known", [True, False], ids=["write-failure", "read-and-history-failure"])
+def test_cli_claim_reports_claimed_unbound_conflict_with_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], revision_known: bool
+) -> None:
+    """Report the persisted claim as a conflict and remove the reserved local file."""
+    monkeypatch.delenv("PARROT_SDD_SANDBOX_BACKEND", raising=False)
+    service = LedgerService.from_root(tmp_path)
+    actor = "agent:claim-cli"
+    issue = asyncio.run(service.open_issue("claim cli", "body", discovered_from="spec:FEAT-900", actor=actor))
+    binding_file = tmp_path / "binding.json"
+    _, _, store = issue_closure._storage(tmp_path)
+
+    def fail_write(*_args: object) -> None:
+        """Fail while writing the initial binding after file reservation."""
+        assert binding_file.is_file()
+        raise OSError("binding write failed")
+
+    async def fail_read(*_args: object) -> None:
+        """Make the revision unavailable after file reservation."""
+        assert binding_file.is_file()
+        raise OSError("ledger read failed")
+
+    with monkeypatch.context() as patch:
+        if revision_known:
+            patch.setattr(type(store), "_write_binding", fail_write)
+        else:
+            patch.setattr(LedgerService, "issue_expectation", fail_read)
+            patch.setattr(LedgerService, "issue_history", fail_read)
+        code = main(
+            [
+                "--action",
+                "claim",
+                "--root",
+                str(tmp_path),
+                "--issue",
+                issue,
+                "--actor",
+                actor,
+                "--execution-key",
+                "FEAT-900",
+                "--supervisor-pid",
+                str(os.getpid()),
+                "--binding-file",
+                str(binding_file),
+            ]
+        )
+
+    expectation = asyncio.run(service.issue_expectation(issue))
+    revision = expectation.lifecycle_event_id if revision_known else None
+    detail = "binding write failed" if revision_known else "ledger read failed"
+    out = capsys.readouterr().out
+    assert code == 3
+    assert json.loads(out[out.index("{") :]) == {
+        "action": "claim",
+        "status": "claimed_unbound",
+        "issue": issue,
+        "revision": revision,
+        "error": f"claim conflict: claim {issue} exists but is unbound (revision {revision or 'unknown'}): {detail}",
+    }
+    assert expectation.status == "claimed"
+    assert not binding_file.exists()
+
+
+def test_exception_report_classifies_unbound_claim_error_as_conflict() -> None:
+    """Keep the conflict status even when the underlying failure sounds transient."""
+    error = issue_claims.UnboundClaimError(issue_id=ISSUE_A, revision=None, detail="binding lock timed out")
+
+    assert closeout_cli._exception_report("claim", error) == (
+        {"action": "claim", "status": "conflict", "error": str(error)},
+        3,
+    )
+
+
 def test_audit_and_status_report_unreadable_entries_without_claims(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
