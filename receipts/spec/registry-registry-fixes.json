@@ -1,6 +1,7 @@
 {
   "claim_id": "be30488f2cdd5f88e2fa8643",
   "identity": "registry-registry-fixes",
+  "key": "NAV-11117",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
