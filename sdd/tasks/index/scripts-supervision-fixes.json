@@ -136,7 +136,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -152,8 +152,9 @@
       "parallelism_notes": "TASK-6998 modifies supervision.py and test_supervision.py; this task also edits watch/main there and renames worker_notification._write.",
       "assigned_to": null,
       "started_at": "2027-01-01T02:18:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6999-supervision-cleanup.md"
+      "completed_at": "2027-01-01T02:41:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6999-supervision-cleanup.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7000",
