@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -50,7 +50,7 @@
       "parallel": true,
       "parallelism_notes": "No dependency: first task of the chain; every later code task modifies the same two files (supervision.py, test_supervision.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:18:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6995-proc-stat-decoding-and-transcript-regression.md"
     },
@@ -61,7 +61,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -73,7 +73,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6995 modifies the same files (supervision.py, test_supervision.py); serialized, lower id first.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:18:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6996-minimum-sampling-interval.md"
     },
@@ -84,7 +84,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -97,7 +97,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6996 modifies supervision.py (_watch_claimed) and test_supervision.py, the same files this task edits (_report_grace).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:18:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6997-report-outside-control-lock.md"
     },
@@ -108,7 +108,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -121,7 +121,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6997 modifies supervision.py and test_supervision.py; this task edits _TOOLS and _arm in the same file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:18:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6998-watcher-launch-without-markers.md"
     },
@@ -132,7 +132,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -147,7 +147,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6998 modifies supervision.py and test_supervision.py; this task also edits watch/main there and renames worker_notification._write.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:18:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6999-supervision-cleanup.md"
     },
@@ -158,7 +158,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -173,7 +173,7 @@
       "parallel": true,
       "parallelism_notes": "Imports write_json, which TASK-6999 creates in worker_notification.py; TASK-6999 also rewrites the head of watch() that this task replaces.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:18:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-7000-watcher-failure-record.md"
     },
@@ -184,7 +184,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -197,7 +197,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-7000 modifies _status in supervision.py and test_supervision.py; this task edits _describe_workers, which _status calls, in the same files.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:18:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-7001-status-closed-sessions.md"
     },
@@ -208,7 +208,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -224,7 +224,7 @@
       "parallel": true,
       "parallelism_notes": "Documents behaviour created by TASK-6996 (_MIN_SAMPLE_SECONDS), TASK-6998 (env -u launch, _TOOLS), TASK-6999 (gate removed), TASK-7000 (last-failure.json) and TASK-7001 (closed-sessions block); edits only the wiki page.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:18:24+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-7002-documentation-worker-supervision.md"
     }
