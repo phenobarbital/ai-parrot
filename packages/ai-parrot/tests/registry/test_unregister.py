@@ -27,6 +27,12 @@ class _DummyBot(AbstractBot):
     """Minimal concrete AbstractBot subclass for registration tests."""
 
 
+class _PolicyBot(AbstractBot):
+    """Bot class that declares one class-level policy source."""
+
+    policy_rules = [{"action": "agent:resolve", "groups": ["security"]}]
+
+
 class TestUnregister:
     """AgentRegistry.unregister — per-agent removal primitive."""
 
@@ -65,6 +71,40 @@ class TestUnregister:
         assert registry.unregister("dummy") is True
         # Second call: already gone — must return False, not raise.
         assert registry.unregister("dummy") is False
+
+    def test_unregister_clears_pending_db_permissions(self, registry):
+        """A removed agent keeps no pending DB permissions and no policy failure."""
+        registry.register("dummy", _DummyBot)
+        assert registry.register_db_bot_policies("dummy", {"groups": ["security"]}) == 0
+        assert "dummy" in registry._pending_db_permissions
+        assert registry.agent_policy_ready("dummy") is False
+        assert registry.unregister("dummy") is True
+        assert "dummy" not in registry._pending_db_permissions
+        assert "dummy" not in registry._policy_source_failures
+        assert registry.agent_policy_ready("dummy") is True
+
+    def test_reregister_after_unregister_starts_policy_ready(self, registry):
+        """A new agent under a removed name does not inherit the old policy failure."""
+        registry.register("dummy", _PolicyBot)
+        assert registry.agent_policy_ready("dummy") is False
+        assert registry.unregister("dummy") is True
+        registry.register("dummy", _DummyBot)
+        assert registry.agent_policy_ready("dummy") is True
+
+    def test_unregister_unknown_leaves_policy_state(self, registry):
+        """An unknown name returns False and its recorded policy state is untouched."""
+        registry._mark_policy_source_failed("ghost", "db")
+        registry._pending_db_permissions["ghost"] = {"rules": []}
+        assert registry.unregister("ghost") is False
+        assert registry.agent_policy_ready("ghost") is False
+        assert "ghost" in registry._pending_db_permissions
+
+    def test_unregister_does_not_create_capability_registry(self, registry):
+        """unregister never creates the lazily built capability registry."""
+        registry.register("dummy", _DummyBot)
+        vars(registry).pop("_capability_registry", None)
+        assert registry.unregister("dummy") is True
+        assert "_capability_registry" not in vars(registry)
 
 
 class TestRegisterReplaceSafe:
