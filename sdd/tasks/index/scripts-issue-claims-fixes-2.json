@@ -48,7 +48,7 @@
       "feature_id": "FEAT-1111",
       "feature": "scripts-issue-claims-fixes-2",
       "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -61,7 +61,7 @@
       "parallel": true,
       "parallelism_notes": "No dependencies; introduces UnboundClaimError and the claimed_unbound CLI report in issue_claims.py and close_resolved_issues.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:33:13+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-7027-unbound-claim-error-and-cli-reporting.md"
     },
@@ -72,7 +72,7 @@
       "feature_id": "FEAT-1111",
       "feature": "scripts-issue-claims-fixes-2",
       "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -84,7 +84,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the claimed_unbound status and revision field added by TASK-7027 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:33:13+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-7028-workflow-twins-unbound-claim-guidance.md"
     },
@@ -95,7 +95,7 @@
       "feature_id": "FEAT-1111",
       "feature": "scripts-issue-claims-fixes-2",
       "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -107,7 +107,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the claimed_unbound CLI contract implemented in TASK-7027 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) in wiki/sdd-tooling/sdd/delegated-fix-lane.md.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T02:33:13+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-7029-documentation-delegated-fix-lane.md"
     }
