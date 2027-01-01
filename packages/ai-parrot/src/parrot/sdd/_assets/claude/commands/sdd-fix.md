@@ -71,6 +71,9 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
    ```
    The action claims only an open issue and writes its first binding at the same lifecycle revision.
    The claim is authoritative: a non-zero exit DROPS that issue and continues.
+   Exit `3` with `status: "claimed_unbound"` means the ledger claim succeeded but its first binding was not saved,
+   so the issue may remain claimed and unbound at the returned `revision`. Do not assume it stayed open: report the
+   issue and `revision` for operator recovery (`--action audit-claims --root <root>`).
    `<supervisor-pid>` is this agent session's own long-lived process (`$PPID` in a tool-run shell; check with
    `ps -o pid,comm -p $PPID`). Give every issue its own new binding file, such as `binding-<issue-short-id>.json`:
    the action refuses a file that already exists.
