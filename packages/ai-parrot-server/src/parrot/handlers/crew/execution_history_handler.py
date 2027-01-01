@@ -42,11 +42,12 @@ class CrewExecutionHistoryHandler(BaseView):
     this handler only parses requests, calls the service, and maps
     exceptions to HTTP responses.
 
-    FEAT-446: every HTTP method requires an authenticated session
-    (mirrors ``tool_catalog.py:231`` / ``special_nodes.py:74``); tenant
-    identity is resolved from the session via ``resolve_session_tenant``
-    (``handlers/crew/_tenancy.py``), the single source inside
-    ``_get_tenant_user`` — never trusted from body/query directly.
+    Every HTTP method requires an authenticated session (FEAT-446).
+    ``_get_tenant_user`` uses ``resolve_session_tenant`` to take the tenant
+    from the installed scope resolver and raises HTTP 403 if its scope has
+    no tenant. Legacy session-based resolution applies only on hosts without
+    a resolver. A tenant declared in the body or query is checked against
+    the resolved tenant via ``declared=`` and a mismatch raises HTTP 400.
     """
 
     path: str = '/api/v1/crew/executions'
@@ -133,36 +134,27 @@ class CrewExecutionHistoryHandler(BaseView):
         *,
         require_tenant: bool = False,
     ) -> tuple[Optional[str], Optional[str]]:
-        """Extract ``(tenant, user_id)`` from an authenticated session and/or
-        query args or JSON body.
+        """Resolve the tenant and user ID for an execution history request.
 
-        FEAT-446: ``resolve_session_tenant`` (``handlers/crew/_tenancy.py``)
-        is the single source of tenant truth here — it resolves from the
-        authenticated session (explicit ``tenant_id`` claim, then
-        ``programs[0]``), raising 403 when unresolvable under
-        ``PARROT_SAAS_MODE=true`` or falling back to ``"global"`` in legacy
-        mode. Any ``tenant`` in ``source`` (query args or JSON body) is
-        passed through as ``declared=`` for the 400-on-mismatch check only
-        — it is never itself the source of truth. This applies uniformly
-        to reads and mutations per spec Goal G3 (no ``"global"`` fallback
-        in SaaS mode, ever) — ``require_tenant`` is kept for call-site
-        compatibility (``post()``/``delete()``'s post-call ``if not
-        tenant`` 400 checks) but is now unreachable dead code: the resolver
-        never returns a falsy tenant.
+        ``resolve_session_tenant`` uses the installed scope resolver's
+        tenant as authoritative and raises HTTP 403 if its scope has no
+        tenant, regardless of ``PARROT_SAAS_MODE``. Without an installed
+        resolver, it uses the session's ``tenant_id`` claim, then
+        ``programs[0]``. If neither yields a tenant, it raises HTTP 403 in
+        SaaS mode or uses ``"global"`` in legacy mode. For reads and
+        mutations alike, ``source.get('tenant')`` is passed as ``declared=``
+        solely to reject a mismatch with HTTP 400.
 
         Args:
             source: Either query args (``self.get_arguments()``) or a parsed
                 JSON body dict.
-            require_tenant: Vestigial (see above) — no longer changes
-                resolution behavior; kept only so existing call sites don't
-                need to change.
+            require_tenant: Retained for compatibility with ``post()`` and
+                ``delete()``. Resolution always returns a tenant or raises.
 
         Returns:
-            A ``(tenant, user_id)`` tuple. ``user_id`` prefers the
-            authenticated session's user id over a client-supplied value —
-            the client-supplied ``user_id`` is only used as a fallback (no
-            session middleware configured), never to silently override a
-            real authenticated identity.
+            A ``(tenant, user_id)`` tuple. ``user_id`` comes from the
+            authenticated session when available and falls back to the
+            client-supplied ``user_id`` otherwise.
         """
         session_user_id = await self._get_authenticated_user_id()
         user_id = session_user_id or source.get('user_id')
