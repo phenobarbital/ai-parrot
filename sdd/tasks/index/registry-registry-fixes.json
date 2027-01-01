@@ -1,0 +1,83 @@
+{
+  "feature": "registry-registry-fixes",
+  "feature_id": "FEAT-1105",
+  "spec": "sdd/specs/registry-registry-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2027-01-01T01:44:46Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/registry/test_unregister.py",
+          "packages/ai-parrot/tests/registry/test_agent_registry_stateful.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:c542c8606022af579bd8e72418deb538e7693f0447a3af77b87878fd9d37ed80"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "ce9ad9e32e2a408a2daa46a2cb0d216e20ed55579d0d8dbee411fb2529cc06dc",
+  "tasks": [
+    {
+      "id": "TASK-6986",
+      "slug": "unregister-clears-roost-and-policy-state",
+      "title": "AgentRegistry.unregister clears roost and policy state",
+      "feature_id": "FEAT-1105",
+      "feature": "registry-registry-fixes",
+      "spec": "sdd/specs/registry-registry-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC4",
+        "AC5",
+        "AC7"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits registry.py and two registry test files that no other task touches.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6986-unregister-clears-roost-and-policy-state.md"
+    },
+    {
+      "id": "TASK-6987",
+      "slug": "documentation-stateful-testing-registry-gap",
+      "title": "Documentation — wiki/bots/testing/stateful-testing.md",
+      "feature_id": "FEAT-1105",
+      "feature": "registry-registry-fixes",
+      "spec": "sdd/specs/registry-registry-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC6"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits only the wiki page; it documents no symbol that TASK-6986 creates.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6987-documentation-stateful-testing-registry-gap.md"
+    }
+  ]
+}
