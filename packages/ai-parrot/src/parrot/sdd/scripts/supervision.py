@@ -73,6 +73,8 @@ _RUN_ID_ENV = "PARROT_SUPERVISION_RUN_ID"
 _SCHEMA_VERSION = 1
 _STATE_NAME = "state.json"
 _LOCK_NAME = "control.lock"
+_FAILURE_NAME = "last-failure.json"
+_FAILURE_LIMIT = 2000  # characters of diagnostics kept
 _TOOLS = ("tmux", "systemctl", "busctl", "env")
 _CAN_SUSPEND = (
     "busctl",
@@ -101,6 +103,9 @@ _CANCEL_COMMAND = "parrot sdd supervision cancel"
 _DISCOVERY_CACHE: ContextVar[dict[Path, "list[WorktreeReport] | None"] | None] = ContextVar(
     "supervision_discovery_cache", default=None
 )
+
+# Diagnostics printed by the running watcher, kept so a failed run can persist why it stopped.
+_FAILURE_SINK: ContextVar[list[str] | None] = ContextVar("supervision_failure_sink", default=None)
 
 logger = logging.getLogger(__name__)
 
@@ -783,7 +788,10 @@ def _say(text: str) -> None:
 
 
 def _complain(text: str) -> None:
-    """Write one operator diagnostic."""
+    """Write one operator diagnostic and keep it for the running watcher's failure record."""
+    sink = _FAILURE_SINK.get()
+    if sink is not None:
+        sink.append(text)
     sys.stderr.write(f"supervision: {text}\n")
 
 
@@ -921,6 +929,57 @@ def _save_state(directory: Path, state: dict[str, object], wall_clock: Callable[
 def _remove_state(directory: Path) -> None:
     """Delete ``state.json``. Call only while holding the control lock."""
     (directory / _STATE_NAME).unlink(missing_ok=True)
+
+
+def _record_failure(
+    env: Mapping[str, str], run_id: str, messages: Sequence[str], wall_clock: Callable[[], float]
+) -> None:
+    """Persist why an owned watcher run stopped.
+
+    Best effort: the pane that showed the diagnostics closes with the process, so this record is
+    the only trace, but failing to write it never raises and never changes the exit code.
+
+    Args:
+        env: The watcher's environment, used to resolve the state directory.
+        run_id: The run ID ``arm`` forwarded to this watcher.
+        messages: Every diagnostic the watcher printed, in order.
+        wall_clock: UTC epoch clock.
+    """
+    from parrot.sdd.scripts.worker_notification import write_json
+
+    record = {
+        "schema_version": _SCHEMA_VERSION,
+        "run_id": run_id,
+        "recorded_at": datetime.fromtimestamp(wall_clock(), tz=timezone.utc).isoformat(),
+        "message": "; ".join(messages)[:_FAILURE_LIMIT],
+    }
+    try:
+        written = write_json(state_dir(env) / _FAILURE_NAME, record)
+    except (OSError, ValueError) as exc:
+        logger.warning("cannot record the watcher failure: %s", exc)
+        return
+    if not written:
+        logger.warning("cannot record the watcher failure in %s", _FAILURE_NAME)
+
+
+def _load_failure(directory: Path) -> dict[str, str] | None:
+    """Return ``run_id``, ``recorded_at`` and ``message`` of the last watcher failure.
+
+    Returns:
+        The three fields, or ``None`` when there is no record or it is unreadable. Never raises.
+    """
+    try:
+        descriptor = os.open(directory / _FAILURE_NAME, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    fields = {key: record.get(key) for key in ("run_id", "recorded_at", "message")}
+    if not all(isinstance(value, str) for value in fields.values()):
+        return None
+    return fields
 
 
 def _list_sessions(run: Runner) -> list[list[str]] | None:
@@ -1187,6 +1246,8 @@ def _arm(
         if refusal is not None:
             _complain(refusal)
             return 2
+        # A record always belongs to this launch or to a run after it.
+        (directory / _FAILURE_NAME).unlink(missing_ok=True)
         created = _create_session(run, argv)
         if isinstance(created, str):
             _complain(created)
@@ -1255,7 +1316,9 @@ def _await_watching(
         _say(f"Cancel with: {_CANCEL_COMMAND}")
         return 0
     cause = "did not acknowledge in time" if expired else "exited before watching"
-    _complain(f"the watcher {cause}")
+    record = _load_failure(directory)
+    reason = f": {record['message']}" if record is not None and record["run_id"] == run_id else ""
+    _complain(f"the watcher {cause}{reason}")
     if failure is None and not _confirm_exit(directory, state, run=run, clock=clock, sleep=sleep, proc_root=proc_root):
         failure = "watcher exit unconfirmed; run stays revoked"
     if failure is not None:
@@ -1456,12 +1519,16 @@ def _status(
         if state is not None or problem is None:
             _say(json.dumps(state))
         return 1 if problem else 0
+    failure = _load_failure(directory)
+    failure_line = None if failure is None else f"Last watcher failure ({failure['recorded_at']}): {failure['message']}"
     if state is None:
         if problem is None:
             _say("Supervisor: not armed")
         report = _newest_report(directory)
         if report:
             _say(f"Newest report: {report}")
+        if failure_line:
+            _say(failure_line)
         return 1 if problem else 0
     terminal = state["phase"] == "suspend-failed"
     _say(f"Supervisor: {'disarmed' if terminal else 'armed'} (phase {state['phase']})")
@@ -1474,6 +1541,8 @@ def _status(
     report = state.get("report_path") or _newest_report(directory)
     if report:
         _say(f"Report: {report}")
+    if failure_line:
+        _say(failure_line)
     return 1 if problem else 0
 
 
@@ -1778,35 +1847,53 @@ def watch(
     proc_root: Path = Path("/proc"),
     env: Mapping[str, str] | None = None,
 ) -> int:
-    """Claim the matching arm launch and watch until disarm, dispatch or failure."""
+    """Claim the matching arm launch and watch until disarm, dispatch or failure.
+
+    A run started by ``arm`` that ends with a non-zero code records its diagnostics in
+    ``last-failure.json``, because the pane that showed them closes with the process.
+    """
     values = os.environ if env is None else env
+    messages: list[str] = []
+    token = _FAILURE_SINK.set(messages)
+    code = 1  # an exception that escapes below is a failed run
     try:
-        claim = _claim(
-            quiet_minutes=quiet_minutes,
-            grace_seconds=grace_seconds,
-            dry_run=dry_run,
-            run=run,
-            wall_clock=wall_clock,
-            proc_root=proc_root,
-            env=values,
-        )
-        if claim is None:
-            return 2
-        return _watch_claimed(
-            claim,
-            quiet_seconds=quiet_minutes * 60,
-            grace_seconds=grace_seconds,
-            dry_run=dry_run,
-            run=run,
-            clock=clock,
-            wall_clock=wall_clock,
-            sleep=sleep,
-            proc_root=proc_root,
-            env=values,
-        )
-    except (OSError, ValueError) as exc:
-        _complain(str(exc))
-        return 1
+        try:
+            claim = _claim(
+                quiet_minutes=quiet_minutes,
+                grace_seconds=grace_seconds,
+                dry_run=dry_run,
+                run=run,
+                wall_clock=wall_clock,
+                proc_root=proc_root,
+                env=values,
+            )
+            if claim is None:
+                code = 2
+            else:
+                code = _watch_claimed(
+                    claim,
+                    quiet_seconds=quiet_minutes * 60,
+                    grace_seconds=grace_seconds,
+                    dry_run=dry_run,
+                    run=run,
+                    clock=clock,
+                    wall_clock=wall_clock,
+                    sleep=sleep,
+                    proc_root=proc_root,
+                    env=values,
+                )
+        except (*_RUN_ERRORS, ValueError) as exc:
+            _complain(str(exc))
+            code = 1
+        except Exception as exc:
+            messages.append(f"unexpected {type(exc).__name__}: {exc}")
+            raise
+    finally:
+        _FAILURE_SINK.reset(token)
+        run_id = values.get(_RUN_ID_ENV)
+        if code != 0 and run_id and messages:
+            _record_failure(values, run_id, messages, wall_clock)
+    return code
 
 
 def main(argv: Sequence[str] | None = None) -> int:
