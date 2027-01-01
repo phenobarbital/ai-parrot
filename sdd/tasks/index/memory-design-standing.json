@@ -770,7 +770,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -784,8 +784,9 @@
       "parallelism_notes": "TASK-6979 supplies the completed sdd/standing/INDEX.md projection that the guard makes unwritable. TASK-6966 supplies earlier llm.py prompt change, serialized before patch validation.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6981-standing-write-guard.md"
+      "completed_at": "2027-01-01T01:46:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6981-standing-write-guard.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6982",

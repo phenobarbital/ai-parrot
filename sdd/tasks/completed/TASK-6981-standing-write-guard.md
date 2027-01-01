@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6979, TASK-6966
@@ -170,4 +170,15 @@ Covers: AC39
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6981
+- Feature: memory-design-standing
+- Implementation SHA: c71b58b1c8110e125db991fea6b809832348a5f2
+- Closed at (UTC): 2027-01-01T01:46:34+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | test_apply_patch_recovers_a_wrong_hunk_line_count, test_run_command_cwd_replaces_the_cd_prefix, test_path_guard_can_be_turned_off, test_run_command_success_never_carries_a_glob_hint (packages/ai-parrot/tests/flows/dev_loop/test_llm_code_dispatcher.py) :: command=pytest packages/ai-parrot/tests/flows/dev_loop/test_llm_code_dispatcher.py -q :: prerequisite=bubblewrap user namespaces |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 306s · Tokens: 110751 (subagent total) |
