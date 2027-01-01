@@ -60,8 +60,11 @@ parrot sdd closeout resolve-issues --action claim --root "$MAIN_ROOT" --issue "$
 `claim` is refused in a worker sandbox (exit 2). `--binding-file` must name a new file (exit 2 otherwise). When
 `--supervisor-pid` is not the calling process or one of its live ancestors, the claim is refused with exit 3 before
 the issue is claimed. An issue that is not open gives exit 3, and the new binding file is removed. If writing the
-first binding fails after the claim, the issue stays claimed and unbound, and the error names the revision. That
-claim can then be freed only by `release-claim --reviewed-orphan`, after a human review.
+first binding fails after the claim, the binding file is removed, the issue stays claimed and unbound, and the command
+exits 3 with one JSON report: `"status": "claimed_unbound"`, `"issue"` (the claimed issue ID), `"revision"` (the claim
+revision, or `null` when it could not be read) and `"error"` (the failure detail, which also names the revision). That
+claim can then be freed only by `release-claim --reviewed-orphan`, after a human review. The same `--binding-file`
+flag is still required for `--action claim`; it is the new file the first binding is written to.
 
 ### Adopting a manual worker
 
