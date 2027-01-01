@@ -86,7 +86,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -100,8 +100,9 @@
       "parallelism_notes": "TASK-6996 modifies supervision.py (_watch_claimed) and test_supervision.py, the same files this task edits (_report_grace).",
       "assigned_to": null,
       "started_at": "2027-01-01T02:18:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6997-report-outside-control-lock.md"
+      "completed_at": "2027-01-01T02:32:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6997-report-outside-control-lock.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6998",
