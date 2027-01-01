@@ -885,7 +885,7 @@ def _status_report(root: Path) -> tuple[dict, int]:
 
 def _claim_action(root: Path, args: argparse.Namespace) -> tuple[dict, int]:
     """Reserve the operator's binding file before the ledger claim can change."""
-    from parrot.sdd.scripts.issue_claims import claim_and_bind
+    from parrot.sdd.scripts.issue_claims import UnboundClaimError, claim_and_bind
 
     path = args.binding_file
     if path.exists() or path.is_symlink():
@@ -909,6 +909,15 @@ def _claim_action(root: Path, args: argparse.Namespace) -> tuple[dict, int]:
             )
             if binding is not None:
                 handle.write(binding.model_dump_json() + "\n")
+    except UnboundClaimError as exc:
+        path.unlink(missing_ok=True)
+        return {
+            "action": "claim",
+            "status": "claimed_unbound",
+            "issue": exc.issue_id,
+            "revision": exc.revision,
+            "error": str(exc),
+        }, 3
     except BaseException:
         path.unlink(missing_ok=True)
         raise

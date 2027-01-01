@@ -221,12 +221,29 @@ def _unreadable_operations(unreadable: dict[str, str]) -> str | None:
     return _json_bytes(operations).decode("utf-8") if operations else None
 
 
+class UnboundClaimError(RuntimeError):
+    """Raised when ``claim_and_bind`` claimed an issue but failed to persist its first binding."""
+
+    def __init__(self, *, issue_id: str, revision: str | None, detail: str) -> None:
+        """Store the issue ID, claim revision when known, and failure detail."""
+        self.issue_id = issue_id
+        self.revision = revision
+        self.detail = detail
+        super().__init__(
+            f"claim conflict: claim {issue_id} exists but is unbound "
+            f"(revision {revision or 'unknown'}): {detail}"
+        )
+
+
 async def claim_and_bind(
     *, repo_root: Path, issue_id: str, actor: str, execution_key: str, supervisor_pid: int
 ) -> ClaimBinding | None:
     """Claim an open issue for a verified ancestor process and write its first binding.
 
     Returns ``None`` when the issue is not open. Nothing is claimed for a process that is not an ancestor.
+
+    Raises:
+        UnboundClaimError: The ledger claim succeeded but its first binding failed.
     """
     if in_sandbox():
         raise PermissionError("Claiming with a binding requires the host.")
@@ -282,7 +299,7 @@ async def claim_and_bind(
                 )
             except Exception:
                 logger.warning("Could not look up the unbound claim revision for %s", issue_id, exc_info=True)
-        raise RuntimeError(f"claim {issue_id} exists but is unbound (revision {revision or 'unknown'}): {exc}") from exc
+        raise UnboundClaimError(issue_id=issue_id, revision=revision, detail=str(exc)) from exc
     return binding
 
 
