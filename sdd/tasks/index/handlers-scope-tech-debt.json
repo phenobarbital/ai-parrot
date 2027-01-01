@@ -1,0 +1,194 @@
+{
+  "feature": "handlers-scope-tech-debt",
+  "feature_id": "FEAT-1110",
+  "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2027-01-01T01:53:33Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/handlers/test_request_scope.py",
+          "packages/ai-parrot-server/tests/handlers/test_navigator_tenant_resolver.py",
+          "packages/ai-parrot-server/tests/unit/test_crew_tenancy.py",
+          "packages/ai-parrot-server/tests/handlers/test_navigator_tenant_adapter_effects.py",
+          "packages/ai-parrot-server/tests/integration/test_navigator_tenant_scope.py",
+          "packages/ai-parrot-server/tests/integration/test_saas_auth_hardening.py::TestWsSubprotocolPreauth::test_valid_subprotocol_token_no_longer_401"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:594fc18de302f7352b51d7a1d30752d6b32fa52631f9095c1b51b71d545c77c8"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "f4e89c733f143316764c2ec8ea5a96d366288a9f9b1559995d3d536942f9cfb4",
+  "tasks": [
+    {
+      "id": "TASK-6988",
+      "slug": "request-scope-narrowing",
+      "title": "Document explicit membership narrowing on RequestScope",
+      "feature": "handlers-scope-tech-debt",
+      "feature_id": "FEAT-1110",
+      "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Only the RequestScope docstring changes. The other scope.py writers follow this edit.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6988-request-scope-narrowing.md"
+    },
+    {
+      "id": "TASK-6989",
+      "slug": "tenant-grant-contracts",
+      "title": "Document grant rules and test scope replacement",
+      "feature": "handlers-scope-tech-debt",
+      "feature_id": "FEAT-1110",
+      "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6988"
+      ],
+      "acceptance_criteria": [
+        "AC2"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares scope.py with TASK-6988. This task owns only the two grant docstrings and the request scope regression.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6989-tenant-grant-contracts.md"
+    },
+    {
+      "id": "TASK-6990",
+      "slug": "navigator-selector-failures",
+      "title": "Bound Navigator selection and preserve HTTP failures",
+      "feature": "handlers-scope-tech-debt",
+      "feature_id": "FEAT-1110",
+      "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6989"
+      ],
+      "acceptance_criteria": [
+        "AC3",
+        "AC4",
+        "AC5"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serializes edits in scope.py after TASK-6989. Writes only the resolver and its private timeout plus its own tests.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6990-navigator-selector-failures.md"
+    },
+    {
+      "id": "TASK-6991",
+      "slug": "crew-tenancy-docstrings",
+      "title": "Clarify crew resolver precedence and denials",
+      "feature": "handlers-scope-tech-debt",
+      "feature_id": "FEAT-1110",
+      "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC6"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Owns only crew/_tenancy.py documentation. The handler tests already have the resolver implementation.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6991-crew-tenancy-docstrings.md"
+    },
+    {
+      "id": "TASK-6992",
+      "slug": "crew-resolver-handler-coverage",
+      "title": "Exercise tenant selection through crew handlers",
+      "feature": "handlers-scope-tech-debt",
+      "feature_id": "FEAT-1110",
+      "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC7"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses the existing TestInstalledResolver request helper and history view. No shared edit with the resolver documentation.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6992-crew-resolver-handler-coverage.md"
+    },
+    {
+      "id": "TASK-6993",
+      "slug": "catalog-navigator-admin-gate",
+      "title": "Verify Navigator privileges outside Studio",
+      "feature": "handlers-scope-tech-debt",
+      "feature_id": "FEAT-1110",
+      "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC8"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Tests the existing catalog consumer in the adapter effects suite. No edits to Studio or the WebSocket tests.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6993-catalog-navigator-admin-gate.md"
+    },
+    {
+      "id": "TASK-6994",
+      "slug": "tenant-rollout-guidance",
+      "title": "Documentation — wiki/server/handlers-and-manager.md",
+      "feature": "handlers-scope-tech-debt",
+      "feature_id": "FEAT-1110",
+      "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC9",
+        "AC10"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits the existing wiki page for already shipped installation, replacement and partition behavior. No new API dependency.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6994-tenant-rollout-guidance.md"
+    }
+  ]
+}
