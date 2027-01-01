@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ VISIBILITY_LEVELS: frozenset[str] = frozenset({"private", "tenant", "groups"})
 VisibilityLevel = Literal["private", "tenant", "groups"]
 ActiveProgramSelector = Callable[[str, str], Awaitable[str | None]]
 NAVIGATOR_ACTIVE_PROGRAM_SELECTOR = web.AppKey[ActiveProgramSelector]("navigator_active_program_selector")
+_SELECTOR_TIMEOUT_SECONDS = 5.0
 
 __all__ = [
     "ActiveProgramSelector",
@@ -219,8 +221,11 @@ class NavigatorTenantResolver:
 
         Raises:
             web.HTTPForbidden: The explicit selection is outside current membership.
-            web.HTTPServiceUnavailable: The session or active program lookup failed.
+            web.HTTPServiceUnavailable: The session or active program lookup failed, or the
+                selector missed its deadline.
+            web.HTTPException: Any HTTP response raised by the lookup, unchanged.
         """
+        stage = "session"
         try:
             session = await get_session(request)
             user_id = resolve_user_id(request, session)
@@ -237,12 +242,20 @@ class NavigatorTenantResolver:
                 selections = {} if websocket else request.setdefault(self._selections, {})
                 key = (user_id, session.session_id)
                 if key not in selections:
-                    proposed = await self._selector(*key) if tenants else None
+                    proposed = None
+                    if tenants:
+                        stage = "selection"
+                        async with asyncio.timeout(_SELECTOR_TIMEOUT_SECONDS):
+                            proposed = await self._selector(*key)
                     if proposed is None and len(tenants) == 1:
                         proposed = next(iter(tenants))
                     selections.setdefault(key, proposed)
                 selected = selections[key]
+        except web.HTTPException:
+            raise
         except Exception as error:
+            # Class name only: provider messages may carry user or credential data.
+            logger.error("Navigator tenant lookup failed during %s (%s)", stage, type(error).__name__)
             raise web.HTTPServiceUnavailable(reason="Navigator tenant lookup unavailable") from error
 
         if selected is not None and (not isinstance(selected, str) or selected not in tenants):
@@ -253,7 +266,6 @@ class NavigatorTenantResolver:
             tenant=selected,
             groups=groups,
             is_superuser=is_superuser,
-            may_author=True,
             tenants=tenants,
         )
 
