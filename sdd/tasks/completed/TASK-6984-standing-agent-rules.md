@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6982
@@ -154,4 +154,14 @@ Run python scripts/sdd/check_asset_sync.py --write from the host. Inspect genera
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6984
+- Feature: memory-design-standing
+- Implementation SHA: 1a4fa1d1c19483bc0ac58977bb391410b0cc69ea
+- Closed at (UTC): 2027-01-01T02:06:08+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Implemented on the host by Jesus Lara (1a4fa1d1c1; sources 831cb46732, 7b6b53b094). Coder attempts delivered no change: gpt-6.1-terra 75s, gpt-6.2-sol 118s · Backend: codex · Tokens: n/a |
