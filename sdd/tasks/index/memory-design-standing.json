@@ -707,7 +707,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -731,8 +731,9 @@
       "parallelism_notes": "TASK-6975 supplies the stack note files consumed by the index and migration. TASK-6976 supplies the tooling note files consumed by the index and migration. TASK-6977 supplies the reuse note files consumed by the index and migration. TASK-6978 supplies the layout note files consumed by the index and migration. TASK-6974 supplies --regenerate-conventions for the isolated migration. TASK-6967 supplies standing index and lint. TASK-6964 supplies marker removal and shared test_conventions.py. TASK-6966 supplies M8 prompt integration for the real migrated rules. The receipt, three rules and checkpoint inputs must move together. Run the isolated regeneration alone.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6979-standing-migration.md"
+      "completed_at": "2027-01-01T01:36:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6979-standing-migration.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6980",

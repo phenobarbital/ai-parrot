@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6975, TASK-6976, TASK-6977, TASK-6978, TASK-6974, TASK-6967, TASK-6964, TASK-6966
@@ -263,4 +263,14 @@ Exercise each prompt builder against the migrated sections to verify that host d
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6979
+- Feature: memory-design-standing
+- Implementation SHA: cf4081c238ebab2a2808557f1ae557e6583992c5
+- Closed at (UTC): 2027-01-01T01:36:54+00:00
+- Fix commits: 1de368c711b2030829df9bd54afc6e983de1c649
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (first stopped: render over the 8,000-byte cap) · Duration: 256s · Tokens: n/a |
