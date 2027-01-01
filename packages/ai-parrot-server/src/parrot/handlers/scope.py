@@ -51,6 +51,13 @@ __all__ = [
 class RequestScope:
     """Caller identity + host-computed gates for one request.
 
+    Changing only ``tenant`` with ``dataclasses.replace`` carries over the
+    existing ``tenants`` set, even when setting ``tenant=None``. To switch the
+    active tenant and limit read membership to B, use
+    ``replace(scope, tenant="B", tenants=frozenset())``. Normalization adds B
+    to the empty set. To clear both the active tenant and all read memberships,
+    use ``replace(scope, tenant=None, tenants=frozenset())``.
+
     Attributes:
         user_id: Authenticated caller id, or ``None``.
         tenant: The caller's single tenant, or ``None``.
