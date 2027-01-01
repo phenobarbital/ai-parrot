@@ -230,8 +230,7 @@ class UnboundClaimError(RuntimeError):
         self.revision = revision
         self.detail = detail
         super().__init__(
-            f"claim conflict: claim {issue_id} exists but is unbound "
-            f"(revision {revision or 'unknown'}): {detail}"
+            f"claim conflict: claim {issue_id} exists but is unbound " f"(revision {revision or 'unknown'}): {detail}"
         )
 
 
