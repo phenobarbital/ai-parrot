@@ -1,17 +1,21 @@
-"""Session-derived tenant resolver for the crew handler surface (FEAT-446).
+"""Server-side tenant resolver for the crew handler surface (FEAT-446).
+
+A ``ScopeResolver`` installed by the host takes precedence and fails closed;
+the legacy session heuristics apply only on hosts without one.
 
 Interim, PRIVATE helper (hence the leading underscore in the module name):
 tenant identity for the crew handlers (`handler.py`, `execution_handler.py`,
-`execution_history_handler.py`) must come from the authenticated session,
-never from request body or query string (spec Goals G2/G3). S1
+`execution_history_handler.py`) must come from the installed resolver or the
+authenticated session, never from request body or query string (spec Goals
+G2/G3). S1
 (FEAT-442 program, resolved question U1) will supersede this helper with
 the core `TenantContext` + a per-route decorator; outside
 ``handlers/crew/`` only ``handlers/scheduler.py`` may import from this module
 (a schedule names the tenant whose crew it runs).
 
 Public API:
-    - ``resolve_session_tenant``: Resolve the caller's tenant from their
-      session, enforcing SaaS-mode fail-closed semantics and rejecting any
+    - ``resolve_session_tenant``: Resolve the caller's tenant through the
+      installed resolver, or else from their session, and reject any
       client-declared tenant that conflicts with the resolved one.
 """
 from __future__ import annotations
@@ -44,18 +48,23 @@ def _saas_mode() -> bool:
 async def resolve_session_tenant(
     request: web.Request, *, declared: str | None = None
 ) -> str:
-    """Resolve the caller's tenant from their authenticated session.
+    """Resolve the caller's tenant: installed resolver first, else the session.
 
-    When the host installed a ``ScopeResolver``, its tenant is authoritative:
-    no tenant raises ``web.HTTPForbidden`` whatever ``PARROT_SAAS_MODE`` says,
-    and the session heuristics below are not consulted.
+    When the host installed a ``ScopeResolver`` (under either application
+    key), its tenant is authoritative and the session heuristics below are
+    never consulted, not even as a fallback:
+
+        - An empty or ``None`` tenant raises ``web.HTTPForbidden``, whatever
+          ``PARROT_SAAS_MODE`` says; ``"global"`` is not substituted.
+        - A ``web.HTTPException`` raised by the resolver propagates unchanged.
+        - Any other resolver exception raises ``web.HTTPServiceUnavailable``.
 
     Resolution order without an installed resolver:
         1. Explicit ``tenant_id`` claim in the userinfo session dict.
         2. ``programs[0]`` (the formdesigner heuristic, generalized).
         3. No result.
 
-    When no tenant can be resolved: ``PARROT_SAAS_MODE=true`` raises
+    When the session yields no tenant: ``PARROT_SAAS_MODE=true`` raises
     ``web.HTTPForbidden``; with the flag off, returns ``"global"`` for
     legacy single-tenant compatibility.
 
@@ -74,15 +83,19 @@ async def resolve_session_tenant(
             the check.
 
     Returns:
-        The resolved tenant slug (or ``"global"`` in legacy mode when
-        unresolvable).
+        The resolved tenant slug (or ``"global"`` when no resolver is
+        installed, ``PARROT_SAAS_MODE`` is false and the session yields none).
 
     Raises:
-        web.HTTPForbidden: No tenant could be resolved and
-            ``PARROT_SAAS_MODE`` is true.
         web.HTTPBadRequest: ``declared`` is not ``None`` and differs from
-            the resolved tenant.
-        web.HTTPServiceUnavailable: The installed resolver failed.
+            the resolved tenant (both resolution paths).
+        web.HTTPForbidden: The installed resolver returned no tenant; or,
+            without an installed resolver, the session yields none and
+            ``PARROT_SAAS_MODE`` is true.
+        web.HTTPServiceUnavailable: The installed resolver failed with a
+            non-HTTP exception.
+        web.HTTPException: Any other HTTP error raised by the installed
+            resolver, propagated unchanged.
     """
     if has_installed_resolver(getattr(request, "app", None)):
         resolved = await _resolver_tenant(request)
