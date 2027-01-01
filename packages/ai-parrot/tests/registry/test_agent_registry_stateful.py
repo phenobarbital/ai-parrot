@@ -5,7 +5,6 @@ from pathlib import Path
 from tempfile import mkdtemp
 from types import ModuleType
 from typing import Any, ClassVar, Final
-import pytest
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_state_machine_as_test
 from parrot.registry.registry import AgentRegistry
@@ -14,7 +13,6 @@ from parrot.roost.directory import RoostAgentConfig
 
 AGENT_NAMES: Final = ("a", "b", "c", "d")
 ROOST_CAPABILITY: Final = "hr.people.read"
-PRODUCTION_ISSUE: Final = "issue:6f13e42a0e90"
 
 
 class PlainBotA(AbstractBot):
@@ -95,11 +93,6 @@ class _StalePolicyFailure(AssertionError):
     """A policy failure persists after removal."""
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_StaleRoostEntry,
-    reason=f"{PRODUCTION_ISSUE}: unregister leaves the removed agent's roost capability entry",
-)
 def test_unregister_removes_roost_entry(tmp_path: Path) -> None:
     """Detect only a retained capability for the removed agent."""
     registry = _fresh_registry(tmp_path)
@@ -120,11 +113,6 @@ def test_unregister_removes_roost_entry(tmp_path: Path) -> None:
         raise _StaleRoostEntry(f"{name!r} still indexes {ROOST_CAPABILITY!r} after unregister")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=_StalePolicyFailure,
-    reason=f"{PRODUCTION_ISSUE}: unregister leaves the removed agent's policy failure in place",
-)
 def test_unregister_clears_policy_failure(tmp_path: Path) -> None:
     """Detect only a retained policy failure."""
     registry = _fresh_registry(tmp_path)
