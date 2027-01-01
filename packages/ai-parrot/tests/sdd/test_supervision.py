@@ -1077,7 +1077,7 @@ def test_preflight_refuses_worker_markers(host: Host, marker: str) -> None:
     assert not Path(host.env["XDG_STATE_HOME"]).exists()
 
 
-@pytest.mark.parametrize("failure", ["platform", "tmux", "systemctl", "busctl", "logind", "probe"])
+@pytest.mark.parametrize("failure", ["platform", "tmux", "systemctl", "busctl", "env", "logind", "probe"])
 def test_preflight_refusals(host: Host, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     """Non-Linux, a missing binary and unavailable logind refuse without launching."""
     monkeypatch.setattr(
@@ -1415,6 +1415,20 @@ def test_failed_suspend_survives_status(host: Host, capsys: pytest.CaptureFixtur
     host.end("$9")
     assert host.cancel() == 0
     assert host.state() is None
+
+
+def test_arm_starts_watcher_without_worker_markers(host: Host) -> None:
+    """The watcher command drops every worker marker the tmux server may hand down (issue:48331d46c0c9)."""
+    host.watching()
+    argv = host.created[-1]
+    start = argv.index("env")
+    expected = ["env"]
+    for marker in supervision.WORKER_MARKERS:
+        expected.extend(("-u", marker))
+    expected.extend((supervision.sys.executable, "-m", "parrot.sdd.scripts.supervision", "watch"))
+
+    assert list(argv[start : start + len(expected)]) == expected
+    assert "-e" not in argv[start:]
 
 
 def test_state_dir_fallback_and_symlink(tmp_path: Path) -> None:

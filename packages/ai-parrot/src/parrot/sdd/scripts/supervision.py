@@ -69,7 +69,7 @@ _RUN_ID_ENV = "PARROT_SUPERVISION_RUN_ID"
 _SCHEMA_VERSION = 1
 _STATE_NAME = "state.json"
 _LOCK_NAME = "control.lock"
-_TOOLS = ("tmux", "systemctl", "busctl")
+_TOOLS = ("tmux", "systemctl", "busctl", "env")
 _CAN_SUSPEND = (
     "busctl",
     "call",
@@ -829,7 +829,7 @@ def preflight(run: Runner, *, env: Mapping[str, str], platform: str = sys.platfo
     """Return why supervision cannot run here, ``None`` when it can.
 
     Refuse non-Linux, presence of any WORKER_MARKERS key (even empty), missing tmux,
-    systemctl or busctl, and any CanSuspend result other than yes.
+    systemctl, busctl or env, and any CanSuspend result other than yes.
 
     Args:
         run: Executes one argv and returns its completed process.
@@ -1170,6 +1170,12 @@ def _arm(
     argv = [*_TMUX, "new-session", "-d", "-P", "-F", _CREATED_FORMAT, "-s", SESSION_NAME, "-c", str(directory)]
     for key, value in forwarded.items():
         argv.extend(("-e", f"{key}={value}"))
+    # A tmux server started by a worker launch keeps the worker markers in its global environment,
+    # which every new pane inherits. The operator environment passed preflight above, so the
+    # watcher starts without them; its own preflight still refuses a real worker session.
+    argv.append("env")
+    for marker in WORKER_MARKERS:
+        argv.extend(("-u", marker))
     argv.extend((sys.executable, "-m", _MODULE, "watch"))
     argv.extend(("--quiet-minutes", str(quiet_minutes), "--grace-seconds", str(grace_seconds)))
     if dry_run:
