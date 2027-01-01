@@ -873,7 +873,7 @@
       "feature_id": "FEAT-1104",
       "feature": "memory-design-standing",
       "spec": "sdd/specs/memory-design-standing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -907,8 +907,9 @@
       "parallelism_notes": "TASK-6955 supplies StandingNote and StandingStore. TASK-6956 supplies render_index. TASK-6957 supplies StandingLintReport. TASK-6967 supplies standing index and lint. TASK-6960 supplies RulePack and load_packs. TASK-6958 supplies StackProfile and detect_stack. TASK-6961 supplies render_conventions. TASK-6969 supplies generate_conventions and GeneratedOutcome. TASK-6962 supplies conventions_extra_targets. TASK-6974 supplies --regenerate-conventions. TASK-6973 supplies project_conventions_gaps. TASK-6966 supplies file-scoped dispatcher behavior. TASK-6983 supplies staging, packet and rename checks. TASK-6984 supplies the host-applied coder policy. TASK-6965 supplies task_files_for_brief fallback. TASK-6964 supplies loader marker filtering. TASK-6972 supplies receipt application behavior. TASK-6971 supplies dry-run actions. TASK-6981 supplies write refusal for standing paths. TASK-6982 supplies protected standing prefix. TASK-6968 supplies generated and packs receipt entries. TASK-6979 supplies the tracked receipt and package fallback used in the documentation examples.",
       "assigned_to": null,
       "started_at": "2026-12-31T19:37:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6985-standing-documentation.md"
+      "completed_at": "2027-01-01T02:23:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6985-standing-documentation.md",
+      "verification": "verified"
     }
   ]
 }

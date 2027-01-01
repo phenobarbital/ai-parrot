@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1104 - Standing store and installer-generated conventions
 **Spec**: `sdd/specs/memory-design-standing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6955, TASK-6956, TASK-6957, TASK-6967, TASK-6960, TASK-6958, TASK-6961, TASK-6969, TASK-6962, TASK-6974, TASK-6973, TASK-6966, TASK-6983, TASK-6984, TASK-6965, TASK-6964, TASK-6972, TASK-6971, TASK-6981, TASK-6982, TASK-6968, TASK-6979
@@ -183,4 +183,14 @@ Show the safe preview and explain the consequences of applying regeneration. Che
 
 ## Completion Note
 
-Pending implementation and verification.
+- Task: TASK-6985
+- Feature: memory-design-standing
+- Implementation SHA: cd7d6784768ceda7d0600fd4158e2ae979415e36
+- Closed at (UTC): 2027-01-01T02:23:47+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 2 (gpt-6.1-terra stopped on a stale contract) · Duration: 360s · Tokens: n/a |
