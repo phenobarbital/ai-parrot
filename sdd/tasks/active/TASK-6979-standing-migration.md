@@ -41,6 +41,11 @@ TASK-6975 supplies the stack note files consumed by the index and migration. TAS
 | `packages/ai-parrot/src/parrot/flows/_rules_data/codebase-conventions.md` | MODIFY | Replace the whole file from one installer render |
 | `sdd/.sdd-installed.json` | MODIFY | Merge exactly the three generated hashes and selected packs |
 | `packages/ai-parrot/tests/flows/test_conventions.py` | MODIFY | Update only the package fallback assertion |
+| `tests/sdd_scripts/test_necessity_ladder_contract.py` | MODIFY | Added during review: drop the section-order assertion (see the note below) |
+
+> **Added during review (approved by Jesus Lara).** This row was not in the task as planned. The spec (§7)
+> makes the rendered sections alphabetical, so the assertion that "Reuse first" comes before
+> "Repository layout" failed after the render. Review fix `1de368c711` removes that one assertion.
 
 ## Codebase Contract (Anti-Hallucination)
 
