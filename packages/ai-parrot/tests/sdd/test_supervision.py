@@ -170,6 +170,20 @@ def test_stale_transcript_is_ignored(fake_run: FakeRun, tmp_path: Path) -> None:
     assert last_active == {"$1": 60.0}
 
 
+def test_transcript_since_boundary(tmp_path: Path) -> None:
+    """Only a transcript modified at or after the session's creation second counts (issue:d69b31c31068)."""
+    env = {"HOME": str(tmp_path / "worker-home")}
+    transcript = Path(env["HOME"]) / ".claude" / "projects" / "-repo-a" / "main.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.touch()
+
+    supervision.os.utime(transcript, ns=(1_999_999_999, 1_999_999_999))
+    assert supervision.transcript_mtime(Path("/repo/a"), since=2, env=env) is None
+
+    supervision.os.utime(transcript, ns=(2_000_000_000, 2_000_000_000))
+    assert supervision.transcript_mtime(Path("/repo/a"), since=2, env=env) == 2_000_000_000
+
+
 def test_sample_workers_keeps_only_worker_sessions(fake_run: FakeRun, tmp_path: Path) -> None:
     """Group multiple panes across repositories, exclude supervisor, distinguish dead panes from vanished sessions."""
     write_proc(tmp_path, 100, start=5000, utime=10, stime=2)
@@ -348,6 +362,18 @@ def test_tree_cpu_ticks_skips_a_process_exiting_mid_read(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(Path, "read_text", read_text)
     assert supervision.tree_cpu_ticks(100, proc_root=tmp_path) == 10
+
+
+def test_tree_cpu_ticks_tolerates_non_utf8_process_name(tmp_path: Path) -> None:
+    """A command name that is not valid UTF-8 never fails the scan (issue:c12173930dcc)."""
+    write_proc(tmp_path, 100, start=1000, utime=10)
+    write_proc(tmp_path, 900, ppid=1, start=1050, utime=500)  # unrelated
+    for pid in (100, 900):
+        record = tmp_path / str(pid) / "stat"
+        record.write_bytes(record.read_bytes().replace(b"(bash)", b"(\xff\xfe) x)"))
+
+    assert supervision.tree_cpu_ticks(100, proc_root=tmp_path) == 10
+    assert supervision._start_ticks(tmp_path, 100) == 1000
 
 
 def test_tree_cpu_ticks_rejects_missing_root(tmp_path: Path) -> None:
