@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1108 — SDD worker supervision — ledger fixes (FEAT-1097 follow-up)
 **Spec**: `sdd/specs/scripts-supervision-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6996, TASK-6998, TASK-6999, TASK-7000, TASK-7001
@@ -238,10 +238,14 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-7002
+- Feature: scripts-supervision-fixes
+- Implementation SHA: 1ae1048bdd73d8d8d81231d5cf48a8f188843fe3
+- Closed at (UTC): 2027-01-01T02:51:26+00:00
+- Fix commits: none
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 84s · Tokens: 96966 |
