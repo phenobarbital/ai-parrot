@@ -190,7 +190,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -204,8 +204,9 @@
       "parallelism_notes": "TASK-7000 modifies _status in supervision.py and test_supervision.py; this task edits _describe_workers, which _status calls, in the same files.",
       "assigned_to": null,
       "started_at": "2027-01-01T02:18:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7001-status-closed-sessions.md"
+      "completed_at": "2027-01-01T02:48:38+00:00",
+      "file": "sdd/tasks/completed/TASK-7001-status-closed-sessions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7002",
