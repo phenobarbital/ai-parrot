@@ -1,0 +1,443 @@
+{
+  "feature": "sdd-coder-engine-fixes-9",
+  "feature_id": "FEAT-1107",
+  "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2027-01-01T02:24:45.583367+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_fidelity.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_finalize_task.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_antigravity_remote_manifest.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_antigravity_review_guards.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_google_coding_dispatcher.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_google_antigravity_dispatcher.py",
+          "packages/ai-parrot/tests/sdd/test_scripts_task_state.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_roster.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_feedback.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_delivery_recovery.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_retry_native.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_utility_baseline.py",
+          "packages/ai-parrot/tests/sdd/test_converge.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_scope/test_report.py",
+          "packages/ai-parrot/tests/sdd/test_scripts_shell_port.py",
+          "packages/ai-parrot/tests/sdd/test_acceptance_coverage.py",
+          "tests/sdd_scripts/test_check_task_graph.py",
+          "tests/sdd_scripts/test_worktree_status.py",
+          "tests/sdd_scripts/test_test_report.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:3d78d9bf00b9d1dfa3f16f28f42a9c8bdd2d14bb99b55b89de7cd2956da50920"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "6a40f0683606032c81274520eaaf50a9747fdd8df67271608b8a96695043fba6",
+  "tasks": [
+    {
+      "id": "TASK-7010",
+      "slug": "placeholder-added-gate",
+      "title": "Require git status A for `<NNN>` matches at the merge gate",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1"
+      ],
+      "parallel": true,
+      "parallelism_notes": "First writer of fidelity.py and engine.py; no predecessor.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7010-placeholder-added-gate.md"
+    },
+    {
+      "id": "TASK-7011",
+      "slug": "finalize-placeholder-added",
+      "title": "Require git status A for `<NNN>` matches in `finalize_task`",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7010"
+      ],
+      "acceptance_criteria": [
+        "AC2"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs the `added=` keyword of check_fidelity from TASK-7010 (fidelity.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7011-finalize-placeholder-added.md"
+    },
+    {
+      "id": "TASK-7012",
+      "slug": "remote-placeholder-and-agy-fixtures",
+      "title": "Refuse remote `<NNN>` additions over existing files; hermetic `agy` fixtures",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC3",
+        "AC5"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Only task that edits the antigravity dispatchers and their tests; no predecessor.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7012-remote-placeholder-and-agy-fixtures.md"
+    },
+    {
+      "id": "TASK-7013",
+      "slug": "graph-modify-placeholder",
+      "title": "Reject `<NNN>` on a MODIFY row in `check_task_graph`",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC4"
+      ],
+      "parallel": true,
+      "parallelism_notes": "First writer of check_task_graph.py; no predecessor.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7013-graph-modify-placeholder.md"
+    },
+    {
+      "id": "TASK-7014",
+      "slug": "one-placeholder-matcher-and-discovery",
+      "title": "One `<NNN>` predicate, one partition rule, one ignored-file discovery",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7010"
+      ],
+      "acceptance_criteria": [
+        "AC6"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits fidelity.py, engine.py and test_fidelity.py after TASK-7010 (same files).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7014-one-placeholder-matcher-and-discovery.md"
+    },
+    {
+      "id": "TASK-7015",
+      "slug": "codex-unwritable-targets",
+      "title": "Never plan or retry a codex seat for a task that writes `.agents/` or `.codex/`",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7014"
+      ],
+      "acceptance_criteria": [
+        "AC7"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits engine.py after TASK-7014 and test_engine_plan_merge.py after TASK-7010, which TASK-7014 already follows.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7015-codex-unwritable-targets.md"
+    },
+    {
+      "id": "TASK-7016",
+      "slug": "utility-admission-and-report-failures",
+      "title": "Release the utility seat on cancellation; map ledger failures of the feedback report",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7015"
+      ],
+      "acceptance_criteria": [
+        "AC8",
+        "AC9"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits engine.py after TASK-7015 (same file).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7016-utility-admission-and-report-failures.md"
+    },
+    {
+      "id": "TASK-7017",
+      "slug": "candidate-arbitration-and-utility-cleanup",
+      "title": "Cross-process candidate arbitration and FEAT-1048 cleanup",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7016"
+      ],
+      "acceptance_criteria": [
+        "AC10",
+        "AC11",
+        "AC12"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits engine.py and test_toolkit.py after TASK-7016 (same files).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7017-candidate-arbitration-and-utility-cleanup.md"
+    },
+    {
+      "id": "TASK-7018",
+      "slug": "native-attempt-number-after-empty-delivery",
+      "title": "Pick a free attempt number for every new native preparation",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7017"
+      ],
+      "acceptance_criteria": [
+        "AC13"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits engine.py after TASK-7017 (same file).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7018-native-attempt-number-after-empty-delivery.md"
+    },
+    {
+      "id": "TASK-7019",
+      "slug": "adopted-hold-native-stopped-confirmation",
+      "title": "Require a \"native agent stopped\" confirmation before capturing an adopted hold",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7018"
+      ],
+      "acceptance_criteria": [
+        "AC14"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits engine.py after TASK-7018 and models.py after TASK-7017, which TASK-7018 already follows.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7019-adopted-hold-native-stopped-confirmation.md"
+    },
+    {
+      "id": "TASK-7020",
+      "slug": "converge-open-missing-owner-obligation",
+      "title": "Keep an assigned missing-owner obligation open in `converge`",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC15"
+      ],
+      "parallel": true,
+      "parallelism_notes": "First writer of converge.py; no predecessor.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7020-converge-open-missing-owner-obligation.md"
+    },
+    {
+      "id": "TASK-7021",
+      "slug": "per-suite-revision-in-test-records",
+      "title": "Record the revision per suite so multi-suite test records count as evidence",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7020"
+      ],
+      "acceptance_criteria": [
+        "AC16"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits converge.py and test_converge.py after TASK-7020 (same files).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7021-per-suite-revision-in-test-records.md"
+    },
+    {
+      "id": "TASK-7022",
+      "slug": "close-task-validate-index-before-move",
+      "title": "Validate the index before `close_task` moves the task file",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "First writer of close_task.py; no predecessor.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7022-close-task-validate-index-before-move.md"
+    },
+    {
+      "id": "TASK-7023",
+      "slug": "acceptance-common-helpers",
+      "title": "Create the shared acceptance helpers module",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Creates acceptance_common.py; first writer of test_acceptance_coverage.py; no predecessor.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7023-acceptance-common-helpers.md"
+    },
+    {
+      "id": "TASK-7024",
+      "slug": "adopt-acceptance-common-helpers",
+      "title": "Use the shared acceptance helpers in converge, task graph, close and status",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7013",
+        "TASK-7021",
+        "TASK-7022",
+        "TASK-7023"
+      ],
+      "acceptance_criteria": [
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports acceptance_common from TASK-7023 (also test_acceptance_coverage.py); edits check_task_graph.py after TASK-7013, converge.py after TASK-7021 and close_task.py after TASK-7022.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7024-adopt-acceptance-common-helpers.md"
+    },
+    {
+      "id": "TASK-7025",
+      "slug": "seat-weight-retry-wording",
+      "title": "State that retries apply the zero-weight rule per seat kind",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7019"
+      ],
+      "acceptance_criteria": [
+        "AC19"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits models.py after TASK-7019 and test_models.py after TASK-7017, which TASK-7019 already follows.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7025-seat-weight-retry-wording.md"
+    },
+    {
+      "id": "TASK-7026",
+      "slug": "host-utility-reservation-file",
+      "title": "Keep accepted utility spend in a host-only reservation file",
+      "feature_id": "FEAT-1107",
+      "feature": "sdd-coder-engine-fixes-9",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-9.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7019"
+      ],
+      "acceptance_criteria": [
+        "AC20"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits engine.py after TASK-7019 and test_toolkit.py after TASK-7017, which TASK-7019 already follows.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7026-host-utility-reservation-file.md"
+    }
+  ]
+}
