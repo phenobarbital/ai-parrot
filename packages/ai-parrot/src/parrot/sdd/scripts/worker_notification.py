@@ -68,8 +68,8 @@ def _read(path: Path, mode: int | None = _STATE_MODE) -> object | None:
         return None
 
 
-def _write(path: Path, document: Mapping[str, object]) -> bool:
-    """Atomically replace a JSON state file with mode 0600."""
+def write_json(path: Path, document: Mapping[str, object]) -> bool:
+    """Atomically replace a JSON state file with mode 0600; return False when it cannot be written."""
     temporary: str | None = None
     try:
         descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -197,7 +197,7 @@ def configure_notification(cache: Path, *, worktree: Path, env: Mapping[str, str
         "index": index[1],
         "desktop_env": desktop,
     }
-    if not _write(cache / "notify-context.json", context):
+    if not write_json(cache / "notify-context.json", context):
         _warn("could not save launch context")
         return None
     return shlex.join(
@@ -235,7 +235,7 @@ def record_completion(env: Mapping[str, str]) -> bool:
         "worktree": context["worktree"],
         "head": head,
     }
-    if not _write(cache / "notify-complete.json", receipt):
+    if not write_json(cache / "notify-complete.json", receipt):
         _warn("could not save completion receipt")
         return False
     return True
