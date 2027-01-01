@@ -1,4 +1,5 @@
 ---
+jira: NAV-11117
 type: feature
 base_branch: dev
 projects: [ai-parrot]
