@@ -1,0 +1,523 @@
+{
+  "feature": "handlers-agent-fixes-5",
+  "feature_id": "FEAT-1106",
+  "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2027-01-01T02:20:00Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/integration/test_agent_mcp_redis_session.py",
+          "packages/ai-parrot/tests/unit/test_mcp_helper_handler.py",
+          "packages/ai-parrot/tests/unit/test_mcp_restore_hook.py",
+          "packages/ai-parrot/tests/unit/test_mcp_persistence.py",
+          "packages/ai-parrot-server/tests/unit/test_mcp_persistence_redis.py",
+          "packages/ai-parrot/tests/unit/test_mcp_registry.py",
+          "packages/ai-parrot/tests/mcp/test_mcp_client_connect_cleanup.py",
+          "packages/ai-parrot/tests/mcp/test_mcp_error_redaction.py",
+          "packages/ai-parrot/tests/test_mcp_rate_limit.py",
+          "packages/ai-parrot/tests/mcp/test_mcp_delegated_principal.py",
+          "packages/ai-parrot-server/tests/mcp/test_sse_session_log_redaction.py",
+          "packages/ai-parrot-server/tests/mcp/test_websocket_session_log_redaction.py",
+          "tests/mcp/test_netsuite_mcp.py",
+          "tests/mcp/test_factory_migration.py",
+          "packages/ai-parrot-server/tests/handlers/test_navigator_side_routes.py",
+          "packages/ai-parrot-server/tests/test_deeplink_resume_web.py",
+          "packages/ai-parrot-server/tests/integration/test_a2ui_e2e.py",
+          "packages/ai-parrot-server/tests/manager/test_deeplink_routes_mounted.py",
+          "packages/ai-parrot-server/tests/handlers/test_knowledge_handler.py",
+          "packages/ai-parrot-server/tests/manager/test_crew_cache_keys.py",
+          "packages/ai-parrot-server/tests/handlers/test_crew_storage_errors.py",
+          "packages/ai-parrot-server/tests/manager/test_crew_storage_wiring.py",
+          "packages/ai-parrot/tests/unit/bots/test_hitl_journal_property.py",
+          "packages/ai-parrot/tests/unit/bots/test_invoke_event_content.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py",
+          "packages/ai-parrot-server/tests/handlers/test_protected_route_inventory.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:65a04e46027ad40998cd77228f7475c90f4a58e0d2a44228d71d3bb5e3bb6261"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "0a0ec1c1413aa92c3ad18fdd32d84406218fe57c8d220f867d6c1d86ee46c89a",
+  "tasks": [
+    {
+      "id": "TASK-7030",
+      "slug": "regression-evidence-for-fixed-mcp-issues",
+      "title": "Regression evidence for the MCP activation issues already fixed on dev",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: docstring-only edit of tests/integration/test_agent_mcp_redis_session.py; first task of the chain that edits that file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7030-regression-evidence-for-fixed-mcp-issues.md"
+    },
+    {
+      "id": "TASK-7031",
+      "slug": "user-chosen-destination-hardening",
+      "title": "Refuse user-chosen chrome-devtools servers and unpinned QUIC destinations",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7030"
+      ],
+      "acceptance_criteria": [
+        "AC2",
+        "AC3",
+        "AC4"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-7030 edits the same test file (tests/integration/test_agent_mcp_redis_session.py); this task changes session_mcp.admit_destination.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7031-user-chosen-destination-hardening.md"
+    },
+    {
+      "id": "TASK-7032",
+      "slug": "saved-preference-tenant-and-config-name",
+      "title": "Saved MCP preference records carry the activating tenant and the config name",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC5"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: adds two fields to UserMCPServerConfig (mcp/registry.py) and the two store writers; no other task is upstream of those files.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7032-saved-preference-tenant-and-config-name.md"
+    },
+    {
+      "id": "TASK-7033",
+      "slug": "bots-base-hitl-journal-and-stream-collision-log",
+      "title": "BaseBot reads the HITL journal through its property; stream data collision is logged by cause",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC29",
+        "AC30",
+        "AC32"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits bots/base.py and _stream_data_payload in handlers/agent.py; it is the first task to touch handlers/agent.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7033-bots-base-hitl-journal-and-stream-collision-log.md"
+    },
+    {
+      "id": "TASK-7034",
+      "slug": "tenant-scoped-activation-and-restore",
+      "title": "Bind saved MCP preferences and their Vault credentials to the activating tenant",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7031",
+        "TASK-7032",
+        "TASK-7033"
+      ],
+      "acceptance_criteria": [
+        "AC6",
+        "AC7",
+        "AC33"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-7031 edits handlers/session_mcp.py and the integration test file; needs UserMCPServerConfig.tenant from TASK-7032 (mcp/registry.py); TASK-7033 edits handlers/agent.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7034-tenant-scoped-activation-and-restore.md"
+    },
+    {
+      "id": "TASK-7035",
+      "slug": "delete-resolves-slug-config-name-and-tenant",
+      "title": "DELETE mcp-servers resolves the registry slug, the config name and the tenant",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7034"
+      ],
+      "acceptance_criteria": [
+        "AC8",
+        "AC33"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs tenant= on the saved preference and session_mcp.credential_name from TASK-7034; both edit handlers/mcp_helper.py and handlers/session_mcp.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7035-delete-resolves-slug-config-name-and-tenant.md"
+    },
+    {
+      "id": "TASK-7036",
+      "slug": "session-activation-descriptor",
+      "title": "Servers activated by POST survive a session rebuilt from serialized data",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7035"
+      ],
+      "acceptance_criteria": [
+        "AC9",
+        "AC33"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs the rewritten MCPServerItemHandler.delete (slug, tenant locals) from TASK-7035; both edit handlers/mcp_helper.py, handlers/session_mcp.py and tests/unit/test_mcp_helper_handler.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7036-session-activation-descriptor.md"
+    },
+    {
+      "id": "TASK-7037",
+      "slug": "restore-reports-skips-and-bounded-cancel",
+      "title": "MCP restore reports the servers it skipped, and a cancelled connect stops waiting",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7036"
+      ],
+      "acceptance_criteria": [
+        "AC10",
+        "AC11"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs the only_names keyword TASK-7036 adds to AgentTalk._restore_user_mcp_servers; both edit handlers/agent.py and handlers/session_mcp.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7037-restore-reports-skips-and-bounded-cancel.md"
+    },
+    {
+      "id": "TASK-7038",
+      "slug": "patch-restricts-the-stored-tool-manager",
+      "title": "MCP PATCH applies the PBAC tool restriction to the manager it stores",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7037"
+      ],
+      "acceptance_criteria": [
+        "AC12"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-7037 edits handlers/agent.py and the integration test file; this task changes AgentTalk._setup_agent_tools only.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7038-patch-restricts-the-stored-tool-manager.md"
+    },
+    {
+      "id": "TASK-7039",
+      "slug": "mcp-client-connect-cleanup-regression",
+      "title": "Core regression tests for MCPClient.connect cleanup and log redaction",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC13",
+        "AC14"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates packages/ai-parrot/tests/mcp/test_mcp_client_connect_cleanup.py and changes no source file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7039-mcp-client-connect-cleanup-regression.md"
+    },
+    {
+      "id": "TASK-7040",
+      "slug": "mcp-core-error-text-redaction",
+      "title": "Core MCP client — no remote error text in tool results or the rate-limit log",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC15",
+        "AC16"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits MCPToolProxy._execute and MCPClient.call_tool in mcp/integration.py and creates its own test file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7040-mcp-core-error-text-redaction.md"
+    },
+    {
+      "id": "TASK-7041",
+      "slug": "websocket-mcp-session-log-redaction",
+      "title": "WebSocket MCP client session — host-only URL and error types in logs",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC19"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits mcp/transports/websocket.py and creates its own test file; no other task touches either.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7041-websocket-mcp-session-log-redaction.md"
+    },
+    {
+      "id": "TASK-7042",
+      "slug": "mcp-server-sse-and-delete-log-redaction",
+      "title": "SSE client session and DELETE mcp-servers — no remote error text, payload or full URL in logs",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7036"
+      ],
+      "acceptance_criteria": [
+        "AC17",
+        "AC18"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-7036 is the last earlier task to edit handlers/mcp_helper.py and tests/unit/test_mcp_helper_handler.py; the new DELETE test uses _activation_scope, which TASK-7036 creates.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7042-mcp-server-sse-and-delete-log-redaction.md"
+    },
+    {
+      "id": "TASK-7043",
+      "slug": "websocket-mcp-secret-params",
+      "title": "WebSocket MCP `auth_config` and `headers` are secrets stored in Vault",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7042"
+      ],
+      "acceptance_criteria": [
+        "AC20"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-7042 edits handlers/mcp_helper.py and tests/unit/test_mcp_helper_handler.py; the helper added here patches _activation_scope (TASK-7036, upstream of TASK-7042).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7043-websocket-mcp-secret-params.md"
+    },
+    {
+      "id": "TASK-7044",
+      "slug": "netsuite-factory-user-scoping",
+      "title": "NetSuite MCP factory — per-user token scope, no overwrite of the shared OAuth provider",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7040",
+        "TASK-7043"
+      ],
+      "acceptance_criteria": [
+        "AC21",
+        "AC33"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-7040 edits mcp/integration.py; TASK-7043 edits mcp/registry.py, where this task adds bind_session_identity.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7044-netsuite-factory-user-scoping.md"
+    },
+    {
+      "id": "TASK-7045",
+      "slug": "netsuite-session-identity-wiring",
+      "title": "NetSuite MCP activation takes `user_id` from the authenticated session",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7043",
+        "TASK-7044",
+        "TASK-7038"
+      ],
+      "acceptance_criteria": [
+        "AC22"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Calls bind_session_identity from TASK-7044 and the test helper _post_with_mock_factory from TASK-7043; TASK-7038 is the last earlier task to edit handlers/agent.py and the integration test file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7045-netsuite-session-identity-wiring.md"
+    },
+    {
+      "id": "TASK-7046",
+      "slug": "deeplink-resume-authorized-context",
+      "title": "Web deep-link resume carries the authorized context",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC23",
+        "AC24"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits handlers/deeplink.py and BotManager._a2ui_deeplink_invoker in manager/manager.py; first task to touch manager.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7046-deeplink-resume-authorized-context.md"
+    },
+    {
+      "id": "TASK-7047",
+      "slug": "knowledge-stream-refusal-marker",
+      "title": "Knowledge ask stream marks a mid-stream refusal",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC25"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits AgentKnowledgeHandler._ask_stream in handlers/knowledge.py and its test file only.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7047-knowledge-stream-refusal-marker.md"
+    },
+    {
+      "id": "TASK-7048",
+      "slug": "crew-cache-keys-and-delete-status",
+      "title": "BotManager crew cache keys match what remove_crew looks for",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-7046"
+      ],
+      "acceptance_criteria": [
+        "AC26",
+        "AC27",
+        "AC28"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-7046 edits manager/manager.py, where this task changes _get_crew_key and remove_crew.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7048-crew-cache-keys-and-delete-status.md"
+    },
+    {
+      "id": "TASK-7049",
+      "slug": "protected-route-inventory-test",
+      "title": "Regression inventory of handlers that run agents or tools",
+      "feature_id": "FEAT-1106",
+      "feature": "handlers-agent-fixes-5",
+      "spec": "sdd/specs/handlers-agent-fixes-5.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC31"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates tests/handlers/test_protected_route_inventory.py and changes no source file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7049-protected-route-inventory-test.md"
+    }
+  ]
+}
