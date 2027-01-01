@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1105",
       "feature": "registry-registry-fixes",
       "spec": "sdd/specs/registry-registry-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -55,8 +55,9 @@
       "parallelism_notes": "No dependency: edits registry.py and two registry test files that no other task touches.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:46:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6986-unregister-clears-roost-and-policy-state.md"
+      "completed_at": "2027-01-01T01:52:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6986-unregister-clears-roost-and-policy-state.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6987",
