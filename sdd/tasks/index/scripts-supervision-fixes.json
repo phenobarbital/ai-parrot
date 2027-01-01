@@ -1,0 +1,232 @@
+{
+  "feature": "scripts-supervision-fixes",
+  "feature_id": "FEAT-1108",
+  "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2027-01-01T02:06:02Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/sdd/test_supervision.py",
+          "packages/ai-parrot/tests/sdd/test_worker_notification.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:4749507556fafe349fe3ee815d7a2770277613c530add206140eb58121072c66"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "7c59d0c8a69548abff520ed74dd593d0bf3b8e504559d1c2e72204b658c34cfa",
+  "tasks": [
+    {
+      "id": "TASK-6995",
+      "slug": "proc-stat-decoding-and-transcript-regression",
+      "title": "Tolerant proc stat decoding and transcript-age regression test",
+      "feature_id": "FEAT-1108",
+      "feature": "scripts-supervision-fixes",
+      "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2"
+      ],
+      "parallel": true,
+      "parallelism_notes": "No dependency: first task of the chain; every later code task modifies the same two files (supervision.py, test_supervision.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6995-proc-stat-decoding-and-transcript-regression.md"
+    },
+    {
+      "id": "TASK-6996",
+      "slug": "minimum-sampling-interval",
+      "title": "Minimum sampling interval in grace",
+      "feature_id": "FEAT-1108",
+      "feature": "scripts-supervision-fixes",
+      "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6995"
+      ],
+      "acceptance_criteria": [
+        "AC3"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6995 modifies the same files (supervision.py, test_supervision.py); serialized, lower id first.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6996-minimum-sampling-interval.md"
+    },
+    {
+      "id": "TASK-6997",
+      "slug": "report-outside-control-lock",
+      "title": "Generate the report outside the control lock",
+      "feature_id": "FEAT-1108",
+      "feature": "scripts-supervision-fixes",
+      "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6996"
+      ],
+      "acceptance_criteria": [
+        "AC4",
+        "AC5"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6996 modifies supervision.py (_watch_claimed) and test_supervision.py, the same files this task edits (_report_grace).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6997-report-outside-control-lock.md"
+    },
+    {
+      "id": "TASK-6998",
+      "slug": "watcher-launch-without-markers",
+      "title": "Start the watcher without the tmux server's worker markers",
+      "feature_id": "FEAT-1108",
+      "feature": "scripts-supervision-fixes",
+      "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6997"
+      ],
+      "acceptance_criteria": [
+        "AC6",
+        "AC7"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6997 modifies supervision.py and test_supervision.py; this task edits _TOOLS and _arm in the same file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6998-watcher-launch-without-markers.md"
+    },
+    {
+      "id": "TASK-6999",
+      "slug": "supervision-cleanup",
+      "title": "Supervision cleanup — public JSON writer, open gate, brief key lookup",
+      "feature_id": "FEAT-1108",
+      "feature": "scripts-supervision-fixes",
+      "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6998"
+      ],
+      "acceptance_criteria": [
+        "AC8",
+        "AC9",
+        "AC10",
+        "AC16"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6998 modifies supervision.py and test_supervision.py; this task also edits watch/main there and renames worker_notification._write.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6999-supervision-cleanup.md"
+    },
+    {
+      "id": "TASK-7000",
+      "slug": "watcher-failure-record",
+      "title": "Persist and show why a watcher stopped",
+      "feature_id": "FEAT-1108",
+      "feature": "scripts-supervision-fixes",
+      "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6999"
+      ],
+      "acceptance_criteria": [
+        "AC11",
+        "AC12",
+        "AC13",
+        "AC16"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports write_json, which TASK-6999 creates in worker_notification.py; TASK-6999 also rewrites the head of watch() that this task replaces.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7000-watcher-failure-record.md"
+    },
+    {
+      "id": "TASK-7001",
+      "slug": "status-closed-sessions",
+      "title": "List closed sessions separately in status",
+      "feature_id": "FEAT-1108",
+      "feature": "scripts-supervision-fixes",
+      "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-7000"
+      ],
+      "acceptance_criteria": [
+        "AC14",
+        "AC17"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-7000 modifies _status in supervision.py and test_supervision.py; this task edits _describe_workers, which _status calls, in the same files.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7001-status-closed-sessions.md"
+    },
+    {
+      "id": "TASK-7002",
+      "slug": "documentation-worker-supervision",
+      "title": "Documentation — wiki/sdd-tooling/sdd/worker-supervision.md",
+      "feature_id": "FEAT-1108",
+      "feature": "scripts-supervision-fixes",
+      "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6996",
+        "TASK-6998",
+        "TASK-6999",
+        "TASK-7000",
+        "TASK-7001"
+      ],
+      "acceptance_criteria": [
+        "AC15"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents behaviour created by TASK-6996 (_MIN_SAMPLE_SECONDS), TASK-6998 (env -u launch, _TOOLS), TASK-6999 (gate removed), TASK-7000 (last-failure.json) and TASK-7001 (closed-sessions block); edits only the wiki page.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7002-documentation-worker-supervision.md"
+    }
+  ]
+}

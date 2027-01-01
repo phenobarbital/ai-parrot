@@ -66,7 +66,7 @@ decision or moves it toward staying awake; none makes suspension more likely for
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:805aa9350d014a848e59a6df24eac33950b41c4a3e72fc0bdcdf6df83dafc5cf evaluation_digest=sha256:070c666e1f228c1a4602bd7fc679f550d75314c81b49d65af01c2c36dbf8d840 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:df6c2927b2251ccd35fa4ebc6117a7b2a22de77e0fd7068106186f3df207901f evaluation_digest=sha256:e23770a73c1fe8c01c9e729f48d084e5e95c8441e05f1dcd251f1e9d43478a2f rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -130,8 +130,8 @@ module, no new dependency, no new public function in `supervision.py`.
    `watch` runs (the pattern `_DISCOVERY_CACHE` already uses). A `watch` without a run id records
    nothing and creates no state directory, so a worker cannot plant a record. Writing the record
    is best effort and never changes the exit code. `watch` also turns
-   `subprocess.SubprocessError` and any unexpected exception into a diagnostic and exit 1, so
-   they are recorded instead of being lost with the pane.
+   `subprocess.SubprocessError` into a diagnostic and exit 1. Any other unexpected exception is
+   added to the record and re-raised, so the traceback and the exit status stay what they are.
    - `arm`: when the watcher exited or timed out before `watching`, the message becomes
      `the watcher exited before watching: <message>` if the record's `run_id` is this launch's.
    - `arm`: a launch that passes `_launch_refusal` deletes an older record before it starts the
@@ -539,9 +539,10 @@ Verified against: 24c1eed180
   (`test_supervision.py:1670` and `:1735`) would raise `AttributeError` once the constant is gone.
 - **Module 6 must not create the state directory for an unowned `watch`**:
   `test_preflight_refuses_worker_markers` and `test_invalid_durations` assert that it does not exist.
-- **Module 6 exit codes**: an unexpected exception now ends `watch` with exit 1 and a recorded
-  message instead of a traceback. The state it leaves is the same as before (the next `status`
-  reaps a dead watcher).
+- **Module 6 must re-raise unexpected exceptions.** The test doubles raise `AssertionError` from
+  inside the watcher (scripted events, unexpected argv). Turning those into an exit code would let
+  a test that expects exit 1 pass for the wrong reason. Only `_RUN_ERRORS` and `ValueError` become
+  exit 1; anything else is recorded and re-raised.
 
 ### External Dependencies
 None. `env` is coreutils, already present wherever `systemctl` and `busctl` are.
@@ -582,7 +583,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:805aa9350d014a848e59a6df24eac33950b41c4a3e72fc0bdcdf6df83dafc5cf evaluation_digest=sha256:070c666e1f228c1a4602bd7fc679f550d75314c81b49d65af01c2c36dbf8d840 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:df6c2927b2251ccd35fa4ebc6117a7b2a22de77e0fd7068106186f3df207901f evaluation_digest=sha256:e23770a73c1fe8c01c9e729f48d084e5e95c8441e05f1dcd251f1e9d43478a2f rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -621,7 +622,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:070c666e1f228c1a4602bd7fc679f550d75314c81b49d65af01c2c36dbf8d840",
+  "evaluation_digest": "sha256:e23770a73c1fe8c01c9e729f48d084e5e95c8441e05f1dcd251f1e9d43478a2f",
   "exit_code": 0,
   "findings": [
     {
@@ -659,7 +660,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:805aa9350d014a848e59a6df24eac33950b41c4a3e72fc0bdcdf6df83dafc5cf",
+  "input_digest": "sha256:df6c2927b2251ccd35fa4ebc6117a7b2a22de77e0fd7068106186f3df207901f",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
