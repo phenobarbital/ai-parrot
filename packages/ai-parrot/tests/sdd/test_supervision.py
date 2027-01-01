@@ -1799,6 +1799,94 @@ def test_cancel_during_report_discards_it(watch_host: Host, monkeypatch: pytest.
     assert supervision.SUSPEND_COMMAND not in host.calls
 
 
+def test_watch_failure_is_recorded_and_shown(
+    watch_host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A watcher that fails leaves its reason in the state directory and status shows it (issue:426c3c865a1c)."""
+    host = watch_host
+
+    def failed_report(*args: object, **kwargs: object) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(supervision, "write_report", failed_report)
+    assert run_watch(host, monkeypatch) == 1
+    host.end("$9")  # the pane closes with the process
+    assert host.state() is None
+
+    record_path = host.directory / "last-failure.json"
+    assert record_path.stat().st_mode & 0o777 == 0o600
+    record = json.loads(record_path.read_text())
+    assert record["schema_version"] == 1
+    assert len(record["run_id"]) == 32
+    assert "disk full" in record["message"]
+    assert record["recorded_at"].endswith("+00:00")
+
+    capsys.readouterr()
+    assert host.status() == 0
+    out = capsys.readouterr().out
+    assert "Supervisor: not armed" in out
+    assert f"Last watcher failure ({record['recorded_at']}): " in out
+    assert "disk full" in out
+    assert host.status(as_json=True) == 0
+    assert capsys.readouterr().out == "null\n"
+
+
+def test_arm_reports_the_watcher_reason_and_rearm_clears_it(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """arm prints the reason of its own watcher only, and a new launch deletes an older record."""
+
+    def die_with(run_id_of: Callable[[], str]) -> Callable[[], None]:
+        def child() -> None:
+            supervision._record_failure(host.env, run_id_of(), ["no live sdd- worker session to watch"], lambda: 0.0)
+            host.end("$9")
+
+        return child
+
+    host.clock.events.append(die_with(lambda: host.state()["run_id"]))
+    assert host.arm() == 1
+    assert "the watcher exited before watching: no live sdd- worker session to watch" in capsys.readouterr().err
+
+    host.clock.events.append(die_with(lambda: "another-run"))
+    assert host.arm() == 1
+    err = capsys.readouterr().err
+    assert "the watcher exited before watching\n" in err
+    assert "no live sdd-" not in err
+
+    host.watching()
+    assert not (host.directory / "last-failure.json").exists()
+
+
+def test_direct_watch_records_nothing(host: Host) -> None:
+    """A watch that no arm launched is refused and leaves no record and no state directory."""
+    code = supervision.watch(
+        quiet_minutes=30.0, grace_seconds=120.0, dry_run=True, run=host, proc_root=host.proc, env=dict(host.env)
+    )
+    assert code == 2
+    assert not Path(host.env["XDG_STATE_HOME"]).exists()
+
+
+def test_unreadable_failure_record_is_ignored(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """A malformed record never changes the status result."""
+    record_path = host.directory / "last-failure.json"
+    for content in ("{not json", json.dumps({"run_id": 1, "recorded_at": "x", "message": "y"}), "[]"):
+        record_path.write_text(content)
+        capsys.readouterr()
+        assert host.status() == 0
+        assert "Last watcher failure" not in capsys.readouterr().out
+
+
+def test_status_shows_failure_while_armed(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """The failure line is printed below the armed status as well."""
+    host.watching()
+    supervision._record_failure(host.env, "earlier-run", ["earlier trouble"], lambda: 0.0)
+    capsys.readouterr()
+    assert host.status() == 0
+    out = capsys.readouterr().out
+    assert "Supervisor: armed (phase watching)" in out
+    assert "Last watcher failure (1970-01-01T00:00:00+00:00): earlier trouble" in out
+    assert host.status(as_json=True) == 0
+    assert "Last watcher failure" not in capsys.readouterr().out
+
+
 def test_watch_failed_identity_probe_aborts_grace(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     """An inconclusive final identity probe leaves no dispatch permission."""
     host = watch_host
