@@ -1,6 +1,7 @@
 {
   "claim_id": "ea7c0265bcd9ae689b1dd790",
   "identity": "scripts-issue-claims-fixes-2",
+  "key": "NAV-11118",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
