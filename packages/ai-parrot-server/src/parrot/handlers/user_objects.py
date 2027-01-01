@@ -875,8 +875,10 @@ class UserObjectsHandler:
             if not association_id:
                 continue
 
-            async def checker(binding: Any, *, name: str = descriptor.name) -> bool:
-                """Require the same association to remain visible to the current session reader."""
+            async def checker(
+                binding: Any, *, name: str = descriptor.name, applied: str = descriptor.model_dump_json()
+            ) -> bool:
+                """Require the same association, unchanged, to remain visible to the current session reader."""
 
                 async def this_one(entry: Any) -> bool:
                     # Each dataset checks only its own source, so lookups grow linearly.
@@ -884,11 +886,15 @@ class UserObjectsHandler:
                     return association.get("association_id") == binding and await can_read(entry)
 
                 view = await catalog.resolve_for_agent(caller, agent_id, this_one)
-                return any(
+                if not any(
                     entry.exposed_name == name
                     and (entry.entry.metadata or {}).get("catalog_association", {}).get("association_id") == binding
                     for entry in view.entries
-                )
+                ):
+                    return False
+                # A changed definition (a tightened permanent filter, for one) hides the frame loaded under
+                # the old one until the next reconcile registers the new descriptor.
+                return any(item.name == name and item.model_dump_json() == applied for item in view.datasources())
 
             dataset_manager.bind_associated_dataset(descriptor.name, association_id, checker)
 

@@ -20,6 +20,7 @@ from navigator_auth.abac.policies.evaluator import PolicyEffect, PolicyEvaluator
 from navigator_session.data import SessionData
 
 from parrot.auth.permission import PermissionContext, UserSession
+from parrot.bots.data import PandasAgent
 from parrot.datacatalog.caller import CallerScope
 from parrot.datacatalog.catalog import DataCatalog
 from parrot.datacatalog.models import CatalogEntry, CatalogGrant, Confidentiality
@@ -31,6 +32,7 @@ from parrot.handlers.scope import RequestScope
 from parrot.handlers.user_objects import UserObjectsHandler
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.config import QuerySlugDatasource
+from parrot.tools.dataset_manager.filtering.contracts import FilterDefinition
 from parrot.tools.infographic_recipes.runner import RecipeRunException, RecipeRunner
 from parrot.tools.pythonpandas import PythonPandasTool
 from parrot_tools.querysource.catalog import SlugRecord
@@ -743,3 +745,49 @@ async def test_associated_recipe_read(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(RecipeRunException):
         await runner._fetch_frames(recipe, {}, None)
 
+
+@pytest.mark.asyncio
+async def test_associated_guard_gaps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prompt guides, filter paths and a changed definition honour the association guard."""
+    manager, store, state = await _associated_session(monkeypatch)
+    seeded = "restricted_report"
+
+    def prompt_info() -> str:
+        agent = SimpleNamespace(
+            _dataset_manager=manager, dataframes=manager.get_active_dataframes(), _get_dataframe_alias_map=dict
+        )
+        return PandasAgent._build_dataframe_info(agent)
+
+    # Cached or prompt-time text is built without a fresh authorization: it never names the dataset.
+    assert "base_report" in manager._generate_dataframe_guide()
+    assert seeded not in manager._generate_dataframe_guide()
+    assert "base_report" in prompt_info() and seeded not in prompt_info()
+
+    # Filter paths read an authorized associated frame, but keep no copy that outlives the check.
+    manager.define_filters([FilterDefinition(name="origin", columns=["origin"], kind="categorical", ops=["eq"])])
+    assert await manager.get_filter_values("origin") == ["other", "verizon"]
+    applied = await manager.apply_filters({"origin": "verizon"}, persist=True)
+    assert seeded in applied.applied
+    assert [name for name in manager._datasets if name.startswith(seeded)] == [seeded]
+    async with manager._associated_operation():
+        assert seeded in str(manager.get_filter_schema())
+        assert "value" in {item.name for item in manager.suggest_filters()}
+
+    state["permitted"] = False
+    assert await manager.get_filter_values("origin") == []
+    denied = await manager.apply_filters({"origin": "verizon"}, persist=True)
+    assert seeded not in denied.model_dump_json()
+    assert seeded not in str(manager.get_filter_schema())
+    assert "value" not in {item.name for item in manager.suggest_filters()}
+    assert seeded not in manager._generate_dataframe_guide() and seeded not in prompt_info()
+
+    # A definition tightened mid-turn hides the frame loaded under the old one until the next reconcile.
+    state["permitted"] = True
+    await manager.materialize(seeded)
+    identity, entry = next(iter(store.associations.items()))
+    tightened = entry.payload.model_copy(update={"permanent_filter": {"origin": "verizon"}})
+    store.associations[identity] = entry.model_copy(update={"payload": tightened})
+    with pytest.raises(RuntimeError, match="not available"):
+        await manager.materialize(seeded)
+    async with manager._associated_operation():
+        assert manager.get_dataset_entry(seeded) is None

@@ -389,6 +389,13 @@ see these slugs. Use the data-catalog PATCH above for an agent-wide association.
   worker afterwards. While such a dataset is loaded, variables do not survive between runs, so code must compute
   and print or save its results in one call; derived frames cannot be charted or returned by a later step. Printed
   output and saved files from an authorized run cannot be withdrawn.
+- **Prompt text and filters.** The DataFrame guide and the agent's prompt catalog never name an associated dataset;
+  `list_datasets` enumerates it under a fresh authorization. `apply_filters`, `get_filter_values`, the filter schema
+  and filter suggestions read it only while authorized: filter values that may come from it are not cached, and
+  `persist=True` keeps no filtered copy of it.
+- **Changed definition.** The per-read check also compares the dataset's current descriptor with the one the
+  session registered. After a change (a tightened permanent filter, for example) the loaded frame is hidden until
+  the next request reconciles the session.
 
 #### Deployment verification and additive migration
 

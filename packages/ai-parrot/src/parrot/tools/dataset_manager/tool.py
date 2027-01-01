@@ -6557,10 +6557,12 @@ class DatasetManager(AbstractToolkit):
             return "No datasets registered."
 
         alias_map = self._get_alias_map()
+        # The guide is cached on the manager, so it never names an associated dataset (FEAT-1082):
+        # list_datasets enumerates those under a fresh authorization.
         active_entries = {
             name: entry
             for name, entry in self._datasets.items()
-            if entry.is_active and self._semantic_name_visible(name)
+            if entry.is_active and self._semantic_name_visible(name) and not entry._association_guarded()
         }
         if not active_entries and not self._file_entries:
             return "No active datasets."
@@ -7220,10 +7222,17 @@ class DatasetManager(AbstractToolkit):
                 f"Known filters: {sorted(self._filter_defs.keys())}"
             )
 
+        # FEAT-1082: associated frames are read under a fresh authorization, and values that may
+        # come from them are never cached, so a revoked reader gets none of them back.
+        guarded = any(entry._association_guarded() for entry in self._datasets.values())
+        if guarded and _association_scope.get() is None:
+            async with self._associated_operation():
+                return await self.get_filter_values(name, cardinality_cap=cardinality_cap)
+
         # Simple per-instance TTL-free cache to avoid repeated scans in a session.
         # Initialized in __init__ as self._filter_values_cache; invalidated via
         # clear_filter_values_cache().
-        cache: Dict[str, List[Any]] = self._filter_values_cache
+        cache: Dict[str, List[Any]] = {} if guarded else self._filter_values_cache
 
         if name in cache:
             self.logger.debug("get_filter_values: cache hit for filter '%s'.", name)
@@ -7327,12 +7336,14 @@ class DatasetManager(AbstractToolkit):
                 applicable = [
                     name
                     for name in self._datasets
-                    if self._semantic_name_visible(name) and self._try_get_spatial_profile(name) is not None
+                    if self._semantic_name_visible(name)
+                    and self._association_entry_visible(self._datasets[name])
+                    and self._try_get_spatial_profile(name) is not None
                 ]
             else:
                 applicable = []
                 for ds_name, entry in self._datasets.items():
-                    if not self._semantic_name_visible(ds_name):
+                    if not self._semantic_name_visible(ds_name) or not self._association_entry_visible(entry):
                         continue
                     col_types = entry._column_types or {}
                     if col_types:
@@ -7388,7 +7399,7 @@ class DatasetManager(AbstractToolkit):
         col_census: Dict[str, Dict] = {}
 
         for ds_name, entry in self._datasets.items():
-            if not self._semantic_name_visible(ds_name):
+            if not self._semantic_name_visible(ds_name) or not self._association_entry_visible(entry):
                 continue
             col_types = entry._column_types or {}
             for col, sem_type in col_types.items():
@@ -7438,7 +7449,7 @@ class DatasetManager(AbstractToolkit):
         # mutated by a concurrent async task (FIX-5 / FEAT-225 code review).
         registry_snapshot = dict(SPATIAL_PROFILE_REGISTRY)
         for ds_name, profile in registry_snapshot.items():
-            if ds_name not in self._datasets:
+            if ds_name not in self._datasets or not self._association_entry_visible(self._datasets[ds_name]):
                 continue
             # Build column list from profile
             if profile.lat_col and profile.lng_col:
@@ -7566,8 +7577,15 @@ class DatasetManager(AbstractToolkit):
         """
         from .filtering.contracts import FilterCondition as _FC
 
+        # FEAT-1082: an associated dataset is filtered only under a fresh authorization; one that is
+        # not authorized is neither read nor named in the result.
+        if _association_scope.get() is None and any(entry._association_guarded() for entry in self._datasets.values()):
+            async with self._associated_operation():
+                return await self.apply_filters(request, persist=persist)
+
         result = FilterResult()
         all_filtered: Dict[str, pd.DataFrame] = {}
+        visible = {name: entry for name, entry in self._datasets.items() if self._association_entry_visible(entry)}
 
         # ── Resolve request keys to FilterCondition objects ──────────
         resolved_conditions: Dict[str, _FC] = {}
@@ -7604,14 +7622,14 @@ class DatasetManager(AbstractToolkit):
                     f"with 'point', 'radius', and 'unit' keys; got {type(val).__name__}."
                 )
             # Find datasets that have this filter's spatial profile
-            spatial_datasets = [name for name in self._datasets if self._try_get_spatial_profile(name) is not None]
+            spatial_datasets = [name for name in visible if self._try_get_spatial_profile(name) is not None]
             if not spatial_datasets:
                 if defn.required:
                     raise ValueError(
                         f"apply_filters: required spatial filter '{fname}' found no "
                         f"datasets with a registered spatial profile."
                     )
-                result.skipped.extend(list(self._datasets.keys()))
+                result.skipped.extend(list(visible))
                 continue
 
             from .spatial.contracts import SpatialFilterSpec as _SFS
@@ -7636,7 +7654,7 @@ class DatasetManager(AbstractToolkit):
             k: v for k, v in resolved_conditions.items() if self._filter_defs[k].kind != "spatial"
         }
 
-        for ds_name, entry in self._datasets.items():
+        for ds_name, entry in visible.items():
             applicable: Dict[str, _FC] = {}
 
             for fname, cond in non_spatial_conditions.items():
@@ -7730,6 +7748,10 @@ class DatasetManager(AbstractToolkit):
             for ds_name, filtered_df in all_filtered.items():
                 if ds_name == "__spatial__":
                     continue  # spatial results are not DataFrames
+                if ds_name in self._datasets and self._datasets[ds_name]._association_guarded():
+                    # A persisted copy would be an ordinary dataset that outlives the reader's access.
+                    self.logger.info("apply_filters: associated dataset '%s' is not persisted.", ds_name)
+                    continue
 
                 # Derive a name from the active filter conditions applied to
                 # this dataset.  Use the filter value (slugified) so the
