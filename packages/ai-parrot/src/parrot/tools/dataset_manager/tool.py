@@ -5008,10 +5008,11 @@ class DatasetManager(AbstractToolkit):
     def _close_semantic_scope() -> None:
         """Expire the tool call's validated scope (also one left open by a failed call).
 
-        By design (FEAT-1049, issue:b7577e64da63) the scope is closed on entry instead of restored with a ContextVar
-        reset token: ToolkitTool._execute skips _post_execute when the tool raises, so a scope can outlive its call,
-        and closing it here keeps a later call from inheriting it. The close fails closed (bound frames are hidden
-        without an active scope). Nested operations join through _semantic_operation, which keeps a token.
+        By design (FEAT-1049, issue:b7577e64da63) the scope is closed on entry (and again in _post_execute) instead of
+        restored with a ContextVar reset token: ToolkitTool._execute skips _post_execute when the tool raises, so a
+        scope can outlive its call, and closing it here keeps a later tool call from inheriting it. The close fails
+        closed (bound frames are hidden without an active scope). Nested operations join through
+        _semantic_operation, which resets the scope it opens with a token.
         """
         scope = _semantic_scope.get()
         if scope is not None:
