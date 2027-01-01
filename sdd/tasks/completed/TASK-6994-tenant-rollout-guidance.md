@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1110 — Navigator tenant selection and crew scope guarantees
 **Spec**: `sdd/specs/handlers-scope-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: none
@@ -122,4 +122,14 @@ Do not close issues before integration.
 
 ## Completion Note
 
-Pending verification by the implementing worker.
+- Task: TASK-6994
+- Feature: handlers-scope-tech-debt
+- Implementation SHA: 75d9824079364dbb5bc13d959e72081cfb4b6151
+- Closed at (UTC): 2027-01-01T02:11:35+00:00
+- Fix commits: e36ce8590de7e3234fe70530c0d4a2e03f1e5806
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 118s · Tokens: 103008 |
