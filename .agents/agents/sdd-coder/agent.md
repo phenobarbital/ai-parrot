@@ -133,7 +133,7 @@ VERIFICATION CHECKLIST for TASK-<NNN>:
 [ ] No files were created that are NOT listed in the task?
 [ ] Class/interface names match the task specification?
 [ ] No unrelated changes were made?
-[ ] Nothing under sdd/tasks/, sdd/ledger/or sdd/standing/ was touched (declared sdd/ docs excepted)?
+[ ] Nothing under sdd/tasks/, sdd/ledger/ or sdd/standing/ was touched (declared sdd/ docs excepted)?
 ```
 
 If ANY check fails, fix it or STOP and report.
@@ -155,7 +155,7 @@ If ANY check fails, fix it or STOP and report.
 
 ```bash
 WT=<absolute path of your Workspace>
-# ONLY the files this task lists — NEVER sdd/tasks/, sdd/ledger/or sdd/standing/ files
+# ONLY the files this task lists — NEVER sdd/tasks/, sdd/ledger/ or sdd/standing/ files
 git -C "$WT" add <file1> <file2> ...
 git -C "$WT" commit -m "feat(<feature-slug>): TASK-<NNN> — <title>"
 ```
