@@ -47,8 +47,11 @@ class StandingStore:
 
     def load(self) -> tuple[list[StandingNote], list[StandingNoteError]]:
         """Every note under `notes_dir`, sorted by id, plus the files that failed to parse.
-        A missing directory yields two empty lists. The file stem must equal the note id."""
+        A missing directory yields two empty lists, while any other non-directory at that path is an
+        error, so it is never mistaken for an empty store. The file stem must equal the note id."""
         if not self.notes_dir.is_dir():
+            if self.notes_dir.exists() or self.notes_dir.is_symlink():
+                return [], [StandingNoteError("notes path is not a directory", path=str(self.notes_dir))]
             return [], []
         notes: list[StandingNote] = []
         errors: list[StandingNoteError] = []

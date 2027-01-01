@@ -72,6 +72,24 @@ def test_parse_note_rejects_unsafe_yaml(tmp_path: Path) -> None:
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("value", ["2026-02-30", "!!timestamp nope", "!!int ''"])
+def test_parse_note_reports_malformed_yaml_values(value: str) -> None:
+    """Values that make PyYAML raise outside its own error type are still note errors."""
+    text = f"---\nid: use-pytest\nrule: Use pytest.\ncreated: {value}\n---\nbody\n"
+    with pytest.raises(StandingNoteError):
+        parse_note(text, path="use-pytest.md")
+
+
+def test_store_notes_path_that_is_a_file_is_an_error(tmp_path: Path) -> None:
+    """A file where the notes directory belongs is reported, not read as an empty store."""
+    store = StandingStore(tmp_path)
+    store.notes_dir.parent.mkdir(parents=True, exist_ok=True)
+    store.notes_dir.write_text("not a directory", encoding="utf-8")
+    notes, errors = store.load()
+    assert notes == []
+    assert len(errors) == 1
+
+
 def test_store_load_separates_valid_and_invalid(standing_root: Path) -> None:
     """Store load separates valid and invalid."""
     store = StandingStore(standing_root)

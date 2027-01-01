@@ -122,7 +122,7 @@ def parse_note(text: str, *, path: str = "") -> StandingNote:
     frontmatter, body = _split_frontmatter(text, path=path)
     try:
         meta = yaml.safe_load(frontmatter)
-    except yaml.YAMLError as exc:
+    except Exception as exc:  # PyYAML constructors also leak ValueError, AttributeError and IndexError
         raise StandingNoteError(f"invalid or unsafe YAML frontmatter: {exc}", path=path) from exc
     if not isinstance(meta, dict):
         raise StandingNoteError("frontmatter must be a YAML mapping", path=path)

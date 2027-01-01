@@ -87,7 +87,7 @@ def load_packs(user_dir: Path | None = USER_PACKS_DIR) -> tuple[list[RulePack], 
                 if not isinstance(data, dict):
                     raise ValueError("pack must be a YAML mapping")
                 pack = RulePack.model_validate({**data, "origin": origin})
-            except (OSError, UnicodeError, yaml.YAMLError, ValueError) as exc:
+            except Exception as exc:  # a malformed user pack must never stop an install
                 warnings.append(f"Skipping pack {candidate.name}: {exc}")
                 continue
             if origin == "user" and pack.name in loaded:
