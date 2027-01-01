@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1105",
       "feature": "registry-registry-fixes",
       "spec": "sdd/specs/registry-registry-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -54,7 +54,7 @@
       "parallel": true,
       "parallelism_notes": "No dependency: edits registry.py and two registry test files that no other task touches.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:46:42+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6986-unregister-clears-roost-and-policy-state.md"
     },
@@ -65,7 +65,7 @@
       "feature_id": "FEAT-1105",
       "feature": "registry-registry-fixes",
       "spec": "sdd/specs/registry-registry-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -75,7 +75,7 @@
       "parallel": true,
       "parallelism_notes": "No dependency: edits only the wiki page; it documents no symbol that TASK-6986 creates.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2027-01-01T01:46:42+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6987-documentation-stateful-testing-registry-gap.md"
     }
