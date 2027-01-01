@@ -74,7 +74,7 @@ up any other task.
 5. **NO SCOPE CREEP.**
    Do NOT fix unrelated bugs, refactor code outside scope, or add unspecified features.
 
-6. **YOU NEVER TOUCH `sdd/tasks/` OR `sdd/ledger/`.**
+6. **YOU NEVER TOUCH `sdd/tasks/`, `sdd/ledger/` OR `sdd/standing/`.**
    The per-spec index, task files, their completion write-ups and the issue
    ledger belong to the orchestrator (`sdd-worker`). A branch that edits
    anything under those prefixes is rejected before merge (fidelity gate,
@@ -197,7 +197,7 @@ VERIFICATION CHECKLIST for TASK-<NNN>:
 □ No files were created that are NOT listed in the task?
 □ Class/interface names match the task specification?
 □ No unrelated changes were made?
-□ Nothing under sdd/tasks/ or sdd/ledger/ was touched (declared sdd/ docs excepted)?
+□ Nothing under sdd/tasks/, sdd/ledger/or sdd/standing/ was touched (declared sdd/ docs excepted)?
 ```
 If ANY check fails, fix it or STOP and report.
 
@@ -221,7 +221,7 @@ If ANY check fails, fix it or STOP and report.
 
 ### f) Commit — code only
 ```bash
-# ONLY the files this task lists — NEVER sdd/tasks/ or sdd/ledger/ files
+# ONLY the files this task lists — NEVER sdd/tasks/, sdd/ledger/or sdd/standing/ files
 git add <file1> <file2> ...
 git commit -m "feat(<feature-slug>): TASK-<NNN> — <title>"
 ```
@@ -236,7 +236,7 @@ other task's files.
 
 ## Forbidden
 
-- Editing, moving, or creating anything under `sdd/tasks/` or `sdd/ledger/`
+- Editing, moving, or creating anything under `sdd/tasks/`, `sdd/ledger/` or `sdd/standing/`
   (index, task files, completion write-ups) — declared `sdd/` docs excepted.
 - Marking any task's status.
 - Touching files that belong to a different task.
