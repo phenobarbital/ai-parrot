@@ -18,7 +18,6 @@ import logging
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import time
 from contextvars import ContextVar
@@ -2255,23 +2254,146 @@ class LLMCodeDispatcher:
         }
 
     def _validate_patch_paths(self, cwd: str, patch: str) -> None:
-        for raw in patch.splitlines():
-            path: Optional[str] = None
-            if raw.startswith("diff --git "):
-                parts = shlex.split(raw)
-                for token in parts[2:4]:
-                    if token.startswith(("a/", "b/")):
-                        path = token[2:]
-                        refuse_protected_write(Path(cwd), Path(self._resolve_repo_path(cwd, path)))
-            elif raw.startswith(("--- ", "+++ ")):
-                token = raw[4:].strip().split("\t", 1)[0]
-                if token == "/dev/null":
-                    continue
-                if token.startswith(("a/", "b/")):
-                    path = token[2:]
+        """Validate every path a patch names before ``git apply`` writes anything.
+
+        Covers the ``diff --git``, ``---``/``+++`` and rename/copy headers. Names are read both
+        as written and with the first component removed (``git apply -p1``), so the check does
+        not depend on the usual ``a/``/``b/`` prefixes.
+
+        Args:
+            cwd: The worktree root the patch is applied in.
+            patch: The unified diff as the model wrote it.
+
+        Raises:
+            ValueError: If an endpoint is protected or escapes ``cwd``, a name cannot be decoded
+                unambiguously, or the patch names no path at all.
+        """
+        endpoints: List[str] = []
+        # An unsplittable ``diff --git`` line is acceptable only when its own section
+        # names both ends of a rename or copy.
+        unsplit: Optional[ValueError] = None
+        moved: set = set()
+        for line in patch.split("\n"):
+            line = line.rstrip("\r")
+            if line.startswith("diff --git "):
+                if unsplit and not {"from", "to"} <= moved:
+                    raise unsplit
+                unsplit, moved = None, set()
+                try:
+                    pair = self._split_git_header(line[len("diff --git ") :])
+                except ValueError as exc:
+                    unsplit, pair = exc, ()
+                for name in pair:
+                    endpoints.extend(self._patch_name_readings(name))
+            elif line.startswith(("--- ", "+++ ")):
+                token = line[4:].lstrip()
+                if token.startswith('"'):
+                    name, rest = self._unquote_patch_name(token)
+                    if rest and not rest[0].isspace():
+                        raise ValueError(f"ambiguous quoted path in patch header: {line!r}")
+                    names = [name]
                 else:
-                    path = token
-                refuse_protected_write(Path(cwd), Path(self._resolve_repo_path(cwd, path)))
+                    # A name ends at a tab or, in a traditional diff, before a timestamp.
+                    head = token.split("\t", 1)[0].rstrip()
+                    names = [head, re.split(r"\s+(?=\d{2,4}-\d\d-\d\d)", token, maxsplit=1)[0]]
+                for name in names:
+                    if name and name != "/dev/null":
+                        endpoints.extend(self._patch_name_readings(name))
+            elif line.startswith(
+                ("rename from ", "rename to ", "rename old ", "rename new ", "copy from ", "copy to ")
+            ):
+                token = line.split(" ", 2)[2]
+                if token.startswith('"'):
+                    name, rest = self._unquote_patch_name(token)
+                else:
+                    name, rest = token, ""
+                if rest or not name or "\t" in name:
+                    raise ValueError(f"ambiguous path in patch header: {line!r}")
+                endpoints.append(name)
+                moved.add("from" if line.split(" ", 2)[1] in ("from", "old") else "to")
+        if unsplit and not {"from", "to"} <= moved:
+            raise unsplit
+        if not endpoints:
+            raise ValueError("patch names no file path; send a unified diff with ---/+++ headers")
+        for path in dict.fromkeys(endpoints):
+            refuse_protected_write(Path(cwd), Path(self._resolve_repo_path(cwd, path)))
+
+    @staticmethod
+    def _patch_name_readings(name: str) -> List[str]:
+        """Return ``name`` as written and as ``git apply -p1`` reads it."""
+        stripped = name.partition("/")[2].lstrip("/")
+        return [name, stripped] if stripped else [name]
+
+    @classmethod
+    def _split_git_header(cls, text: str) -> Tuple[str, str]:
+        """Split the two names of a ``diff --git`` line.
+
+        Raises:
+            ValueError: If the line does not split into exactly one pair of names.
+        """
+        error = ValueError(f"ambiguous paths in patch header: diff --git {text}")
+        if text.startswith('"'):
+            first, rest = cls._unquote_patch_name(text)
+            if not rest.startswith(" "):
+                raise error
+            second = rest[1:]
+        elif ' "' in text:
+            first, _, second = text.partition(' "')
+            second = f'"{second}'
+        else:
+            pairs = [(text[:i], text[i + 1 :]) for i, char in enumerate(text) if char == " "]
+            if len(pairs) > 1:
+                # Unquoted names with spaces: only an unchanged name can be told apart.
+                pairs = [(a, b) for a, b in pairs if a.partition("/")[2] == b.partition("/")[2]]
+            if len(pairs) != 1 or '"' in text:
+                raise error
+            return pairs[0]
+        if second.startswith('"'):
+            second, rest = cls._unquote_patch_name(second)
+            if rest:
+                raise error
+        elif '"' in second:
+            raise error
+        if not first or not second or (not text.startswith('"') and '"' in first):
+            raise error
+        return first, second
+
+    @staticmethod
+    def _unquote_patch_name(text: str) -> Tuple[str, str]:
+        """Decode the C-style quoted name Git puts at the start of ``text``.
+
+        Args:
+            text: A string starting with a double quote.
+
+        Returns:
+            The decoded name and whatever follows the closing quote.
+
+        Raises:
+            ValueError: If the quoting is unterminated, uses an unknown escape or is not UTF-8.
+        """
+        escapes = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+        decoded = bytearray()
+        index = 1
+        while index < len(text):
+            char = text[index]
+            if char == '"':
+                # A UnicodeDecodeError is a ValueError, so bad bytes reject the patch too.
+                return decoded.decode("utf-8"), text[index + 1 :]
+            if char != "\\":
+                decoded += char.encode("utf-8")
+                index += 1
+                continue
+            octal = text[index + 1 : index + 4]
+            if re.fullmatch(r"[0-3][0-7]{2}", octal):
+                decoded.append(int(octal, 8))
+                index += 4
+                continue
+            code = escapes.get(text[index + 1 : index + 2])
+            if code is None:
+                break
+            decoded.append(code)
+            index += 2
+        raise ValueError(f"cannot decode quoted path in patch header: {text!r}")
 
     def _resolve_repo_path(self, cwd: str, path: str) -> str:
         """Resolve a tool path against ``cwd``, confined to it.
