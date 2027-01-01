@@ -89,7 +89,7 @@
       "feature": "handlers-scope-tech-debt",
       "feature_id": "FEAT-1110",
       "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -104,8 +104,9 @@
       "parallelism_notes": "Serializes edits in scope.py after TASK-6989. Writes only the resolver and its private timeout plus its own tests.",
       "assigned_to": null,
       "started_at": "2027-01-01T01:56:49+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6990-navigator-selector-failures.md"
+      "completed_at": "2027-01-01T02:16:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6990-navigator-selector-failures.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6991",
