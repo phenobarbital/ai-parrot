@@ -431,3 +431,26 @@ class TestClosureStore:
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         with pytest.raises(ValueError, match="schema_version"):
             await store.load(intent.operation_id)
+
+
+@pytest.mark.asyncio
+async def test_scan_limit_is_reported_under_a_key_quarantine_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """issue:db7511edc024: a spent entry budget never marks a healthy claim directory unreadable."""
+    repo, worktree, base = _repo(tmp_path)
+    store = ClosureStore(tmp_path / "ledger")
+    first = _binding(_intent(repo, worktree, base))
+    second = first.model_copy(update={"issue_id": "issue:ba9876543210"})
+    for binding in (first, second):
+        await store.bind_claim(binding, expected_binding_hash=None)
+    paths = [store._claim_path(binding.issue_id, _REVISION) for binding in (first, second)]
+    assert not (await store.scan()).unreadable
+    monkeypatch.setattr(storage, "_ENUMERATION_LIMIT", 1)
+    scan = await store.scan()
+    assert set(scan.unreadable) == {storage.CLAIMS_LIMIT_ENTRY}
+    for entry in (storage.CLAIMS_LIMIT_ENTRY, "claims/ba9876543210", "claims/0123456789ab"):
+        with pytest.raises(ValueError):
+            await store.quarantine(entry, reason="repair")
+    assert all(path.is_file() for path in paths)
+    assert not (tmp_path / "ledger" / "closure" / "quarantine").exists()

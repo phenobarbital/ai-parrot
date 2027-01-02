@@ -37,6 +37,13 @@ _OPERATION_ID = re.compile(r"[a-f0-9]{64}")
 _REVISION_ID = re.compile(r"[a-f0-9]{12}")
 _VERDICT_MEDIA_TYPE = "application/vnd.parrot.closure-verdict+json"
 
+#: Scan key for claim bindings left unread once the shared entry limit is spent. Not a path: never quarantined.
+CLAIMS_LIMIT_ENTRY = "limit:claims"
+
+
+class _EntryLimitExceeded(ValueError):
+    """A directory holds more entries than the caller may enumerate."""
+
 
 class _Manifest(BaseModel):
     """Keep immutable inputs and local snapshot locators together."""
@@ -134,7 +141,7 @@ def _entries(path: Path, limit: int = _ENUMERATION_LIMIT) -> list[Path]:
     except FileNotFoundError:
         return []
     if len(entries) > limit:
-        raise ValueError(f"closure enumeration exceeds entry limit: {path}")
+        raise _EntryLimitExceeded(f"closure enumeration exceeds entry limit: {path}")
     return sorted(entries)
 
 
@@ -558,6 +565,10 @@ class ClosureStore:
                 remaining -= len(entries)
             except FileNotFoundError:
                 continue
+            except _EntryLimitExceeded:
+                # The budget is shared: this directory and the ones after it are unread, not unreadable.
+                unreadable[CLAIMS_LIMIT_ENTRY] = "claim bindings exceed the enumeration limit; the rest were not read"
+                break
             except (OSError, ValueError) as exc:
                 report(directory, exc)
                 continue
@@ -585,6 +596,8 @@ class ClosureStore:
 
     def _quarantine(self, entry: str, reason: str) -> Path:
         """Move one unreadable entry under the lock its writers use."""
+        if entry == CLAIMS_LIMIT_ENTRY:
+            raise ValueError("the claim enumeration limit is not a closure entry and cannot be quarantined")
         if not isinstance(entry, str) or entry not in self._scan().unreadable:
             raise ValueError("unknown or readable closure entry")
         path = self._root / entry
