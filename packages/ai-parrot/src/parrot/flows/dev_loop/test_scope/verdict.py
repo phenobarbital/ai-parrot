@@ -9,6 +9,14 @@ from .runners.base import EXCERPT_MAX_LINES
 
 VERDICT_SCHEMA: int = 1
 
+# UTF-8 byte budgets of the rendered prompt block. Some seats receive the whole prompt as one argv
+# element, which Linux caps at 128 KiB, and a broken fixture can fail hundreds of tests at once
+# (issue:012e76421277). The complete result stays in the verdict JSON and its evidence files.
+PROMPT_MAX_BYTES: int = 32 * 1024
+_PROMPT_NOTES_MAX_BYTES: int = 8 * 1024
+_PROMPT_EXCERPT_MAX_BYTES: int = 4 * 1024
+_TRUNCATED: str = "[... truncated]"
+
 
 def excerpt_of(text: str, *, max_lines: int = EXCERPT_MAX_LINES) -> str:
     """Return the last ``max_lines`` lines (the traceback tail carries the assertion)."""
@@ -272,8 +280,80 @@ def verdict_from_json(payload: Mapping[str, object]) -> ValidationVerdict:
     )
 
 
+def _size(text: str) -> int:
+    """Return the UTF-8 size of ``text`` plus its joining newline."""
+    return len(text.encode("utf-8")) + 1
+
+
+def _clip(text: str, limit: int, *, keep_tail: bool = False) -> str:
+    """Cut ``text`` to ``limit`` UTF-8 bytes, marking the cut.
+
+    Args:
+        text: The text to bound.
+        limit: Maximum size in bytes, marker included.
+        keep_tail: Keep the end (where a traceback carries its assertion) instead of the start.
+
+    Returns:
+        ``text`` unchanged when it fits, otherwise the kept part plus a truncation marker.
+    """
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    room = limit - _size(_TRUNCATED)
+    if keep_tail:
+        return f"{_TRUNCATED}\n{raw[-room:].decode('utf-8', errors='ignore')}"
+    return f"{raw[:room].decode('utf-8', errors='ignore')}\n{_TRUNCATED}"
+
+
+def _render_failures(failures: Sequence[Failure], budget: int) -> list[str]:
+    """Render failures within ``budget`` bytes: every node id first, then as many excerpts as fit.
+
+    When not everything fits, failures already red at the baseline go last, and a closing line
+    counts what was left out.
+    """
+    titles = [f"- `{failure.verdict}` `{failure.runner}` `{failure.nodeid}`" for failure in failures]
+    blocks = [f"\n```text\n{failure.excerpt}\n```" if failure.excerpt else "" for failure in failures]
+    if sum(_size(title) + (_size(block) if block else 0) for title, block in zip(titles, blocks)) <= budget:
+        return [part for title, block in zip(titles, blocks) for part in (title, block) if part]
+
+    order = sorted(range(len(failures)), key=lambda index: failures[index].verdict == "baseline_red")
+    remaining = budget - 200  # room for the closing line
+    listed: list[int] = []
+    for index in order:
+        if _size(titles[index]) > remaining:
+            break
+        remaining -= _size(titles[index])
+        listed.append(index)
+
+    lines: list[str] = []
+    without_excerpt = 0
+    for index in listed:
+        lines.append(titles[index])
+        if not blocks[index]:
+            continue
+        excerpt = _clip(failures[index].excerpt, _PROMPT_EXCERPT_MAX_BYTES, keep_tail=True)
+        block = f"\n```text\n{excerpt}\n```"
+        if _size(block) > remaining:
+            without_excerpt += 1
+            continue
+        remaining -= _size(block)
+        lines.append(block)
+    lines.append(
+        f"\n{_TRUNCATED} {len(failures)} failures in total: {len(failures) - len(listed)} not listed, "
+        f"{without_excerpt} listed without their excerpt. The evidence files have the full output."
+    )
+    return lines
+
+
 def render_for_prompt(verdict: ValidationVerdict) -> str:
-    """Render a deterministic markdown verdict block for a repair prompt."""
+    """Render a deterministic markdown verdict block for a repair prompt.
+
+    Args:
+        verdict: The verdict to render.
+
+    Returns:
+        The markdown block, at most ``PROMPT_MAX_BYTES`` UTF-8 bytes long.
+    """
     lines = [
         "## Validation verdict",
         "",
@@ -292,14 +372,15 @@ def render_for_prompt(verdict: ValidationVerdict) -> str:
     else:
         lines.append("- none")
 
+    tail: list[str] = []
+    if verdict.notes:
+        notes = _clip("\n".join(f"- {note}" for note in verdict.notes), _PROMPT_NOTES_MAX_BYTES)
+        tail.extend(("", "### Notes", notes))
+    if verdict.evidence:
+        tail.extend(("", "### Evidence", *(f"- `{path}`" for path in verdict.evidence)))
+
     if verdict.failures:
         lines.extend(("", "### Failures"))
-        for failure in verdict.failures:
-            lines.append(f"- `{failure.verdict}` `{failure.runner}` `{failure.nodeid}`")
-            if failure.excerpt:
-                lines.extend(("", "```text", failure.excerpt, "```"))
-    if verdict.notes:
-        lines.extend(("", "### Notes", *(f"- {note}" for note in verdict.notes)))
-    if verdict.evidence:
-        lines.extend(("", "### Evidence", *(f"- `{path}`" for path in verdict.evidence)))
-    return "\n".join(lines)
+        budget = PROMPT_MAX_BYTES - sum(_size(line) for line in (*lines, *tail))
+        lines.extend(_render_failures(verdict.failures, budget))
+    return _clip("\n".join((*lines, *tail)), PROMPT_MAX_BYTES)

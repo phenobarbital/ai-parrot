@@ -1229,3 +1229,54 @@ class TestCodexStrictOutputSchema:
 
         failed = [e for e in _published_events(dispatcher) if e["kind"] == "dispatch.failed"]
         assert failed[-1]["payload"]["codex_error"] == api_error
+
+
+def _stub_codex(tmp_path: Path, body: str) -> str:
+    """Write an executable standing in for the codex CLI and return its path."""
+    stub = tmp_path / "codex-stub"
+    stub.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n{body}", encoding="utf-8")
+    stub.chmod(0o755)
+    return str(stub)
+
+
+class TestPromptOverStdin:
+    """issue:012e76421277: a large brief must reach codex without touching argv."""
+
+    @pytest.mark.asyncio
+    async def test_prompt_larger_than_one_argv_element_is_delivered(self, dispatcher, brief, tmp_path):
+        received = tmp_path / "received.txt"
+        dispatcher.codex_bin = _stub_codex(
+            tmp_path,
+            "prompt = sys.stdin.buffer.read()\n"
+            f"Path({str(received)!r}).write_bytes(prompt)\n"
+            f"Path(sys.argv[sys.argv.index('-o') + 1]).write_text({_development_payload()!r})\n",
+        )
+        excerpt = "ñ" * 200_000 + "END-OF-EXCERPT"
+
+        result = await dispatcher.dispatch(
+            brief=brief.model_copy(update={"log_excerpts": [excerpt]}),
+            profile=CodexCodeDispatchProfile(timeout_seconds=60),
+            output_model=DevelopmentOutput,
+            run_id="r1",
+            node_id="development",
+            cwd=str(tmp_path),
+        )
+
+        assert result.files_changed == ["app.py"]
+        prompt = received.read_text(encoding="utf-8")
+        assert len(prompt.encode("utf-8")) > 128 * 1024
+        assert "END-OF-EXCERPT" in prompt
+
+    @pytest.mark.asyncio
+    async def test_child_that_exits_without_reading_reports_its_own_error(self, dispatcher, brief, tmp_path):
+        dispatcher.codex_bin = _stub_codex(tmp_path, "sys.stderr.write('not logged in')\nsys.exit(7)\n")
+
+        with pytest.raises(DispatchExecutionError, match="exit code 7: not logged in"):
+            await dispatcher.dispatch(
+                brief=brief.model_copy(update={"log_excerpts": ["x" * 2_000_000]}),
+                profile=CodexCodeDispatchProfile(timeout_seconds=60),
+                output_model=DevelopmentOutput,
+                run_id="r1",
+                node_id="development",
+                cwd=str(tmp_path),
+            )
