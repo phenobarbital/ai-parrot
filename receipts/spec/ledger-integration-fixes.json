@@ -1,6 +1,7 @@
 {
   "claim_id": "532ebc78f274e913ecadf789",
   "identity": "ledger-integration-fixes",
+  "key": "NAV-11124",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
