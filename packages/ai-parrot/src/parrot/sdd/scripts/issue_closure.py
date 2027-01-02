@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 from contextlib import AsyncExitStack
 from collections.abc import Callable
@@ -671,7 +672,7 @@ async def _retry_pass(
             continue
         try:
             receipts.append(await confirm_closure(repo_root=root, operation_id=pending_id))
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, sqlite3.Error) as exc:
             _LOGGER.warning("Closure retry failed for %s", pending_id, exc_info=True)
             failures.append((pending_id, exc))
     return receipts, failures
