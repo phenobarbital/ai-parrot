@@ -64,11 +64,11 @@ cannot be read has `phase: "error"` and the reason in `error`.
 | `prepared`, `pending_merge`, `confirmed`, `applied`, `pending_delivery` | In progress, waiting for the PR, the merge or delivery. Retry after integration. | 4 |
 | `blocked` | Refused by a guard. Review it before any retry. | 3 |
 | `error` from a failed retry | Decided by the error text. `conflict`, `stale`, `ambiguous`, `contradictory` or `already_terminal` gives 3. `busy`, `locked`, `pending`, `transient`, `network`, `lock`, `retry`, `incomplete`, `timed out`, `temporarily unavailable` or a timeout gives 4. Any other error gives 2. | 2, 3 or 4 |
-| `error` for an unreadable record | The operation file is corrupt. Retry never reads it; see Unreadable records. | 3 |
+| `error` for an unreadable record | The operation record is corrupt. The row also has `error_code: "unreadable_record"`, and a record whose file name holds no operation ID is listed under its path, for example `operations/<file>`. Retry never reads it; see Unreadable records. | 3 |
 
 The command exit code is aggregated from the rows. It is 3 when any row is 3. Otherwise it is 4 when any row is 4.
-Otherwise it is 2 only when every row is 2, and in every other case, including no rows, it is 0. An invalid row
-next to complete rows therefore still exits 0, so read each row's `error`. The `status` field follows the exit code:
+Otherwise it is 2 when any row is 2, and in every other case, including no rows, it is 0. An invalid row
+next to complete rows therefore exits 2; read each row's `error`. The `status` field follows the exit code:
 `complete`, `invalid`, `conflict` or `pending`. `--dry-run` reports `would-retry` and exits 0 without changing anything.
 
 ### Unreadable records
@@ -76,6 +76,10 @@ next to complete rows therefore still exits 0, so read each row's `error`. The `
 A closure record that cannot be parsed or validated is isolated, never repaired. `status`, `audit-claims` and `retry`
 list each one under `unreadable`, keyed by its path under `<ledger-dir>/closure/`, for example `operations/<file>`
 or `claims/<file>`. Readable records stay available.
+
+The scan reads at most 10,000 claim binding entries in total. Beyond that it stops reading claim bindings and adds
+the key `limit:claims` to `unreadable`. That key is not a path and names no record: the bindings it did not read
+are not reported as unreadable.
 
 - `status` exits 4 while any record is unreadable.
 - `retry` reports an unreadable operation with exit 3 and does not retry it.
@@ -94,6 +98,7 @@ parrot sdd closeout resolve-issues --action quarantine --root "$MAIN_ROOT" --ent
 
 - `--entry` must be an exact key from `unreadable`. A readable or unknown entry is refused with exit 2. The reason
   follows the release reason rules: nonempty, trimmed, at most 4096 characters.
+- The key `limit:claims` is refused with exit 2, also under `--dry-run`: it names no record to move.
 - The move runs on the host only. A sandboxed run without `--dry-run` is refused with exit 2.
 - The record moves to `<ledger-dir>/closure/quarantine/<UTC timestamp>-<uuid>-<name>/`. The directory keeps the
   original file name and holds a `note.json` with the entry, the reason and the time. Success exits 0 with
