@@ -250,8 +250,13 @@ def test_failing_node_adds_no_runner_error_note() -> None:
     assert not any("runner error" in note for note in verdict.notes)
 
 
-def _mass_failure(count: int, *, line: str = "E   OSError: connection refused ñ") -> RunReport:
-    nodes = tuple((f"packages/ai-parrot/tests/test_db.py::test_case_{number}", "error") for number in range(count))
+def _mass_failure(
+    count: int, *, line: str = "E   OSError: connection refused ñ"
+) -> RunReport:
+    nodes = tuple(
+        (f"packages/ai-parrot/tests/test_db.py::test_case_{number}", "error")
+        for number in range(count)
+    )
     return RunReport(
         "pytest",
         "ai-parrot",
@@ -270,7 +275,9 @@ def _mass_failure(count: int, *, line: str = "E   OSError: connection refused ñ
 
 def test_prompt_rendering_keeps_every_failure_when_it_fits() -> None:
     """A normal verdict is rendered whole, with no truncation marker."""
-    rendered = render_for_prompt(build_verdict(tier="task", reports=(_mass_failure(3),)))
+    rendered = render_for_prompt(
+        build_verdict(tier="task", reports=(_mass_failure(3),))
+    )
 
     assert rendered.count("```text") == 3
     assert "truncated" not in rendered
@@ -290,7 +297,9 @@ def test_prompt_rendering_bounds_a_mass_failure() -> None:
 
     assert len(rendered.encode("utf-8")) <= PROMPT_MAX_BYTES
     assert all(f"`{failure.nodeid}`" in rendered for failure in verdict.failures)
-    assert rendered.index("test_case_1`") < rendered.index("test_case_0`")  # baseline-red goes last
+    assert rendered.index("test_case_1`") < rendered.index(
+        "test_case_0`"
+    )  # baseline-red goes last
     assert "136 failures in total: 0 not listed" in rendered
     assert rendered.endswith("- `artifacts/logs/validation/00-pytest.xml`")
 
