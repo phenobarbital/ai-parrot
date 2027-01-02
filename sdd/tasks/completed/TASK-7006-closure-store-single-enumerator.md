@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1109 — Ledger Issue Closure Fixes
 **Spec**: `sdd/specs/scripts-issue-closure-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-7003
@@ -345,10 +345,14 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-7006
+- Feature: scripts-issue-closure-fixes
+- Implementation SHA: bca4dabf2c4047182c435f884b82d67b3c200452
+- Closed at (UTC): 2027-01-02T12:10:41+00:00
+- Fix commits: none
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 183s · Tokens: n/a |

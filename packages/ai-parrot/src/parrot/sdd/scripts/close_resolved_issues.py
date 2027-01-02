@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.test_scope.verdict import verdict_from_json
 from parrot.knowledge.wiki.ledger.closure_store import (
+    CLAIMS_LIMIT_ENTRY,
     ClosureScan,
     ClosureStore,
     _git,
@@ -929,7 +930,7 @@ def _claim_action(root: Path, args: argparse.Namespace) -> tuple[dict, int]:
 
 async def _retry_action(root: Path, args: argparse.Namespace) -> tuple[dict, int]:
     """Report every result and keep unreadable operations visible beside healthy ones."""
-    from parrot.sdd.scripts.issue_closure import _storage, _unreadable_operation_id, retry_report
+    from parrot.sdd.scripts.issue_closure import UNREADABLE_RECORD, _storage, retry_report
 
     _, directory, store = await asyncio.to_thread(_storage, root)
     if args.dry_run:
@@ -939,29 +940,17 @@ async def _retry_action(root: Path, args: argparse.Namespace) -> tuple[dict, int
             ids = [args.operation]
         return {"action": "retry", "status": "would-retry", "operations": ids, "unreadable": scan.unreadable}, 0
 
-    reports = await retry_report(repo_root=root, operation_id=args.operation)
-    # Retry rows carry error text. The scan identifies corrupt records independently of that text.
-    scan = await _scan_for_cli(store)
-    unreadable = {}
-    for entry, error in scan.unreadable.items():
-        if not entry.startswith("operations/"):
-            continue
-        key = _unreadable_operation_id(entry) or entry
-        if args.operation is None or args.operation == key:
-            unreadable[key] = error
-    by_operation = {row["operation_id"]: row for row in reports}
-    for key, error in unreadable.items():
-        by_operation[key] = {"operation_id": key, "phase": "error", "error": error}
-    rows = [by_operation[key] for key in sorted(by_operation)]
+    rows = await retry_report(repo_root=root, operation_id=args.operation)
     codes = set()
     for row in rows:
-        if row["operation_id"] in unreadable or row["phase"] == "blocked":
+        # The scan marks an unreadable record; its error text never decides the exit.
+        if row.get("error_code") == UNREADABLE_RECORD or row["phase"] == "blocked":
             codes.add(3)
         elif row["phase"] == "error":
             codes.add(_exception_report("retry", ValueError(str(row["error"])))[1])
         else:
             codes.add(4 if row["phase"] in _PENDING_PHASES else 0)
-    code = 3 if 3 in codes else 4 if 4 in codes else 2 if codes == {2} else 0
+    code = 3 if 3 in codes else 4 if 4 in codes else 2 if 2 in codes else 0
     status = {0: "complete", 2: "invalid", 3: "conflict", 4: "pending"}[code]
     return {"action": "retry", "status": status, "receipts": rows}, code
 
@@ -1042,7 +1031,7 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
         reason = _validate_reason(args.reason)
         _, _, store = _storage(args.root.resolve(strict=True))
         if args.dry_run:
-            if args.entry not in asyncio.run(store.scan()).unreadable:
+            if args.entry == CLAIMS_LIMIT_ENTRY or args.entry not in asyncio.run(store.scan()).unreadable:
                 return _invalid_cli_report(action, "unknown or readable closure entry")
             return {"action": action, "status": "would-quarantine", "entry": args.entry}, 0
         _host_only()

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 from contextlib import AsyncExitStack
 from collections.abc import Callable
@@ -55,6 +56,8 @@ _SHA = re.compile(r"[a-f0-9]{40}")
 _TERMINAL = {"complete", "blocked", "superseded"}
 _PREPARATION_VERIFIED = "Final Git history and evidence verified."
 _FETCH_TIMEOUT = 300
+#: ``error_code`` of a retry row whose record the store scan could not read.
+UNREADABLE_RECORD = "unreadable_record"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -634,6 +637,10 @@ async def supersede_closure(
     return await store.supersede(operation_id, reason=reason)
 
 
+class _UnreadableRecord(ValueError):
+    """A closure record that the store scan could not read."""
+
+
 def _unreadable_operation_id(entry: str) -> str | None:
     """Extract an operation ID from one unreadable closure-store entry."""
     match = re.fullmatch(r"operations/(?:([a-f0-9]{64})|\.([a-f0-9]{64})\.staging)", entry)
@@ -648,10 +655,11 @@ async def _retry_pass(
     root = await asyncio.to_thread(repo_root.resolve, strict=True)
     _, _, store = await asyncio.to_thread(_storage, root)
     snapshot = await store.scan()
+    # An entry whose name holds no operation ID keeps its store path as the key.
     unreadable = {
-        unreadable_id: reason
+        _unreadable_operation_id(entry) or entry: reason
         for entry, reason in snapshot.unreadable.items()
-        if (unreadable_id := _unreadable_operation_id(entry)) is not None
+        if entry.startswith("operations/")
     }
     if operation_id is not None:
         pending = [operation_id]
@@ -664,14 +672,14 @@ async def _retry_pass(
     failures: list[tuple[str, Exception]] = []
     for pending_id in pending:
         if pending_id in unreadable:
-            failures.append((pending_id, ValueError(unreadable[pending_id])))
+            failures.append((pending_id, _UnreadableRecord(unreadable[pending_id])))
             continue
         if pending_id not in snapshot.operations:
             failures.append((pending_id, ValueError(f"closure operation {pending_id} is unreadable or missing")))
             continue
         try:
             receipts.append(await confirm_closure(repo_root=root, operation_id=pending_id))
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, sqlite3.Error) as exc:
             _LOGGER.warning("Closure retry failed for %s", pending_id, exc_info=True)
             failures.append((pending_id, exc))
     return receipts, failures
@@ -681,10 +689,16 @@ async def retry_report(*, repo_root: Path, operation_id: str | None = None) -> l
     """Retry each pending operation once and return one row for every one of them.
 
     A row holds the receipt fields, or ``operation_id``, ``phase`` ``"error"`` and ``error`` for a failure.
+    The row of a record the store could not read also has ``error_code`` ``"unreadable_record"``; when its
+    name holds no operation ID, ``operation_id`` is its path inside the closure store.
     """
     receipts, failures = await _retry_pass(repo_root=repo_root, operation_id=operation_id)
     rows = [receipt.model_dump(mode="json") for receipt in receipts]
-    rows.extend({"operation_id": failed_id, "phase": "error", "error": str(error)} for failed_id, error in failures)
+    for failed_id, error in failures:
+        row: dict[str, object] = {"operation_id": failed_id, "phase": "error", "error": str(error)}
+        if isinstance(error, _UnreadableRecord):
+            row["error_code"] = UNREADABLE_RECORD
+        rows.append(row)
     return sorted(rows, key=lambda row: str(row["operation_id"]))
 
 
