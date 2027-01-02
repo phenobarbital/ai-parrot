@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -969,3 +970,28 @@ def test_binding_that_could_not_be_read_back_is_refused(
     with pytest.raises(ValueError, match="claimed issue" if problem == "open" else "size limit"):
         asyncio.run(issue_claims.bind_claim(repo_root=case.repo, binding=binding))
     assert (path.read_bytes() if path.exists() else None) == original
+
+
+@pytest.mark.asyncio
+async def test_retry_pass_survives_a_sqlite_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """issue:f7691ad40028: a database error on one operation leaves the other rows in the report."""
+    case = await _case(tmp_path, monkeypatch)
+    first = await case.prepare()
+    index = json.loads(case.index_path.read_text(encoding="utf-8"))
+    index["issue_resolutions"][case.issue]["reason"] = "A distinct retry operation"
+    case.index_path.write_text(json.dumps(index), encoding="utf-8")
+    second = await case.prepare()
+    original_confirm = issue_closure.confirm_closure
+
+    async def fail_one(*, operation_id: str, **kwargs: object) -> ClosureReceipt:
+        """Raise a database error for the first operation only."""
+        if operation_id == first.operation_id:
+            raise sqlite3.OperationalError("disk I/O error")
+        return await original_confirm(operation_id=operation_id, **kwargs)
+
+    monkeypatch.setattr(issue_closure, "confirm_closure", fail_one)
+    rows = {row["operation_id"]: row for row in await retry_report(repo_root=case.repo)}
+    assert rows[first.operation_id] == {"operation_id": first.operation_id, "phase": "error", "error": "disk I/O error"}
+    assert rows[second.operation_id]["phase"] == "pending_merge"
+    with pytest.raises(sqlite3.OperationalError):
+        await retry_closures(repo_root=case.repo)
