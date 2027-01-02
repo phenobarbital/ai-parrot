@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2027-01-01T02:13:00+00:00",
-  "completed_at": null,
+  "completed_at": "2027-01-02T11:26:15+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -48,7 +48,7 @@
       "feature_id": "FEAT-1111",
       "feature": "scripts-issue-claims-fixes-2",
       "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -61,9 +61,10 @@
       "parallel": true,
       "parallelism_notes": "No dependencies; introduces UnboundClaimError and the claimed_unbound CLI report in issue_claims.py and close_resolved_issues.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7027-unbound-claim-error-and-cli-reporting.md"
+      "started_at": "2027-01-01T02:33:13+00:00",
+      "completed_at": "2027-01-01T02:39:06+00:00",
+      "file": "sdd/tasks/completed/TASK-7027-unbound-claim-error-and-cli-reporting.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7028",
@@ -72,7 +73,7 @@
       "feature_id": "FEAT-1111",
       "feature": "scripts-issue-claims-fixes-2",
       "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -84,9 +85,10 @@
       "parallel": true,
       "parallelism_notes": "Documents the claimed_unbound status and revision field added by TASK-7027 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7028-workflow-twins-unbound-claim-guidance.md"
+      "started_at": "2027-01-01T02:33:13+00:00",
+      "completed_at": "2027-01-01T04:17:41+00:00",
+      "file": "sdd/tasks/completed/TASK-7028-workflow-twins-unbound-claim-guidance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7029",
@@ -95,7 +97,7 @@
       "feature_id": "FEAT-1111",
       "feature": "scripts-issue-claims-fixes-2",
       "spec": "sdd/specs/scripts-issue-claims-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -107,9 +109,50 @@
       "parallel": true,
       "parallelism_notes": "Documents the claimed_unbound CLI contract implemented in TASK-7027 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py) in wiki/sdd-tooling/sdd/delegated-fix-lane.md.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7029-documentation-delegated-fix-lane.md"
+      "started_at": "2027-01-01T02:33:13+00:00",
+      "completed_at": "2027-01-01T02:42:33+00:00",
+      "file": "sdd/tasks/completed/TASK-7029-documentation-delegated-fix-lane.md",
+      "verification": "verified"
     }
-  ]
+  ],
+  "issue_resolutions": {
+    "issue:67c78430847b": {
+      "issue_id": "issue:67c78430847b",
+      "outcome": "resolved",
+      "reason": "The claim action now reports a claimed-but-unbound outcome as status claimed_unbound with the revision and exit 3, and the sdd-fix and sdd-brief twins and the wiki say the issue may remain claimed. Review approved with no Critical or code-level Important finding; one wheel-only test is still deferred to the host.",
+      "task_ids": [
+        "TASK-7027",
+        "TASK-7028",
+        "TASK-7029"
+      ],
+      "commit_shas": [
+        "034c8a5b6ed317ee6c1fa70c2e64e84eb7398279",
+        "0408bb3a0e637390892e86a5734939550bc71dac",
+        "2b95240b855c8a3b8797ae5c9767e6d1e1563243",
+        "60738c13653b085034ccc762cad537e9267ac54a",
+        "79362b4aec631c04d3f6dc35b6fc757c77d80474",
+        "12b8c341055182e2b8a2f60f4c06c5e18b63767d"
+      ],
+      "resolution_files": [
+        ".agent/workflows/sdd-brief.md",
+        ".agent/workflows/sdd-fix.md",
+        ".agents/skills/sdd-brief/SKILL.md",
+        ".agents/skills/sdd-fix/SKILL.md",
+        ".claude/commands/sdd-brief.md",
+        ".claude/commands/sdd-fix.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-brief.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-brief/SKILL.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-brief.md",
+        "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md",
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_claims.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py",
+        "packages/ai-parrot/tests/sdd/test_issue_claims.py",
+        "packages/ai-parrot/tests/sdd/test_issue_closure_workflows.py",
+        "wiki/sdd-tooling/sdd/delegated-fix-lane.md"
+      ]
+    }
+  }
 }

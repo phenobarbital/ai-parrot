@@ -93,6 +93,10 @@ The binding file must not exist yet. The action claims only an open issue, and a
 holds no usable claim: report its output. Claiming runs on the host only. Later transitions edit the phase in the
 saved binding and use `--action bind-claim`; never use `bind-claim` to create a first binding.
 
+Exit `3` with `status: "claimed_unbound"` means the ledger claim succeeded but its first binding was not saved, so the
+issue may remain claimed and unbound at the returned `revision`. Do not assume it stayed open: report the issue and
+`revision` for operator recovery (`--action audit-claims --root <root>`).
+
 **Voluntary withdrawal.** Every abort after the claim and before delegation (including step 8 onwards and *Cancel*)
 withdraws it, and only the running supervisor bound above may do so:
 

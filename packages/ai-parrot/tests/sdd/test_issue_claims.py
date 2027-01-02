@@ -221,6 +221,51 @@ async def test_claim_and_bind_records_the_caller(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("revision_known", [True, False], ids=["write-failure", "read-and-history-failure"])
+async def test_claim_and_bind_raises_unbound_claim_error_with_revision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, revision_known: bool
+) -> None:
+    """Expose the post-claim failure and the revision when it can be read."""
+    monkeypatch.setattr(issue_claims, "in_sandbox", lambda: False)
+    service = issue_claims.LedgerService.from_root(tmp_path)
+    issue = await service.open_issue("synthetic claim", "body", discovered_from="spec:FEAT-10", actor=ACTOR)
+    _, _, store = issue_claims._storage(tmp_path)
+
+    def fail_write(*_args: object) -> None:
+        """Fail after the claim expectation has been read."""
+        raise OSError("binding write failed")
+
+    async def fail_read(*_args: object) -> None:
+        """Make the claim revision unavailable through either read path."""
+        raise OSError("ledger read failed")
+
+    with monkeypatch.context() as patch:
+        if revision_known:
+            patch.setattr(type(store), "_write_binding", fail_write)
+        else:
+            patch.setattr(issue_claims.LedgerService, "issue_expectation", fail_read)
+            patch.setattr(issue_claims.LedgerService, "issue_history", fail_read)
+        with pytest.raises(issue_claims.UnboundClaimError) as error:
+            await issue_claims.claim_and_bind(
+                repo_root=tmp_path, issue_id=issue, actor=ACTOR, execution_key="FEAT-10", supervisor_pid=os.getpid()
+            )
+
+    expectation = await service.issue_expectation(issue)
+    revision = expectation.lifecycle_event_id if revision_known else None
+    detail = "binding write failed" if revision_known else "ledger read failed"
+    assert expectation.status == "claimed"
+    assert expectation.claimed_by == ACTOR
+    assert not store._claim_path(issue, expectation.lifecycle_event_id).exists()
+    assert isinstance(error.value, RuntimeError)
+    assert error.value.issue_id == issue
+    assert error.value.revision == revision
+    assert error.value.detail == detail
+    assert str(error.value) == (
+        f"claim conflict: claim {issue} exists but is unbound (revision {revision or 'unknown'}): {detail}"
+    )
+
+
+@pytest.mark.asyncio
 async def test_foreign_supervisor_claims_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A positively live child PID does not authorize a claim by its parent."""
     monkeypatch.setattr(issue_claims, "in_sandbox", lambda: False)

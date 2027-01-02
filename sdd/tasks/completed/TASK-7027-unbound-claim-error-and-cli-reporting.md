@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1111 — Unbound Claim Conflict Reporting
 **Spec**: `sdd/specs/scripts-issue-claims-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -245,4 +245,14 @@ See the blueprint blocks above for `test_issue_claims.py` and `test_close_resolv
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-7027
+- Feature: scripts-issue-claims-fixes-2
+- Implementation SHA: 1a716d7308cf73a8d2a0ce7b862f196567e002ee
+- Closed at (UTC): 2027-01-01T02:39:06+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 197s · Tokens: n/a |

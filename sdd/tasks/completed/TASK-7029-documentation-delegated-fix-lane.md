@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1111 — Unbound Claim Conflict Reporting
 **Spec**: `sdd/specs/scripts-issue-claims-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-7027
@@ -135,4 +135,14 @@ No test code. `parrot sdd techwiki check` is the validation command.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-7029
+- Feature: scripts-issue-claims-fixes-2
+- Implementation SHA: 60738c13653b085034ccc762cad537e9267ac54a
+- Closed at (UTC): 2027-01-01T02:42:33+00:00
+- Fix commits: 60738c13653b085034ccc762cad537e9267ac54a
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 40s · Tokens: 74086 total |

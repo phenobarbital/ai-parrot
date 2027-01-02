@@ -49,6 +49,7 @@ LANE_TOKENS: dict[str, tuple[str, ...]] = {
         "--owner-binding",
         "handoff_pending",
         "tmux ls",
+        "claimed_unbound",
     ),
     "brief": (
         "--action claim",
@@ -56,6 +57,7 @@ LANE_TOKENS: dict[str, tuple[str, ...]] = {
         "--action record-resolution",
         "--action release-claim",
         "--owner-binding",
+        "claimed_unbound",
     ),
 }
 #: Gates that existed before FEAT-1031 and must survive it.
