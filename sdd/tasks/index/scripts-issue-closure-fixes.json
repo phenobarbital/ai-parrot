@@ -138,7 +138,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -152,8 +152,9 @@
       "parallelism_notes": "Serialized after TASK-7004: both append to tests/sdd/test_issue_closure.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7007-closure-ownership-regression.md"
+      "completed_at": "2027-01-02T12:10:44+00:00",
+      "file": "sdd/tasks/completed/TASK-7007-closure-ownership-regression.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7008",
