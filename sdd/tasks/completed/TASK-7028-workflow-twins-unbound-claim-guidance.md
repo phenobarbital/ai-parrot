@@ -218,6 +218,7 @@ Covers: AC4
 - `pytest tests/sdd/test_ledger_workflow_twins.py -q`
 - `pytest tests/sdd/test_sdd_fix_docs.py -q`
 - `pytest tests/sdd_scripts/test_sdd_brief_command_contract.py -q`
+- `pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py -q`
 
 ---
 
