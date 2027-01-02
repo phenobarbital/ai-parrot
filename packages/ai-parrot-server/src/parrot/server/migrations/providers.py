@@ -34,7 +34,14 @@ def metric_definitions_set() -> MigrationSet:
 
 
 def data_catalog_set() -> MigrationSet:
-    """Own navigator.data_catalog only."""
+    """Own the data catalog migration set with its historical identity.
+
+    The name, resource directory and ``tables`` tuple are stable identities recorded in the
+    migration ledger, so they stay exactly as they were for databases already stamped at 001.
+    Migration 002 (``002_agent_query_slugs.sql``) introduces the agent-private relation
+    ``navigator.agent_catalog_query_slugs`` in the same versioned resource directory. It is not
+    listed in ``tables``, so the recorded target identity of 001 remains unchanged.
+    """
     return MigrationSet(
         name="data_catalog",
         package="parrot.server.migrations",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6759, TASK-6762
@@ -39,6 +39,22 @@ pytest, aiohttp.test_utils.TestClient/TestServer and navigator_auth.abac.policie
 - `packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py:23` — `async def test_migration_set_baseline() -> None:`
 - `packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py:250` — `async def test_datacatalog_handler_crud(caplog: pytest.LogCaptureFixture) -> None:`
 - `packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py:1010` — `async def test_session_catalog_from_data_catalog(monkeypatch: pytest.MonkeyPatch) -> None:`
+
+### Facts verified during orchestration (merged code)
+
+- Handler `parrot.handlers.agent_catalog.AgentCatalogHandler.patch` wraps `_admit(audit)`; the route is
+  registered in `BotManager.setup`. Every outcome logs one `Agent catalog attach outcome=...` line.
+- A policy decision grants only when `allowed is True` **and** `matched_policy` is set; an evaluator engine error
+  is 503. Tenant-store sources are authorized as `source:query_slug:<tenant>:<slug>`, public ones as `...:public:...`.
+  The write permission and storage both use the route `{agent_id}`.
+- One eligible shared catalog entry is reused (its `entry_id` is stored); two are 409 `ambiguous_entry`; a
+  catalogued but ineligible source is never re-added as private. Private descriptors must satisfy the agent grant
+  (names excluded) and caller clearance, else 404 `source_unavailable`.
+- Session reader: `UserObjectsHandler._configure_catalog_dataset_manager`; guarded entries return `None` from
+  `get_dataset_entry`; only names in `_catalog_applied` are guarded.
+- PostgreSQL cases: use only a disposable server given by an explicit test variable (`PARROT_TEST_PG_DSN`) and
+  skip with that reason when it is unset or unreachable. Never read DSNs or credentials from navconfig/env files.
+- A test that exposes a product defect is reported, not adapted: change no source file.
 
 ### Does NOT Exist
 
@@ -108,4 +124,18 @@ Exercise real aiohttp routing, policy evaluation, PostgreSQL transactions and ef
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6763
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: ba4aa2258e87970f38ff13d5e41eaa9969df0ad6
+- Closed at (UTC): 2026-12-23T01:52:55+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | PostgreSQL migration, atomicity and concurrency case :: command=pytest packages/ai-parrot-server/tests/handlers/test_agent_catalog_query_slugs.py :: prerequisite=disposable PostgreSQL via PARROT_TEST_PG_DSN |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (two gpt-5.6-luna attempts failed validation) · Duration: 1120s · Tokens: n/a |
+
+Host verification (/sdd-done, 2026-12-23): the deferred PostgreSQL check ran on the host at dd1e6b6c92 against the local dev database (PARROT_TEST_PG_DSN = querysource default_dsn), after applying data_catalog/002_agent_query_slugs.sql. test_agent_catalog_query_slugs.py: 3 passed, 0 skipped.

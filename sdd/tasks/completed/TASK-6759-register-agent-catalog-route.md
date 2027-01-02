@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6758
@@ -94,4 +94,15 @@ Register the dedicated view beside the existing AgentTalk routes. Verify the beh
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6759
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: cf35b0ab04591b896539eb7f107fd9bd940b2155
+- Closed at (UTC): 2026-12-23T01:30:03+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 76s · Tokens: 74790 |

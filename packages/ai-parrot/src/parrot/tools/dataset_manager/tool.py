@@ -284,6 +284,17 @@ class _SemanticScope:
 _semantic_scope: ContextVar[Optional[_SemanticScope]] = ContextVar("dataset_semantic_scope", default=None)
 
 
+class _AssociationScope:
+    """One operation's freshly authorized associated dataset entries."""
+
+    def __init__(self) -> None:
+        self.active = True
+        self.entries: set[int] = set()
+
+
+_association_scope: ContextVar[Optional[_AssociationScope]] = ContextVar("dataset_association_scope", default=None)
+
+
 class DatasetEntry:
     """Lifecycle wrapper around a DataSource.
 
@@ -359,6 +370,10 @@ class DatasetEntry:
         self._frame_slots: "OrderedDict[str, tuple[Optional[pd.DataFrame], Optional[Dict[str, str]]]]" = OrderedDict()
         # Last published slot per subject of a catalog-bound entry, to undo a superseded fetch's write.
         self._semantic_published: Dict[str, tuple[Optional[pd.DataFrame], Optional[Dict[str, str]]]] = {}
+        # Server-only association provenance. The opaque binding identifies the association,
+        # current reader and destination; the checker must reauthorize that exact binding.
+        self._association_binding: Any = None
+        self._association_checker: Optional[Callable[[Any], Awaitable[bool]]] = None
         self._df = df  # pre-load when df provided directly (routes through the property)
         self._column_types = None
         if df is not None:
@@ -386,6 +401,17 @@ class DatasetEntry:
         if getattr(getattr(self, "source", None), "_binding", None) is None:
             return False
         scope = _semantic_scope.get()
+        return scope is None or not scope.active or id(self) not in scope.entries
+
+    def _association_guarded(self) -> bool:
+        """Return whether trusted session reconciliation bound a current-reader check."""
+        return self._association_binding is not None and self._association_checker is not None
+
+    def _association_hidden(self) -> bool:
+        """Return whether an associated frame is outside its freshly authorized operation."""
+        if not self._association_guarded():
+            return False
+        scope = _association_scope.get()
         return scope is None or not scope.active or id(self) not in scope.entries
 
     # ─────────────────────────────────────────────────────────────
@@ -443,6 +469,8 @@ class DatasetEntry:
         A refresh-bound entry resolves the refresh service's process snapshot instead.
         A catalog-bound semantic frame is visible only inside a validated operation.
         """
+        if self._association_hidden():
+            return None
         if self._refresh_bound() is not None:
             snapshot = self._bound_snapshot()
             return None if snapshot is None else snapshot.frame
@@ -618,6 +646,8 @@ class DatasetEntry:
     @property
     def loaded(self) -> bool:
         """True if data has been materialized into memory."""
+        if self._association_hidden():
+            return False
         return self._df is not None
 
     @property
@@ -665,6 +695,8 @@ class DatasetEntry:
     @property
     def df(self) -> Optional[pd.DataFrame]:
         """Backward-compat: return the loaded DataFrame (same as _df)."""
+        if self._association_hidden():
+            return None
         return self._df
 
     @df.setter
@@ -3680,7 +3712,7 @@ class DatasetManager(AbstractToolkit):
         """
         from .sources.query_slug import QuerySlugSource
 
-        if entry is None or entry.protected or entry._refresh_bound() is not None:
+        if entry is None or entry.protected or entry._association_guarded() or entry._refresh_bound() is not None:
             return None
         source = getattr(entry, "source", None)
         source = getattr(source, "_inner", source)  # look through the data-plane guard wrapper
@@ -3967,6 +3999,81 @@ class DatasetManager(AbstractToolkit):
         if isinstance(source, QuerySlugSource):
             source.tenant = metadata.get("catalog_source_tenant")
             source.require_filterable = bool(metadata.get("catalog_filtered"))
+
+    def bind_associated_dataset(
+        self,
+        name: str,
+        binding: Any,
+        checker: Callable[[Any], Awaitable[bool]],
+    ) -> None:
+        """Bind a server-created association and its request-local reader check.
+
+        The binding is opaque to the dataset layer. It must identify the association,
+        reader and destination, and the checker must authorize that exact value. This
+        method is for trusted session reconciliation; descriptor metadata is never used
+        to infer an association.
+
+        Args:
+            name: Registered protected dataset name.
+            binding: Opaque, non-null server-created association identity.
+            checker: Async callback returning exactly ``True`` while the binding remains allowed.
+
+        Raises:
+            ValueError: If the entry or trusted binding contract is invalid.
+        """
+        entry = self._datasets.get(name)
+        if entry is None or not entry.protected:
+            raise ValueError(f"Associated dataset '{name}' must be a registered protected entry")
+        if binding is None or not callable(checker):
+            raise ValueError("Associated dataset binding and checker are required")
+        changed = entry._association_binding != binding
+        if changed:
+            entry.evict()
+            self._snapshot_seeds.pop(name, None)
+        entry._association_binding = binding
+        entry._association_checker = checker
+
+    async def _revalidate_associated_entries(self) -> None:
+        """Authorize guarded entries for the active operation and evict every denied frame."""
+        scope = _association_scope.get()
+        if scope is None or not scope.active:
+            return
+        for name, entry in list(self._datasets.items()):
+            if not entry._association_guarded():
+                continue
+            scope.entries.discard(id(entry))
+            try:
+                allowed = await entry._association_checker(entry._association_binding)
+            except Exception as exc:  # noqa: BLE001 - association checks fail closed
+                self.logger.warning("Associated dataset '%s' authorization failed (%s)", name, type(exc).__name__)
+                allowed = False
+            if allowed is not True:
+                entry.evict()
+                self._snapshot_seeds.pop(name, None)
+                continue
+            scope.entries.add(id(entry))
+
+    @contextlib.asynccontextmanager
+    async def _associated_operation(self) -> AsyncIterator[None]:
+        """Open one fresh association-authorization scope and expire it after the read."""
+        current = _association_scope.get()
+        if current is not None and current.active:
+            await self._revalidate_associated_entries()
+            yield
+            return
+        scope = _AssociationScope()
+        token = _association_scope.set(scope)
+        try:
+            await self._revalidate_associated_entries()
+            yield
+        finally:
+            scope.active = False
+            _association_scope.reset(token)
+
+    @staticmethod
+    def _association_entry_visible(entry: DatasetEntry) -> bool:
+        """Return whether an ordinary or freshly authorized associated entry may be read."""
+        return not entry._association_hidden()
 
     async def replay_datasources(self, datasources: Sequence[Any]) -> list[str]:
         """Register agent-level datasource descriptors (FEAT-593). Returns registered names.
@@ -4294,10 +4401,20 @@ class DatasetManager(AbstractToolkit):
         if not entry or not entry.query_slug:
             raise ValueError(f"No query slug for dataset '{name}'")
 
+        if entry._association_guarded() and _association_scope.get() is None:
+            async with self._associated_operation():
+                return await self._load_query(name)
+        if not self._association_entry_visible(entry):
+            raise RuntimeError(f"Associated dataset '{name}' is not available")
+
         if not self._query_loader:
             raise RuntimeError("Query loader not set")
 
         result = await self._query_loader([entry.query_slug])
+        await self._revalidate_associated_entries()
+        if not self._association_entry_visible(entry):
+            entry.evict()
+            raise RuntimeError(f"Associated dataset '{name}' is not available")
         if result and name in result:
             df = result[name]
         elif result:
@@ -4359,7 +4476,7 @@ class DatasetManager(AbstractToolkit):
         return {
             name: entry.df
             for name, entry in self._datasets.items()
-            if not entry._governed() and entry.is_active and entry.loaded
+            if not entry._governed() and not entry._association_guarded() and entry.is_active and entry.loaded
         }
 
     async def get_active_dataframes_lazy(self) -> Dict[str, pd.DataFrame]:
@@ -4368,9 +4485,13 @@ class DatasetManager(AbstractToolkit):
         A managed (refresh-bound) dataset contributes its process-snapshot frame when one exists and is never
         loaded through the legacy query loader.
         """
+        if _association_scope.get() is None and any(entry._association_guarded() for entry in self._datasets.values()):
+            async with self._associated_operation():
+                return await self.get_active_dataframes_lazy()
+
         result = {}
         for name, entry in self._datasets.items():
-            if entry._governed() or not entry.is_active:
+            if entry._governed() or not entry.is_active or not self._association_entry_visible(entry):
                 continue
             if entry._refresh_bound() is not None:
                 if entry.loaded:
@@ -4378,6 +4499,8 @@ class DatasetManager(AbstractToolkit):
                 continue
             if not entry.loaded and entry.query_slug:
                 await self._load_query(name)
+            if entry._association_guarded():
+                await self._revalidate_associated_entries()
             if entry.loaded:
                 result[name] = entry.df
         return result
@@ -4385,7 +4508,10 @@ class DatasetManager(AbstractToolkit):
     def get_dataset_entry(self, name: str) -> Optional[DatasetEntry]:
         """Get a dataset entry by name or alias."""
         resolved = self._resolve_name(name)
-        return self._datasets.get(resolved)
+        entry = self._datasets.get(resolved)
+        if entry is not None and entry._association_hidden():
+            return None
+        return entry
 
     def list_dataframes(self) -> Dict[str, Dict[str, Any]]:
         """
@@ -4830,6 +4956,7 @@ class DatasetManager(AbstractToolkit):
         pctx = kwargs.get("_permission_context")
         token = _pctx_var.set(pctx)
         self._close_semantic_scope()
+        self._close_association_scope()
         task = asyncio.current_task()
         if task is not None:
             if not hasattr(self, "_pctx_tokens"):
@@ -4843,6 +4970,10 @@ class DatasetManager(AbstractToolkit):
             # authorization boundary: never memoize or cache semantic authority across calls or boundaries.
             _semantic_scope.set(_SemanticScope())
             await self._revalidate_semantic_frames()
+
+        if any(entry._association_guarded() for entry in self._datasets.values()):
+            _association_scope.set(_AssociationScope())
+            await self._revalidate_associated_entries()
 
         if not self._policy_guard or not pctx:
             return
@@ -4877,15 +5008,24 @@ class DatasetManager(AbstractToolkit):
     def _close_semantic_scope() -> None:
         """Expire the tool call's validated scope (also one left open by a failed call).
 
-        By design (FEAT-1049, issue:b7577e64da63) the scope is closed on entry instead of restored with a ContextVar
-        reset token: ToolkitTool._execute skips _post_execute when the tool raises, so a scope can outlive its call,
-        and closing it here keeps a later call from inheriting it. The close fails closed (bound frames are hidden
-        without an active scope). Nested operations join through _semantic_operation, which keeps a token.
+        By design (FEAT-1049, issue:b7577e64da63) the scope is closed on entry (and again in _post_execute) instead of
+        restored with a ContextVar reset token: ToolkitTool._execute skips _post_execute when the tool raises, so a
+        scope can outlive its call, and closing it here keeps a later tool call from inheriting it. The close fails
+        closed (bound frames are hidden without an active scope). Nested operations join through
+        _semantic_operation, which resets the scope it opens with a token.
         """
         scope = _semantic_scope.get()
         if scope is not None:
             scope.active = False
             _semantic_scope.set(None)
+
+    @staticmethod
+    def _close_association_scope() -> None:
+        """Expire a tool call's association scope, including one left by a failed call."""
+        scope = _association_scope.get()
+        if scope is not None:
+            scope.active = False
+            _association_scope.set(None)
 
     async def _post_execute(self, tool_name: str, result: Any, /, **kwargs) -> Any:
         """Reset the ContextVar token after tool execution.
@@ -4906,6 +5046,7 @@ class DatasetManager(AbstractToolkit):
         import asyncio
 
         self._close_semantic_scope()
+        self._close_association_scope()
         task = asyncio.current_task()
         if task is not None and hasattr(self, "_pctx_tokens"):
             token = self._pctx_tokens.pop(id(task), None)
@@ -4931,10 +5072,14 @@ class DatasetManager(AbstractToolkit):
             List of dataset info dicts. Check 'loaded' field to know if data
             is already available in python_repl_pandas.
         """
+        if _association_scope.get() is None and any(entry._association_guarded() for entry in self._datasets.values()):
+            async with self._associated_operation():
+                return await self.list_datasets()
+
         alias_map = self._get_alias_map()
         result = []
         for name, entry in self._datasets.items():
-            if not self._semantic_name_visible(name):
+            if not self._semantic_name_visible(name) or not self._association_entry_visible(entry):
                 continue
             info = entry.to_info(alias=alias_map.get(name)).model_dump()
             alias = alias_map.get(name, "")
@@ -4995,6 +5140,13 @@ class DatasetManager(AbstractToolkit):
         if self._policy_guard and pctx and result:
             allowed_names: Set[str] = await self._policy_guard.filter_datasets(pctx, [r["name"] for r in result])
             result = [r for r in result if r["name"] in allowed_names]
+        if any(entry._association_guarded() for entry in self._datasets.values()):
+            await self._revalidate_associated_entries()
+            result = [
+                item
+                for item in result
+                if (entry := self._datasets.get(item["name"])) is not None and self._association_entry_visible(entry)
+            ]
         return result
 
     async def list_available(self) -> List[Dict[str, Any]]:
@@ -5007,14 +5159,27 @@ class DatasetManager(AbstractToolkit):
 
         Active datasets are available for analysis in python_repl_pandas.
         """
+        if _association_scope.get() is None and any(entry._association_guarded() for entry in self._datasets.values()):
+            async with self._associated_operation():
+                return await self.get_active()
+
         names = [
-            name for name, entry in self._datasets.items() if entry.is_active and self._semantic_name_visible(name)
+            name
+            for name, entry in self._datasets.items()
+            if entry.is_active and self._semantic_name_visible(name) and self._association_entry_visible(entry)
         ]
         # PBAC: filter out denied datasets (drop-silent)
         pctx = self._get_current_pctx()
         if self._policy_guard and pctx and names:
             allowed: Set[str] = await self._policy_guard.filter_datasets(pctx, names)
             names = [n for n in names if n in allowed]
+        if any(entry._association_guarded() for entry in self._datasets.values()):
+            await self._revalidate_associated_entries()
+            names = [
+                name
+                for name in names
+                if (entry := self._datasets.get(name)) is not None and self._association_entry_visible(entry)
+            ]
         return names
 
     async def get_datasets_summary(self) -> str:
@@ -5043,7 +5208,7 @@ class DatasetManager(AbstractToolkit):
         """
         lines = []
         for name, entry in self._datasets.items():
-            if not entry.is_active or not self._semantic_name_visible(name):
+            if entry._association_guarded() or not entry.is_active or not self._semantic_name_visible(name):
                 continue
             desc = entry.description or "(no description)"
             lines.append(f"- **{name}**: {desc}")
@@ -5092,6 +5257,19 @@ class DatasetManager(AbstractToolkit):
             available = [item for item in self._datasets if self._semantic_name_visible(item)]
             return {"error": f"Dataset '{name}' not found. Available: {available}"}
 
+        if entry._association_guarded() and _association_scope.get() is None:
+            async with self._associated_operation():
+                return await self.get_metadata(
+                    name,
+                    include_eda=include_eda,
+                    include_samples=include_samples,
+                    include_column_stats=include_column_stats,
+                    include_metrics_guide=include_metrics_guide,
+                    column=column,
+                )
+        if not self._association_entry_visible(entry):
+            return {"error": f"Dataset '{name}' is not available."}
+
         bound = self._refresh_binding_of(entry)
         if bound is not None:
             # Load the newest published version first so frame, types and status describe one version.
@@ -5112,6 +5290,10 @@ class DatasetManager(AbstractToolkit):
                 notice = self._refresh_notice(status)
                 if notice:
                     response_or_result["refresh_notice"] = notice
+        if entry._association_guarded():
+            await self._revalidate_associated_entries()
+            if not self._association_entry_visible(entry):
+                return {"error": f"Dataset '{name}' is not available."}
         return response_or_result
 
     async def _get_metadata_for(
@@ -5339,8 +5521,9 @@ class DatasetManager(AbstractToolkit):
         Returns:
             DataFrame information including shape, columns, and sample rows
         """
-        async with self._semantic_operation():
-            return await self._get_dataframe(name)
+        async with self._associated_operation():
+            async with self._semantic_operation():
+                return await self._get_dataframe(name)
 
     async def _get_dataframe(self, name: str) -> Dict[str, Any]:
         """Read one dataset inside the caller's validated operation."""
@@ -5350,6 +5533,9 @@ class DatasetManager(AbstractToolkit):
         if not entry:
             available = list(self._datasets.keys())
             return {"error": f"Dataset '{name}' not found. Available: {available}"}
+
+        if not self._association_entry_visible(entry):
+            return {"error": f"Dataset '{name}' is not available."}
 
         if not entry.loaded:
             return {
@@ -5375,6 +5561,11 @@ class DatasetManager(AbstractToolkit):
         filtered_col_types = (
             {col: ct for col, ct in entry.column_types.items() if col in _visible_cols} if entry.column_types else None
         )
+
+        if entry._association_guarded():
+            await self._revalidate_associated_entries()
+            if not self._association_entry_visible(entry):
+                return {"error": f"Dataset '{name}' is not available."}
 
         return {
             "name": resolved_name,
@@ -5559,6 +5750,23 @@ class DatasetManager(AbstractToolkit):
                 "error": f"Dataset '{name}' not found.",
                 "available": list(self._datasets.keys()),
                 "hint": "Call list_datasets() to see all datasets.",
+            }
+
+        if entry._association_guarded() and _association_scope.get() is None:
+            async with self._associated_operation():
+                return await self.fetch_dataset(
+                    name,
+                    sql=sql,
+                    conditions=conditions,
+                    force_refresh=force_refresh,
+                )
+        if not self._association_entry_visible(entry):
+            return {
+                "status": "error",
+                "success": False,
+                "result": None,
+                "error": f"dataset_unavailable: the dataset '{resolved}' is not available.",
+                "error_code": "dataset_unavailable",
             }
 
         # FEAT-1027: managed (refresh-bound) datasets use their fixed recipe and the service's version store.
@@ -5941,8 +6149,32 @@ class DatasetManager(AbstractToolkit):
             given, the refresh status plus a stale/expired warning. A bound result that is no longer
             current yields an error envelope without rows.
         """
+        if entry._association_guarded():
+            await self._revalidate_associated_entries()
+            if not self._association_entry_visible(entry):
+                entry.evict()
+                return {
+                    "status": "error",
+                    "success": False,
+                    "result": None,
+                    "error": f"dataset_unavailable: the dataset '{resolved}' is not available.",
+                    "error_code": "dataset_unavailable",
+                }
+
         if getattr(entry.source, "_binding", None) is None:
-            return await self._build_fetch_result(resolved, entry, df, semantic_meta, refresh)
+            result = await self._build_fetch_result(resolved, entry, df, semantic_meta, refresh)
+            if entry._association_guarded():
+                await self._revalidate_associated_entries()
+                if not self._association_entry_visible(entry):
+                    entry.evict()
+                    return {
+                        "status": "error",
+                        "success": False,
+                        "result": None,
+                        "error": f"dataset_unavailable: the dataset '{resolved}' is not available.",
+                        "error_code": "dataset_unavailable",
+                    }
+            return result
 
         scope = _semantic_scope.get()
         captured = None if scope is None or not scope.active else scope.generations.get(resolved)
@@ -6325,10 +6557,12 @@ class DatasetManager(AbstractToolkit):
             return "No datasets registered."
 
         alias_map = self._get_alias_map()
+        # The guide is cached on the manager, so it never names an associated dataset (FEAT-1082):
+        # list_datasets enumerates those under a fresh authorization.
         active_entries = {
             name: entry
             for name, entry in self._datasets.items()
-            if entry.is_active and self._semantic_name_visible(name)
+            if entry.is_active and self._semantic_name_visible(name) and not entry._association_guarded()
         }
         if not active_entries and not self._file_entries:
             return "No active datasets."
@@ -6634,6 +6868,31 @@ class DatasetManager(AbstractToolkit):
     # ── Materialization ──────────────────────────────────────────
 
     async def materialize(
+        self,
+        name: str,
+        force_refresh: bool = False,
+        **params,
+    ) -> pd.DataFrame:
+        """Materialize a dataset, authorizing an associated one for this read (FEAT-1082).
+
+        See :meth:`_materialize_dataset` for the loading and caching rules.
+
+        Raises:
+            RuntimeError: If an associated dataset is no longer available to the current reader.
+        """
+        entry = self._datasets.get(self._resolve_name(name))
+        if entry is None or not entry._association_guarded():
+            return await self._materialize_dataset(name, force_refresh, **params)
+        async with self._associated_operation():
+            if self._association_entry_visible(entry):
+                frame = await self._materialize_dataset(name, force_refresh, **params)
+                await self._revalidate_associated_entries()
+                if self._association_entry_visible(entry):
+                    return frame
+                entry.evict()
+            raise RuntimeError(f"Associated dataset '{name}' is not available")
+
+    async def _materialize_dataset(
         self,
         name: str,
         force_refresh: bool = False,
@@ -6963,10 +7222,17 @@ class DatasetManager(AbstractToolkit):
                 f"Known filters: {sorted(self._filter_defs.keys())}"
             )
 
+        # FEAT-1082: associated frames are read under a fresh authorization, and values that may
+        # come from them are never cached, so a revoked reader gets none of them back.
+        guarded = any(entry._association_guarded() for entry in self._datasets.values())
+        if guarded and _association_scope.get() is None:
+            async with self._associated_operation():
+                return await self.get_filter_values(name, cardinality_cap=cardinality_cap)
+
         # Simple per-instance TTL-free cache to avoid repeated scans in a session.
         # Initialized in __init__ as self._filter_values_cache; invalidated via
         # clear_filter_values_cache().
-        cache: Dict[str, List[Any]] = self._filter_values_cache
+        cache: Dict[str, List[Any]] = {} if guarded else self._filter_values_cache
 
         if name in cache:
             self.logger.debug("get_filter_values: cache hit for filter '%s'.", name)
@@ -7070,12 +7336,14 @@ class DatasetManager(AbstractToolkit):
                 applicable = [
                     name
                     for name in self._datasets
-                    if self._semantic_name_visible(name) and self._try_get_spatial_profile(name) is not None
+                    if self._semantic_name_visible(name)
+                    and self._association_entry_visible(self._datasets[name])
+                    and self._try_get_spatial_profile(name) is not None
                 ]
             else:
                 applicable = []
                 for ds_name, entry in self._datasets.items():
-                    if not self._semantic_name_visible(ds_name):
+                    if not self._semantic_name_visible(ds_name) or not self._association_entry_visible(entry):
                         continue
                     col_types = entry._column_types or {}
                     if col_types:
@@ -7131,7 +7399,7 @@ class DatasetManager(AbstractToolkit):
         col_census: Dict[str, Dict] = {}
 
         for ds_name, entry in self._datasets.items():
-            if not self._semantic_name_visible(ds_name):
+            if not self._semantic_name_visible(ds_name) or not self._association_entry_visible(entry):
                 continue
             col_types = entry._column_types or {}
             for col, sem_type in col_types.items():
@@ -7181,7 +7449,7 @@ class DatasetManager(AbstractToolkit):
         # mutated by a concurrent async task (FIX-5 / FEAT-225 code review).
         registry_snapshot = dict(SPATIAL_PROFILE_REGISTRY)
         for ds_name, profile in registry_snapshot.items():
-            if ds_name not in self._datasets:
+            if ds_name not in self._datasets or not self._association_entry_visible(self._datasets[ds_name]):
                 continue
             # Build column list from profile
             if profile.lat_col and profile.lng_col:
@@ -7309,8 +7577,15 @@ class DatasetManager(AbstractToolkit):
         """
         from .filtering.contracts import FilterCondition as _FC
 
+        # FEAT-1082: an associated dataset is filtered only under a fresh authorization; one that is
+        # not authorized is neither read nor named in the result.
+        if _association_scope.get() is None and any(entry._association_guarded() for entry in self._datasets.values()):
+            async with self._associated_operation():
+                return await self.apply_filters(request, persist=persist)
+
         result = FilterResult()
         all_filtered: Dict[str, pd.DataFrame] = {}
+        visible = {name: entry for name, entry in self._datasets.items() if self._association_entry_visible(entry)}
 
         # ── Resolve request keys to FilterCondition objects ──────────
         resolved_conditions: Dict[str, _FC] = {}
@@ -7347,14 +7622,14 @@ class DatasetManager(AbstractToolkit):
                     f"with 'point', 'radius', and 'unit' keys; got {type(val).__name__}."
                 )
             # Find datasets that have this filter's spatial profile
-            spatial_datasets = [name for name in self._datasets if self._try_get_spatial_profile(name) is not None]
+            spatial_datasets = [name for name in visible if self._try_get_spatial_profile(name) is not None]
             if not spatial_datasets:
                 if defn.required:
                     raise ValueError(
                         f"apply_filters: required spatial filter '{fname}' found no "
                         f"datasets with a registered spatial profile."
                     )
-                result.skipped.extend(list(self._datasets.keys()))
+                result.skipped.extend(list(visible))
                 continue
 
             from .spatial.contracts import SpatialFilterSpec as _SFS
@@ -7379,7 +7654,7 @@ class DatasetManager(AbstractToolkit):
             k: v for k, v in resolved_conditions.items() if self._filter_defs[k].kind != "spatial"
         }
 
-        for ds_name, entry in self._datasets.items():
+        for ds_name, entry in visible.items():
             applicable: Dict[str, _FC] = {}
 
             for fname, cond in non_spatial_conditions.items():
@@ -7473,6 +7748,10 @@ class DatasetManager(AbstractToolkit):
             for ds_name, filtered_df in all_filtered.items():
                 if ds_name == "__spatial__":
                     continue  # spatial results are not DataFrames
+                if ds_name in self._datasets and self._datasets[ds_name]._association_guarded():
+                    # A persisted copy would be an ordinary dataset that outlives the reader's access.
+                    self.logger.info("apply_filters: associated dataset '%s' is not persisted.", ds_name)
+                    continue
 
                 # Derive a name from the active filter conditions applied to
                 # this dataset.  Use the filter value (slugified) so the

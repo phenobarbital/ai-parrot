@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6757
@@ -99,4 +99,15 @@ Add DataCatalog.resolve_for_agent while keeping the ordinary resolve API compati
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6760
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: 759fa98486bd1a88c2e76483d4e3741ec5b5ca11
+- Closed at (UTC): 2026-12-23T01:03:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 126s · Tokens: 153835 total |

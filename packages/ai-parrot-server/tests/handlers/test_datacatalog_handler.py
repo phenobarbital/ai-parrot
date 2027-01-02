@@ -39,7 +39,7 @@ async def test_migration_set_baseline() -> None:
 
     # The packaged body/check pair loads through the real catalog boundary.
     migrations = load_migrations(migration_set)
-    assert len(migrations) == 1
+    assert [item.filename for item in migrations] == ["001_baseline.sql", "002_agent_query_slugs.sql"]
     migration = migrations[0]
     assert migration.migration_set == "data_catalog"
     assert migration.filename == "001_baseline.sql"
@@ -71,6 +71,36 @@ async def test_migration_set_baseline() -> None:
     assert "data_catalog_global_uq" in check_sql
     assert "WHERE (tenant IS NULL)" in check_sql
     assert "data_catalog_filter_idx" in check_sql
+
+    # Migration 002 adds the agent-private association relation as a second packaged pair.
+    association = migrations[1]
+    assert association.migration_set == "data_catalog"
+    assert association.filename == "002_agent_query_slugs.sql"
+    assert association.sequence == 2
+    assert association.sql
+    assert association.check_sql
+    assert association.checksum == hashlib.sha256(association.sql.encode("utf-8")).hexdigest()
+    assert association.check_checksum == hashlib.sha256(association.check_sql.encode("utf-8")).hexdigest()
+
+    # Body: the exact relation, composite key, unique keys, cascading shared reference and exclusive payload.
+    assert "CREATE TABLE IF NOT EXISTS navigator.agent_catalog_query_slugs" in association.sql
+    assert "PRIMARY KEY (tenant, agent_id, origin_kind, origin_store, slug)" in association.sql
+    assert "UNIQUE (tenant, agent_id, dataset_name)" in association.sql
+    assert "UNIQUE (association_id)" in association.sql
+    assert "REFERENCES navigator.data_catalog (entry_id) ON DELETE CASCADE" in association.sql
+    assert "CHECK ((shared_entry_id IS NULL) <> (private_descriptor IS NULL))" in association.sql
+    assert "BEGIN;" not in association.sql.upper()
+    assert "COMMIT;" not in association.sql.upper()
+    assert "DROP " not in association.sql.upper()
+
+    # Check: read-only postcondition over pg_catalog for the same relation.
+    association_check = association.check_sql
+    assert "CREATE " not in association_check.upper()
+    assert "ALTER " not in association_check.upper()
+    assert "DROP " not in association_check.upper()
+    assert "pg_catalog" in association_check
+    assert "navigator.agent_catalog_query_slugs" in association_check
+    assert "'c'" in association_check
 
 
 def test_data_catalog_resources_are_packaged() -> None:

@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-23T00:25:41+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-23T01:57:46+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -41,16 +41,17 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Exclusive migration-set DDL and upgrade verification against a stamped PostgreSQL database.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6754-catalog-association-migration.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T00:40:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6754-catalog-association-migration.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6755",
@@ -59,16 +60,17 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "CatalogGrant is an independent configuration input consumed by the admission handler.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6755-catalog-default-category.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T00:55:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6755-catalog-default-category.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6756",
@@ -77,16 +79,17 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "The policy file declares the action vocabulary used by the endpoint and reader tests.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6756-catalog-source-policies.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T00:55:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6756-catalog-source-policies.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6757",
@@ -95,7 +98,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -104,9 +107,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6754 supplies the composite source key, name constraint and reference lifecycle.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6757-catalog-association-store.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T00:52:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6757-catalog-association-store.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6758",
@@ -115,7 +119,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -126,9 +130,10 @@
       "parallel": true,
       "parallelism_notes": "Consumes TASK-6755 default_category, TASK-6756 resource tuples and TASK-6757 attach_query_slugs.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6758-catalog-slug-admission.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T01:15:26+00:00",
+      "file": "sdd/tasks/completed/TASK-6758-catalog-slug-admission.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6759",
@@ -137,7 +142,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -146,9 +151,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6758 provides the authenticated AgentCatalogHandler class registered in BotManager.setup.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6759-register-agent-catalog-route.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T01:30:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6759-register-agent-catalog-route.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6760",
@@ -157,7 +163,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -166,9 +172,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6757 supplies list_query_slugs and live reference provenance.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6760-agent-scoped-catalog-view.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T01:03:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6760-agent-scoped-catalog-view.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6761",
@@ -177,16 +184,17 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Uses existing session-local DatasetEntry and DatasetManager read boundaries. TASK-6762 installs the request-bound check.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6761-guard-associated-dataset-access.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T00:54:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6761-guard-associated-dataset-access.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6762",
@@ -195,7 +203,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -206,9 +214,10 @@
       "parallel": true,
       "parallelism_notes": "Consumes TASK-6758 source_allowed, TASK-6760 resolve_for_agent and TASK-6761 guarded-frame access.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6762-reconcile-agent-catalog-session.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T01:30:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6762-reconcile-agent-catalog-session.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6763",
@@ -217,7 +226,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -227,9 +236,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6759 supplies the routed endpoint; TASK-6762 supplies session reconciliation and all integrated read boundaries.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6763-agent-catalog-contract-tests.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T01:52:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6763-agent-catalog-contract-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6764",
@@ -238,7 +248,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -256,9 +266,10 @@
       "parallel": true,
       "parallelism_notes": "Document the schema and upgrade from TASK-6754, default from TASK-6755, grants from TASK-6756, persistence from TASK-6757, HTTP from TASK-6758/TASK-6759, reads from TASK-6760/TASK-6761/TASK-6762 and tested examples from TASK-6763.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6764-document-agent-catalog-patch.md"
+      "started_at": "2026-12-23T00:31:53+00:00",
+      "completed_at": "2026-12-23T01:57:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6764-document-agent-catalog-patch.md",
+      "verification": "verified"
     }
   ]
 }

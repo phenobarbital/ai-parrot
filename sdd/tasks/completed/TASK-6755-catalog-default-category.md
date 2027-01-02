@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -92,8 +92,18 @@ Expose optional default_category on the server-side CatalogGrant. Verify the beh
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
 
+- Task: TASK-6755
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: 5eafba39a676bf52448c2f3323b1ee9544e34205
+- Closed at (UTC): 2026-12-23T00:55:31+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 190s · Tokens: n/a |
 ## Delegation Contract
 
 ```json
