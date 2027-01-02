@@ -190,6 +190,113 @@ membership set can feed the planned FEAT-442 active `TenantContext` by
 validating a selected tenant; it does not replace that context or introduce
 an active-tenant parameter.
 
+#### Narrowing a request scope
+
+Changing only the active tenant preserves read memberships: `dataclasses.replace(scope, tenant="B")`
+keeps the existing `tenants` set. Pass an explicit empty membership set when switching to a single
+tenant or clearing access:
+
+```python
+from dataclasses import replace
+
+# Switch the active tenant to B and limit opt-in reads to B.
+narrowed = replace(scope, tenant="B", tenants=frozenset())
+
+# Clear the active tenant and every read membership.
+cleared = replace(scope, tenant=None, tenants=frozenset())
+```
+
+Normalization adds `B` to the empty set in the first case. Writes and partition keys keep using
+`tenant` only.
+
+#### Installing the Navigator selector
+
+Register the server-side selector before authentication setup in `Main.configure`. `Main.configure`
+in `app.py` calls `auth.setup(self.app)` and then `install_navigator_tenant_resolver(self.app)`, so
+the selector key must already be set when the installer runs:
+
+```python
+from parrot.handlers.scope import NAVIGATOR_ACTIVE_PROGRAM_SELECTOR
+
+async def select_program(user_id: str, session_id: str) -> str | None:
+    return active_programs.get((user_id, session_id))  # server-owned state only
+
+# In Main.configure, before auth.setup(self.app):
+self.app[NAVIGATOR_ACTIVE_PROGRAM_SELECTOR] = select_program
+```
+
+The adapter does not persist selections. `select_program` must read a store your deployment keeps
+across requests and restarts, keyed by the authenticated user and Navigator session. A `None`
+result means no selection, and a stale selection is refused rather than reassigned.
+
+Installation is one-time. The installer does nothing when no selector is set, and it returns early
+when a resolver already exists under either key.
+
+Authoring is not restricted by the adapter: `NavigatorTenantResolver` always sets
+`may_author=True`. To restrict authoring, install a custom `ScopeResolver` under
+`app["scope_resolver"]` that sets `may_author` explicitly. That resolver takes priority, so the
+installer then installs no Navigator adapter and the selector is unused.
+
+#### Resolver priority and late configuration
+
+- `get_scope_resolver` checks `app["scope_resolver"]`, then `app["ui_surfaces_scope_resolver"]`,
+  then the module default `SessionScopeResolver`.
+- The installer never replaces a resolver already registered under either key.
+- Nothing re-runs the installer. Assigning `NAVIGATOR_ACTIVE_PROGRAM_SELECTOR` after
+  `install_navigator_tenant_resolver` has run has no effect. Add the selector and the installer
+  call at startup, before the application serves requests.
+
+#### Visibility change for crews, jobs and execution history
+
+Once either resolver key is set, the crew handlers take the tenant only from the installed resolver
+through `resolve_session_tenant`. The session heuristics are not consulted, even as a fallback.
+
+- A resolver that returns no tenant is denied with 403. The `"global"` fallback applies only when no
+  resolver is installed and `PARROT_SAAS_MODE` is off.
+- **Crews.** `CREW_DEFINITION_STORAGE` selects the backend. The default, `redis`, uses keys
+  `crew:{tenant}:{name}`; legacy `crew:{name}` keys holding an untagged crew count as `global`. The
+  Postgres backend uses a `tenant` column (primary key `(tenant, name)`). The in-memory key is
+  `{tenant}:{name}`, with `global` for untagged crews. After installation a caller
+  lists only crews stored under the selected tenant. Crews stored under `global` or under another
+  program disappear from that caller's view.
+- **Jobs.** The tenant is `job.metadata["tenant"]`, stamped when the crew executes. Jobs without it
+  read as `global`. Job lookup and listing compare this value with the resolved tenant, and a
+  mismatch is reported as not found.
+- **Execution history.** Saved executions are filtered by `tenant` and `user_id`. Detail, replay and
+  delete of another tenant's row return not found.
+- **Legacy users with several programs.** Without a resolver, the crew path takes the session's
+  `tenant_id` claim, then `programs[0]`, then `"global"` (403 instead when `PARROT_SAAS_MODE` is on).
+  With the adapter, the tenant is the selected program and the `tenant_id` claim is ignored. Without a
+  selection, a multi-program caller is denied with 403. Rows stored under the old `tenant_id` or
+  `programs[0]` value stay invisible unless that same program is selected.
+
+Nothing moves or copies rows, and no handler reads another tenant's rows as a fallback.
+
+#### Checking existing crew data
+
+Complete these steps before enabling either resolver key. Existing records stay under the tenant
+they were written with.
+
+1. **Inventory.** Count records by stored tenant value in crew definitions (on Redis, the tenant
+   segment of `crew:{tenant}:{name}` plus legacy `crew:{name}` keys as `global`; on Postgres, the
+   `tenant` column), saved executions (`tenant` field) and job metadata (`tenant` key). An execution
+   or job without a tenant counts as `global`. Back up these stores before any change.
+2. **Ownership mapping.** For each stored tenant value, record which program's users should see it.
+   Treat `global` rows as an explicit owner decision. Do not rewrite rows in bulk without review,
+   because no built-in migration command exists.
+3. **Verification.** In a staging deployment, sign in as a user of each program with that program
+   selected. Confirm the crew list, job list and execution history show only the mapped rows. Confirm
+   that a row under another tenant returns not found, and that a caller with no selection gets 403.
+   Confirm that the selector and the installer run in the order shown above.
+4. **Rollout.** Enable the selector and the installer call in `Main.configure`. Keep the backup until
+   verification has passed in production.
+5. **Rollback.** Remove every resolver registration (the selector and installer call, and any custom
+   resolver under either key), then restart. Replacing the resolver is a forward fix, not a rollback:
+   the session heuristics stay unused while any resolver is installed. Rows that existed before
+   enabling keep their stored tenant. Rows written while a resolver was enabled carry the selected
+   program, so the legacy heuristics hide them when that differs from `tenant_id` or `programs[0]`;
+   inventory and map those too. Restore from backup any row you changed by hand during mapping.
+
 ### Scoped AgentTalk instances (FEAT-969)
 
 `AgentTalk._run_agent_request` leases a per-`(tenant, agent, user, session)` instance from the manager so users do not queue behind each other:

@@ -12,7 +12,17 @@ from aiohttp.test_utils import make_mocked_request
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_session.data import SessionData
 
-from parrot.handlers.scope import EMPTY_SCOPE, NavigatorTenantResolver, RequestScope, SessionScopeResolver
+from parrot.handlers.scope import (
+    EMPTY_SCOPE,
+    LEGACY_SCOPE_RESOLVER_APP_KEY,
+    NAVIGATOR_ACTIVE_PROGRAM_SELECTOR,
+    SCOPE_RESOLVER_APP_KEY,
+    NavigatorTenantResolver,
+    RequestScope,
+    SessionScopeResolver,
+    get_scope_resolver,
+    install_navigator_tenant_resolver,
+)
 from parrot.handlers.studio._base import StudioBaseView
 
 
@@ -158,16 +168,129 @@ async def test_missing_user_skips_selection() -> None:
     selector.assert_not_awaited()
 
 
-async def test_dependency_outages() -> None:
+_SCOPE_LOGGER = "parrot.handlers.scope"
+_SECRET = "sentinel-secret-7f3a"
+
+
+def _lookup_messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Return the resolver's log lines, after checking that none carries a traceback."""
+    records = [record for record in caplog.records if record.name == _SCOPE_LOGGER]
+    assert all(record.exc_info is None and record.levelname == "ERROR" for record in records)
+    return [record.getMessage() for record in records]
+
+
+async def test_dependency_outages(caplog: pytest.LogCaptureFixture) -> None:
     """Differentiate failed reads from a successful read of zero programs."""
-    selector = AsyncMock(side_effect=RuntimeError("unavailable"))
-    resolver = NavigatorTenantResolver(selector)
-    with pytest.raises(web.HTTPServiceUnavailable):
+    failure = RuntimeError(_SECRET)
+    resolver = NavigatorTenantResolver(AsyncMock(side_effect=failure))
+    with pytest.raises(web.HTTPServiceUnavailable) as raised:
         await resolver.resolve(_request(["A"]))
+    assert raised.value.reason == "Navigator tenant lookup unavailable"
+    assert raised.value.__cause__ is failure
+    assert _SECRET not in f"{raised.value.reason} {raised.value.text}"
+    assert _lookup_messages(caplog) == ["Navigator tenant lookup failed during selection (RuntimeError)"]
+    assert _SECRET not in caplog.text
+
+    caplog.clear()
     missing_backend = make_mocked_request("GET", "/")
-    with pytest.raises(web.HTTPServiceUnavailable):
+    with pytest.raises(web.HTTPServiceUnavailable) as raised:
         await resolver.resolve(missing_backend)
+    cause = type(raised.value.__cause__).__name__
+    assert _lookup_messages(caplog) == [f"Navigator tenant lookup failed during session ({cause})"]
     assert await SessionScopeResolver().resolve(missing_backend) == EMPTY_SCOPE
+
+
+async def test_selector_deadline(caplog: pytest.LogCaptureFixture) -> None:
+    """A suspended selection fails closed and leaves the request retryable."""
+    never = asyncio.Event()
+    calls: list[str] = []
+
+    async def select(user_id: str, session_id: str) -> str:
+        """Hang on the first lookup only."""
+        calls.append(user_id)
+        if len(calls) == 1:
+            await never.wait()
+        return "B"
+
+    resolver = NavigatorTenantResolver(select)
+    request = _request(["A", "B"])
+    with patch("parrot.handlers.scope._SELECTOR_TIMEOUT_SECONDS", 0.01):
+        async with asyncio.timeout(2):
+            with pytest.raises(web.HTTPServiceUnavailable) as raised:
+                await resolver.resolve(request)
+    assert isinstance(raised.value.__cause__, TimeoutError)
+    assert _lookup_messages(caplog) == ["Navigator tenant lookup failed during selection (TimeoutError)"]
+    assert (await resolver.resolve(request)).tenant == "B"
+    assert len(calls) == 2
+
+
+async def test_failure_caches_no_fallback() -> None:
+    """A failed lookup for a single-program user is retried, never replaced by that program."""
+    selector = AsyncMock(side_effect=[RuntimeError("unavailable"), None])
+    resolver = NavigatorTenantResolver(selector)
+    request = _request(["A"])
+    with pytest.raises(web.HTTPServiceUnavailable):
+        await resolver.resolve(request)
+    assert (await resolver.resolve(request)).tenant == "A"
+    assert selector.await_count == 2
+
+
+@pytest.mark.parametrize("stage", ["session", "selection"])
+async def test_lookup_http_errors(stage: str, caplog: pytest.LogCaptureFixture) -> None:
+    """Session and selector HTTP responses reach the caller unmodified."""
+    error_type = web.HTTPUnauthorized if stage == "session" else web.HTTPTooManyRequests
+    error = error_type(headers={"Retry-After": "7"})
+    request = _request(["A"])
+    selector = AsyncMock(side_effect=error if stage == "selection" else None, return_value=None)
+    resolver = NavigatorTenantResolver(selector)
+    session_error = error if stage == "session" else None
+    lookup = AsyncMock(side_effect=session_error, return_value=request["NAV_SESSION"])
+    with patch("parrot.handlers.scope.get_session", lookup):
+        with pytest.raises(error_type) as raised:
+            await resolver.resolve(request)
+    assert raised.value is error
+    assert raised.value.status == error_type.status_code
+    assert raised.value.headers["Retry-After"] == "7"
+    assert _lookup_messages(caplog) == []
+
+
+async def test_selector_cancellation(caplog: pytest.LogCaptureFixture) -> None:
+    """Caller cancellation does not trigger provider recovery."""
+    started = asyncio.Event()
+    never = asyncio.Event()
+    calls: list[str] = []
+
+    async def select(user_id: str, session_id: str) -> None:
+        """Signal the first lookup and hang it until cancelled."""
+        calls.append(user_id)
+        if len(calls) == 1:
+            started.set()
+            await never.wait()
+
+    resolver = NavigatorTenantResolver(select)
+    request = _request(["A"])
+    task = asyncio.create_task(resolver.resolve(request))
+    async with asyncio.timeout(2):
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert _lookup_messages(caplog) == []
+    assert (await resolver.resolve(request)).tenant == "A"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("key", [SCOPE_RESOLVER_APP_KEY, LEGACY_SCOPE_RESOLVER_APP_KEY])
+async def test_host_resolver_can_still_deny_authoring(key: str) -> None:
+    """Installation keeps a host resolver, and its authoring gate, under either key."""
+    denied = RequestScope("alice", "A", frozenset(), may_author=False)
+    host = SimpleNamespace(resolve=AsyncMock(return_value=denied))
+    app = web.Application()
+    app[key] = host
+    app[NAVIGATOR_ACTIVE_PROGRAM_SELECTOR] = AsyncMock()
+    install_navigator_tenant_resolver(app)
+    assert get_scope_resolver(app) is host
+    assert (await get_scope_resolver(app).resolve(_request(["A"]))).may_author is False
 
 
 async def test_concurrent_sessions() -> None:

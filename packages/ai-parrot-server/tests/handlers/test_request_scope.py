@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
@@ -156,6 +157,24 @@ async def test_session_resolver_fills_tenants() -> None:
 
     scope = await SessionScopeResolver().resolve(make_mocked_request("GET", "/"))
     assert scope.tenants == frozenset()
+
+
+def test_replace_scope_memberships() -> None:
+    """Distinguish a changed active tenant from narrowed read membership."""
+    original = RequestScope("user", "A", frozenset())
+    for active in (None, "B"):
+        retained = replace(original, tenant=active)
+        narrowed = replace(original, tenant=active, tenants=frozenset())
+        assert retained.tenants == (frozenset({"A", "B"}) if active == "B" else frozenset({"A"}))
+        assert narrowed.tenants == (frozenset({"B"}) if active == "B" else frozenset())
+        for tenant in ("A", "B"):
+            for scope in (retained, narrowed):
+                assert scope_grants_read(tenant=tenant, visibility="tenant", allowed_groups=[], scope=scope) is (
+                    tenant in scope.tenants
+                )
+                assert scope_grants(tenant=tenant, visibility="tenant", allowed_groups=[], scope=scope) is (
+                    tenant == active
+                )
 
 
 def test_scope_grants_read_matrix() -> None:

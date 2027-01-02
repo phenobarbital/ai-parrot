@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2027-01-01T01:53:33Z",
-  "completed_at": null,
+  "completed_at": "2027-01-02T11:51:12+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -43,7 +43,7 @@
       "feature": "handlers-scope-tech-debt",
       "feature_id": "FEAT-1110",
       "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -53,9 +53,10 @@
       "parallel": true,
       "parallelism_notes": "Only the RequestScope docstring changes. The other scope.py writers follow this edit.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6988-request-scope-narrowing.md"
+      "started_at": "2027-01-01T01:56:49+00:00",
+      "completed_at": "2027-01-01T02:02:25+00:00",
+      "file": "sdd/tasks/completed/TASK-6988-request-scope-narrowing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6989",
@@ -64,7 +65,7 @@
       "feature": "handlers-scope-tech-debt",
       "feature_id": "FEAT-1110",
       "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -76,9 +77,10 @@
       "parallel": true,
       "parallelism_notes": "Shares scope.py with TASK-6988. This task owns only the two grant docstrings and the request scope regression.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6989-tenant-grant-contracts.md"
+      "started_at": "2027-01-01T01:56:49+00:00",
+      "completed_at": "2027-01-01T02:11:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6989-tenant-grant-contracts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6990",
@@ -87,7 +89,7 @@
       "feature": "handlers-scope-tech-debt",
       "feature_id": "FEAT-1110",
       "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -101,9 +103,10 @@
       "parallel": true,
       "parallelism_notes": "Serializes edits in scope.py after TASK-6989. Writes only the resolver and its private timeout plus its own tests.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6990-navigator-selector-failures.md"
+      "started_at": "2027-01-01T01:56:49+00:00",
+      "completed_at": "2027-01-01T02:16:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6990-navigator-selector-failures.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6991",
@@ -112,7 +115,7 @@
       "feature": "handlers-scope-tech-debt",
       "feature_id": "FEAT-1110",
       "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [],
@@ -122,9 +125,10 @@
       "parallel": true,
       "parallelism_notes": "Owns only crew/_tenancy.py documentation. The handler tests already have the resolver implementation.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6991-crew-tenancy-docstrings.md"
+      "started_at": "2027-01-01T01:56:49+00:00",
+      "completed_at": "2027-01-01T02:02:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6991-crew-tenancy-docstrings.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6992",
@@ -133,7 +137,7 @@
       "feature": "handlers-scope-tech-debt",
       "feature_id": "FEAT-1110",
       "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
@@ -143,9 +147,10 @@
       "parallel": true,
       "parallelism_notes": "Uses the existing TestInstalledResolver request helper and history view. No shared edit with the resolver documentation.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6992-crew-resolver-handler-coverage.md"
+      "started_at": "2027-01-01T01:56:49+00:00",
+      "completed_at": "2027-01-01T02:11:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6992-crew-resolver-handler-coverage.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6993",
@@ -154,7 +159,7 @@
       "feature": "handlers-scope-tech-debt",
       "feature_id": "FEAT-1110",
       "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -164,9 +169,10 @@
       "parallel": true,
       "parallelism_notes": "Tests the existing catalog consumer in the adapter effects suite. No edits to Studio or the WebSocket tests.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6993-catalog-navigator-admin-gate.md"
+      "started_at": "2027-01-01T01:56:49+00:00",
+      "completed_at": "2027-01-01T02:11:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6993-catalog-navigator-admin-gate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6994",
@@ -175,7 +181,7 @@
       "feature": "handlers-scope-tech-debt",
       "feature_id": "FEAT-1110",
       "spec": "sdd/specs/handlers-scope-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -186,9 +192,130 @@
       "parallel": true,
       "parallelism_notes": "Edits the existing wiki page for already shipped installation, replacement and partition behavior. No new API dependency.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6994-tenant-rollout-guidance.md"
+      "started_at": "2027-01-01T01:56:49+00:00",
+      "completed_at": "2027-01-01T02:11:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6994-tenant-rollout-guidance.md",
+      "verification": "verified"
     }
-  ]
+  ],
+  "issue_resolutions": {
+    "issue:0c17fd78ba82": {
+      "issue_id": "issue:0c17fd78ba82",
+      "outcome": "resolved",
+      "reason": "Class docstring and wiki show explicit tenants= narrowing; a regression test covers both grant helpers.",
+      "task_ids": [
+        "TASK-6988",
+        "TASK-6989",
+        "TASK-6994"
+      ],
+      "commit_shas": [
+        "0a18b4f2e008f92af0c9589e21d53a552b812d3a",
+        "d07cf21772848ffcdb38ebf07029301b16de0ce2",
+        "4f69a58fee1f7bbda02f643b0d96525f9431061c",
+        "e36ce8590de7e3234fe70530c0d4a2e03f1e5806",
+        "529aa4f2a88392bfc336c6e44a385a3d3d71089b"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot-server/src/parrot/handlers/scope.py",
+        "packages/ai-parrot-server/tests/handlers/test_request_scope.py",
+        "wiki/server/handlers-and-manager.md"
+      ]
+    },
+    "issue:bca5f67cbbfd": {
+      "issue_id": "issue:bca5f67cbbfd",
+      "outcome": "resolved",
+      "reason": "Both grant helpers now have Args and Returns sections.",
+      "task_ids": [
+        "TASK-6989"
+      ],
+      "commit_shas": [
+        "d07cf21772848ffcdb38ebf07029301b16de0ce2"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot-server/src/parrot/handlers/scope.py"
+      ]
+    },
+    "issue:5f4de2dff2f8": {
+      "issue_id": "issue:5f4de2dff2f8",
+      "outcome": "resolved",
+      "reason": "HTTPExceptions pass through, provider errors are logged by stage and class, the selector has a 5 s deadline.",
+      "task_ids": [
+        "TASK-6990"
+      ],
+      "commit_shas": [
+        "c29eb0a53877b4f3f1eb69a47d31768b2c2d6dd8"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot-server/src/parrot/handlers/scope.py",
+        "packages/ai-parrot-server/tests/handlers/test_navigator_tenant_resolver.py"
+      ]
+    },
+    "issue:0bcbc0b4e6c1": {
+      "issue_id": "issue:0bcbc0b4e6c1",
+      "outcome": "resolved",
+      "reason": "Redundant may_author argument dropped; hosts restrict authoring with their own resolver.",
+      "task_ids": [
+        "TASK-6990"
+      ],
+      "commit_shas": [
+        "c29eb0a53877b4f3f1eb69a47d31768b2c2d6dd8"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot-server/src/parrot/handlers/scope.py"
+      ]
+    },
+    "issue:77f74e49f031": {
+      "issue_id": "issue:77f74e49f031",
+      "outcome": "resolved",
+      "reason": "Crew docstrings corrected and handler and catalog tests added; the duplicate decode and the WS status check were already settled on dev.",
+      "task_ids": [
+        "TASK-6991",
+        "TASK-6992",
+        "TASK-6993"
+      ],
+      "commit_shas": [
+        "16eb386f427045a04124755fb7be882e0c453987",
+        "5cc10bb464157f7b0448c8c345e2be591031cb74",
+        "2d5bee9fab490baf3af6f08efdecb0174ce5e69e"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot-server/src/parrot/handlers/crew/_tenancy.py",
+        "packages/ai-parrot-server/src/parrot/handlers/crew/execution_history_handler.py",
+        "packages/ai-parrot-server/tests/unit/test_crew_tenancy.py",
+        "packages/ai-parrot-server/tests/handlers/test_navigator_tenant_adapter_effects.py"
+      ]
+    },
+    "issue:c579c02ee342": {
+      "issue_id": "issue:c579c02ee342",
+      "outcome": "resolved",
+      "reason": "Wiki documents the visibility change with inventory, mapping, verification and rollback.",
+      "task_ids": [
+        "TASK-6994"
+      ],
+      "commit_shas": [
+        "4f69a58fee1f7bbda02f643b0d96525f9431061c",
+        "e36ce8590de7e3234fe70530c0d4a2e03f1e5806",
+        "529aa4f2a88392bfc336c6e44a385a3d3d71089b"
+      ],
+      "resolution_files": [
+        "wiki/server/handlers-and-manager.md"
+      ]
+    },
+    "issue:d0fa9e58c936": {
+      "issue_id": "issue:d0fa9e58c936",
+      "outcome": "resolved",
+      "reason": "Wiki shows where the host sets the selector and that late assignment has no effect.",
+      "task_ids": [
+        "TASK-6994"
+      ],
+      "commit_shas": [
+        "4f69a58fee1f7bbda02f643b0d96525f9431061c",
+        "e36ce8590de7e3234fe70530c0d4a2e03f1e5806",
+        "529aa4f2a88392bfc336c6e44a385a3d3d71089b"
+      ],
+      "resolution_files": [
+        "wiki/server/handlers-and-manager.md"
+      ]
+    }
+  }
 }
