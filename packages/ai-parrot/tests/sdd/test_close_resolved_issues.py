@@ -22,6 +22,7 @@ from parrot.sdd.scripts.close_resolved_issues import (
     main,
 )
 from parrot.knowledge.wiki.ledger.resolution_models import ClosureReceipt, ClosureValidation
+from parrot.knowledge.wiki.ledger import closure_store
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.sdd.scripts import close_resolved_issues as closeout_cli
 from parrot.sdd.scripts import issue_claims, issue_closure
@@ -762,3 +763,21 @@ def test_default_runner_limits_only_the_jira_call(
     monkeypatch.setattr(subprocess, "run", _run)
     _default_runner(args)
     assert seen["timeout"] == timeout
+
+
+def test_quarantine_refuses_the_claim_limit_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """issue:db7511edc024: the entry-limit key is reported but can never be quarantined."""
+    monkeypatch.delenv("PARROT_SDD_SANDBOX_BACKEND", raising=False)
+    _, ledger_dir, _ = issue_closure._storage(tmp_path)
+    limited = closure_store.ClosureScan(operations={}, unreadable={closure_store.CLAIMS_LIMIT_ENTRY: "limit spent"})
+    monkeypatch.setattr(closure_store.ClosureStore, "_scan", lambda self: limited)
+    command = ["--action", "quarantine", "--root", str(tmp_path), "--reason", "broken record"]
+    command += ["--entry", closure_store.CLAIMS_LIMIT_ENTRY]
+    for extra in (["--dry-run"], []):
+        assert main([*command, *extra]) == 2
+        assert json.loads(capsys.readouterr().out)["status"] == "invalid"
+    assert main(["--action", "status", "--root", str(tmp_path)]) == 4
+    assert closure_store.CLAIMS_LIMIT_ENTRY in json.loads(capsys.readouterr().out)["unreadable"]
+    assert not (ledger_dir / "closure" / "quarantine").exists()

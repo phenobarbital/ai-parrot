@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.test_scope.verdict import verdict_from_json
 from parrot.knowledge.wiki.ledger.closure_store import (
+    CLAIMS_LIMIT_ENTRY,
     ClosureScan,
     ClosureStore,
     _git,
@@ -1042,7 +1043,7 @@ def _dispatch_action(args: argparse.Namespace, *, migration_warning: bool) -> tu
         reason = _validate_reason(args.reason)
         _, _, store = _storage(args.root.resolve(strict=True))
         if args.dry_run:
-            if args.entry not in asyncio.run(store.scan()).unreadable:
+            if args.entry == CLAIMS_LIMIT_ENTRY or args.entry not in asyncio.run(store.scan()).unreadable:
                 return _invalid_cli_report(action, "unknown or readable closure entry")
             return {"action": action, "status": "would-quarantine", "entry": args.entry}, 0
         _host_only()
