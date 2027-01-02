@@ -962,7 +962,7 @@ async def _retry_action(root: Path, args: argparse.Namespace) -> tuple[dict, int
             codes.add(_exception_report("retry", ValueError(str(row["error"])))[1])
         else:
             codes.add(4 if row["phase"] in _PENDING_PHASES else 0)
-    code = 3 if 3 in codes else 4 if 4 in codes else 2 if codes == {2} else 0
+    code = 3 if 3 in codes else 4 if 4 in codes else 2 if 2 in codes else 0
     status = {0: "complete", 2: "invalid", 3: "conflict", 4: "pending"}[code]
     return {"action": "retry", "status": status, "receipts": rows}, code
 
