@@ -1,6 +1,7 @@
 {
   "claim_id": "5141bd00b0ddcb52bef5a4cb",
   "identity": "FEAT-1113",
+  "key": "NAV-11128",
   "namespace": "group",
-  "status": "sending"
+  "status": "confirmed"
 }
