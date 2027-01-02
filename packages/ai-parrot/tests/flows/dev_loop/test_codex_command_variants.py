@@ -25,7 +25,6 @@ def _cmd(dispatcher, profile):
         cwd="/wt",
         schema_path="/s.json",
         output_path="/o.json",
-        prompt="P",
     )
 
 
@@ -72,7 +71,6 @@ def test_command_shape_options_preserved_for_adversarial_profile(dispatcher):
     assert "--output-schema" in cmd and "/s.json" in cmd
     assert "-o" in cmd and "/o.json" in cmd
     assert "--ignore-user-config" in cmd  # review profiles pin ignore_user_config=True (FEAT-563)
-    assert cmd[-1] == "P"
 
 
 def test_adversarial_profile_never_emits_ask_for_approval(dispatcher):
@@ -112,3 +110,16 @@ def test_dev_dispatch_emits_model_reasoning_effort(dispatcher):
 def test_dev_dispatch_without_effort_has_no_override(dispatcher):
     cmd = _cmd(dispatcher, CodexCodeDispatchProfile())
     assert not any("model_reasoning_effort" in part for part in cmd)
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        CodexCodeDispatchProfile(),
+        CodexAdversarialReviewProfile(),
+        CodexAdversarialReviewProfile(resume_last=True),
+    ],
+)
+def test_every_shape_reads_the_prompt_from_stdin(dispatcher, profile):
+    """issue:012e76421277: a prompt in argv hits Linux's 128 KiB limit per argument."""
+    assert _cmd(dispatcher, profile)[-1] == "-"

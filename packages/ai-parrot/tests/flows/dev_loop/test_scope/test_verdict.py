@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from parrot.flows.dev_loop.test_scope.datatypes import BaselineVerdict, RunReport
 from parrot.flows.dev_loop.test_scope.verdict import (
+    PROMPT_MAX_BYTES,
     build_verdict,
     excerpt_of,
     render_for_prompt,
@@ -247,3 +248,64 @@ def test_failing_node_adds_no_runner_error_note() -> None:
     verdict = build_verdict(tier="task", reports=(_failed_report(),))
 
     assert not any("runner error" in note for note in verdict.notes)
+
+
+def _mass_failure(count: int, *, line: str = "E   OSError: connection refused ñ") -> RunReport:
+    nodes = tuple((f"packages/ai-parrot/tests/test_db.py::test_case_{number}", "error") for number in range(count))
+    return RunReport(
+        "pytest",
+        "ai-parrot",
+        count,
+        0,
+        0,
+        count,
+        0,
+        1.0,
+        1,
+        "failed",
+        nodes=nodes,
+        failure_text={nodeid: "\n".join([line] * 30) for nodeid, _status in nodes},
+    )
+
+
+def test_prompt_rendering_keeps_every_failure_when_it_fits() -> None:
+    """A normal verdict is rendered whole, with no truncation marker."""
+    rendered = render_for_prompt(build_verdict(tier="task", reports=(_mass_failure(3),)))
+
+    assert rendered.count("```text") == 3
+    assert "truncated" not in rendered
+
+
+def test_prompt_rendering_bounds_a_mass_failure() -> None:
+    """issue:012e76421277: 136 setup errors stay within budget, all named, evidence kept."""
+    first = "packages/ai-parrot/tests/test_db.py::test_case_0"
+    verdict = build_verdict(
+        tier="task",
+        reports=(_mass_failure(136),),
+        baseline=(BaselineVerdict(nodeid=first, status="baseline_red"),),
+        evidence=("artifacts/logs/validation/00-pytest.xml",),
+    )
+
+    rendered = render_for_prompt(verdict)
+
+    assert len(rendered.encode("utf-8")) <= PROMPT_MAX_BYTES
+    assert all(f"`{failure.nodeid}`" in rendered for failure in verdict.failures)
+    assert rendered.index("test_case_1`") < rendered.index("test_case_0`")  # baseline-red goes last
+    assert "136 failures in total: 0 not listed" in rendered
+    assert rendered.endswith("- `artifacts/logs/validation/00-pytest.xml`")
+
+
+def test_prompt_rendering_bounds_ids_excerpts_and_notes() -> None:
+    """Thousands of ids, huge lines and a huge note cannot exceed the budget either."""
+    verdict = build_verdict(
+        tier="task",
+        reports=(_mass_failure(3000, line="ñ" * 5000),),
+        notes=("ñ" * 100_000,),
+        evidence=("artifacts/logs/validation/00-pytest.xml",),
+    )
+
+    rendered = render_for_prompt(verdict)
+
+    assert len(rendered.encode("utf-8")) <= PROMPT_MAX_BYTES
+    assert "3000 failures in total" in rendered
+    assert rendered.endswith("- `artifacts/logs/validation/00-pytest.xml`")

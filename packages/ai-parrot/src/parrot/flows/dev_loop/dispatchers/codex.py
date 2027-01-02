@@ -264,6 +264,10 @@ class _BoundedStderrReader:
             pass
 
 
+# ``codex exec [review|resume] -`` reads the prompt from stdin.
+_PROMPT_FROM_STDIN = "-"
+
+
 class CodexCodeDispatcher:
     """Thin orchestration class over ``codex exec --json``.
 
@@ -366,7 +370,6 @@ class CodexCodeDispatcher:
                     cwd=cwd,
                     schema_path=schema_path,
                     output_path=output_path,
-                    prompt=prompt,
                 )
 
                 await self._publish_event(
@@ -394,6 +397,7 @@ class CodexCodeDispatcher:
                             process = await self._create_process(command)
                         process_started_at = time.monotonic()
                         stderr_reader = _BoundedStderrReader(process.stderr)
+                        await self._feed_prompt(process, prompt)
                         codex_error = await self._stream_stdout_events(
                             process.stdout,
                             stream_key=stream_key,
@@ -523,16 +527,20 @@ class CodexCodeDispatcher:
         cwd: str,
         schema_path: str,
         output_path: str,
-        prompt: str,
     ) -> List[str]:
-        """Build the ``codex exec`` command line."""
+        """Build the ``codex exec`` command line.
+
+        The prompt is never an argument: the trailing ``-`` makes codex read it from stdin (see
+        ``_feed_prompt``). Linux caps one argv element at 128 KiB (``MAX_ARG_STRLEN``), so a large
+        brief used to fail the spawn with ``OSError: [Errno 7] Argument list too long``
+        (issue:012e76421277).
+        """
         if isinstance(profile, CodexAdversarialReviewProfile):
             return self._build_adversarial_review_command(
                 profile=profile,
                 cwd=cwd,
                 schema_path=schema_path,
                 output_path=output_path,
-                prompt=prompt,
             )
         cmd = [
             self.codex_bin,
@@ -570,7 +578,7 @@ class CodexCodeDispatcher:
             cmd.append("--dangerously-bypass-hook-trust")
         if profile.ignore_rules:
             cmd.append("--ignore-rules")
-        cmd.append(prompt)
+        cmd.append(_PROMPT_FROM_STDIN)
         return cmd
 
     def _build_review_scope_args(self, profile: CodexAdversarialReviewProfile) -> List[str]:
@@ -599,7 +607,6 @@ class CodexCodeDispatcher:
         cwd: str,
         schema_path: str,
         output_path: str,
-        prompt: str,
     ) -> List[str]:
         """Build `codex exec review` / `codex exec resume --last` shapes (FEAT-375 G5/G6).
 
@@ -637,7 +644,7 @@ class CodexCodeDispatcher:
             cmd.append("--dangerously-bypass-hook-trust")
         if profile.ignore_rules:
             cmd.append("--ignore-rules")
-        cmd.append(prompt)
+        cmd.append(_PROMPT_FROM_STDIN)
         return cmd
 
     def _build_codex_prompt(
@@ -663,20 +670,41 @@ class CodexCodeDispatcher:
     async def _create_process(self, command: Sequence[str], env: Optional[Mapping[str, str]] = None) -> Any:
         """Spawn the Codex CLI subprocess.
 
-        ``stdin=DEVNULL`` ensures the child can never read or wait on this
-        MCP server's own stdin pipe (hotfix: codex-dispatch-stdin-isolation):
-        installed codex-cli reads inherited piped stdin as additional
-        context and blocks until EOF even though the prompt is already
-        supplied in argv.
+        The child never inherits this MCP server's own stdin pipe (hotfix:
+        codex-dispatch-stdin-isolation): codex-cli reads an inherited pipe and
+        blocks until EOF. A command ending in ``-`` gets a private pipe that
+        ``_feed_prompt`` writes and closes; any other command gets ``DEVNULL``.
         """
+        reads_prompt = bool(command) and command[-1] == _PROMPT_FROM_STDIN
         return await asyncio.create_subprocess_exec(
             *command,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE if reads_prompt else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=8 * 1024 * 1024,
             env=dict(env) if env is not None else None,
         )
+
+    async def _feed_prompt(self, process: Any, prompt: str) -> None:
+        """Write the prompt to the child's private stdin and close it, so codex sees EOF.
+
+        A child that exits before reading everything breaks the pipe. That is not raised: its exit
+        code and stderr carry the real cause and are reported by ``dispatch``.
+
+        Args:
+            process: The subprocess handle returned by ``_create_process``.
+            prompt: The complete prompt text.
+        """
+        stdin = getattr(process, "stdin", None)
+        if stdin is None:  # process doubles and subclasses that do not expose a stdin pipe
+            return
+        try:
+            stdin.write(prompt.encode("utf-8"))
+            await stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            self.logger.debug("codex closed stdin before reading the whole prompt", exc_info=True)
+        finally:
+            stdin.close()
 
     async def _cleanup_process_and_reader(
         self,
