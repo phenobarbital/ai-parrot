@@ -146,6 +146,27 @@ class OpenAIClient(OpenAIBaseClient):
             _warned.add(s)
         return s
 
+    def _adapt_completion_params(self, model: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Apply the GPT-5.6 function tool default to a fresh chat request.
+
+        ``gpt-5.6`` rejects function tools on Chat Completions with its implicit
+        reasoning effort, so an absent ``reasoning_effort`` becomes ``"none"``.
+        An explicit value is kept.
+
+        Args:
+            model: The resolved model id being called.
+            kwargs: The chat-completions request kwargs assembled by the caller.
+
+        Returns:
+            A new kwargs dict, adapted for ``model``; the input is not mutated.
+        """
+        adapted = super()._adapt_completion_params(model, kwargs)
+        if model == OpenAIModel.GPT5_6.value and any(
+            isinstance(tool, dict) and tool.get("type") == "function" for tool in adapted.get("tools") or []
+        ):
+            adapted.setdefault("reasoning_effort", "none")
+        return adapted
+
     def _apply_cache_hints(
         self,
         payload: dict,
