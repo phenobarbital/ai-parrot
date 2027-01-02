@@ -408,6 +408,8 @@ class TestClosureCoordinator:
         assert by_id[first.operation_id]["phase"] == "error"
         assert by_id[second.operation_id]["phase"] == "pending_merge"
         assert by_id[corrupt_id]["phase"] == "error"
+        assert by_id[corrupt_id]["error_code"] == issue_closure.UNREADABLE_RECORD
+        assert "error_code" not in by_id[first.operation_id]
 
     @pytest.mark.asyncio
     async def test_proof_fetch_uses_its_own_timeout(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
