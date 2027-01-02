@@ -1,0 +1,62 @@
+{
+  "feature": "ledger-integration-fixes",
+  "feature_id": "FEAT-1113",
+  "spec": "sdd/specs/ledger-integration-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2027-01-02T12:16:11Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/wiki/test_ledger_outbox_integration.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_cli_ledger_outbox.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_ledger_outbox_acceptance.py",
+          "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:ced3735428059f7e0a3226be476ab8c1698b8291932c4971b539c51c0565ce5f"
+  },
+  "acceptance_contract": "required",
+  "acceptance_contract_sha": "c2e2c2facab40d18450a42b971d773bd8298512a62cefc5c7146e4835a015e1c",
+  "tasks": [
+    {
+      "id": "TASK-7051",
+      "slug": "policy-independent-git-and-push-target",
+      "title": "Make ledger delivery independent of the event loop policy and push to the configured branch",
+      "feature_id": "FEAT-1113",
+      "feature": "ledger-integration-fixes",
+      "spec": "sdd/specs/ledger-integration-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC4"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Only task of the feature; both fixes edit integration.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-7051-policy-independent-git-and-push-target.md"
+    }
+  ]
+}
