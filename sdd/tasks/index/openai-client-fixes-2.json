@@ -56,5 +56,22 @@
       "file": "sdd/tasks/completed/TASK-7050-gpt56-function-tool-effort.md",
       "verification": "verified"
     }
-  ]
+  ],
+  "issue_resolutions": {
+    "issue:c3384ec7665d": {
+      "issue_id": "issue:c3384ec7665d",
+      "outcome": "resolved",
+      "reason": "OpenAIClient now defaults reasoning_effort to \"none\" for gpt-5.6 chat requests with function tools. Offline wire tests cover ask and ask_stream (33 passed). Not verified against the live API.",
+      "task_ids": [
+        "TASK-7050"
+      ],
+      "commit_shas": [
+        "ec02b84e6541cbee3d4f53af0913478fc6037a3e"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot-client-openai/src/parrot/clients/openai/client.py",
+        "packages/ai-parrot-client-openai/tests/unit/test_openai_completion_params.py"
+      ]
+    }
+  }
 }
