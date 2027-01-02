@@ -3,7 +3,7 @@
 **Feature**: FEAT-1112 — GPT-5.6 function tools on Chat Completions
 **Spec**: `sdd/specs/openai-client-fixes-2.spec.md`
 **Discovered-from**: `issue:c3384ec7665d`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -185,3 +185,17 @@ Work in the FEAT-1112 worktree. Check the spec, contract and index before editin
 and commit its index separately. Run tests with both package source roots on PYTHONPATH. Commit only declared
 changes and finalize with `parrot sdd task finalize` using real evidence and the implementation HEAD.
 Record the issue resolution for closeout and leave integration to the operator.
+
+## Completion Note
+
+- Task: TASK-7050
+- Feature: openai-client-fixes-2
+- Implementation SHA: 66f69b41c531b3c4bf6bb5a673dfb7f5f772e45d
+- Closed at (UTC): 2027-01-02T12:12:43+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 74s · Tokens: 92939 total |
