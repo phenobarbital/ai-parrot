@@ -783,3 +783,27 @@ def test_quarantine_refuses_the_claim_limit_key(
     assert main(["--action", "status", "--root", str(tmp_path)]) == 4
     assert closure_store.CLAIMS_LIMIT_ENTRY in json.loads(capsys.readouterr().out)["unreadable"]
     assert not (ledger_dir / "closure" / "quarantine").exists()
+
+
+def test_retry_exit_reads_the_unreadable_marker_not_the_error_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """issue:d84b6078a126: the retry action trusts the row marker and never scans the store again."""
+    rows = [
+        {"operation_id": "a" * 64, "phase": "error", "error": "bad manifest", "error_code": "unreadable_record"},
+        {"operation_id": "f" * 64, "phase": "complete"},
+    ]
+
+    async def fake_retry(**_: object) -> list[dict[str, str]]:
+        """Provide both a marked error and a successful receipt."""
+        return rows
+
+    async def no_scan(_store: object) -> None:
+        """Fail if the CLI scans again after receiving the rows."""
+        raise AssertionError("the retry action must not scan the store again")
+
+    monkeypatch.setattr(issue_closure, "retry_report", fake_retry)
+    monkeypatch.setattr(closeout_cli, "_scan_for_cli", no_scan)
+    assert main(["--action", "retry", "--root", str(tmp_path)]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "conflict" and report["receipts"] == rows

@@ -930,7 +930,7 @@ def _claim_action(root: Path, args: argparse.Namespace) -> tuple[dict, int]:
 
 async def _retry_action(root: Path, args: argparse.Namespace) -> tuple[dict, int]:
     """Report every result and keep unreadable operations visible beside healthy ones."""
-    from parrot.sdd.scripts.issue_closure import _storage, _unreadable_operation_id, retry_report
+    from parrot.sdd.scripts.issue_closure import UNREADABLE_RECORD, _storage, retry_report
 
     _, directory, store = await asyncio.to_thread(_storage, root)
     if args.dry_run:
@@ -940,23 +940,11 @@ async def _retry_action(root: Path, args: argparse.Namespace) -> tuple[dict, int
             ids = [args.operation]
         return {"action": "retry", "status": "would-retry", "operations": ids, "unreadable": scan.unreadable}, 0
 
-    reports = await retry_report(repo_root=root, operation_id=args.operation)
-    # Retry rows carry error text. The scan identifies corrupt records independently of that text.
-    scan = await _scan_for_cli(store)
-    unreadable = {}
-    for entry, error in scan.unreadable.items():
-        if not entry.startswith("operations/"):
-            continue
-        key = _unreadable_operation_id(entry) or entry
-        if args.operation is None or args.operation == key:
-            unreadable[key] = error
-    by_operation = {row["operation_id"]: row for row in reports}
-    for key, error in unreadable.items():
-        by_operation[key] = {"operation_id": key, "phase": "error", "error": error}
-    rows = [by_operation[key] for key in sorted(by_operation)]
+    rows = await retry_report(repo_root=root, operation_id=args.operation)
     codes = set()
     for row in rows:
-        if row["operation_id"] in unreadable or row["phase"] == "blocked":
+        # The scan marks an unreadable record; its error text never decides the exit.
+        if row.get("error_code") == UNREADABLE_RECORD or row["phase"] == "blocked":
             codes.add(3)
         elif row["phase"] == "error":
             codes.add(_exception_report("retry", ValueError(str(row["error"])))[1])
