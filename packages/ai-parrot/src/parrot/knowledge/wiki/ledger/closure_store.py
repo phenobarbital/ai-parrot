@@ -191,6 +191,7 @@ def _git(directory: Path, *args: str, git_dir: bool = False, input_text: str | N
         check=True,
         input=input_text,
         text=True,
+        encoding="utf-8",
         errors="surrogateescape",
         timeout=timeout,
         env=env,
@@ -448,8 +449,7 @@ class ClosureStore:
         if len(_json_bytes(intent.model_dump(mode="json"))) > _MANIFEST_LIMIT:
             raise ValueError("closure manifest exceeds size limit")
         repo_root = repo_root.resolve(strict=True)
-        repository = Path(_git(repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\n"))
-        repository = repository.resolve(strict=True)
+        repository = repository_id(repo_root)
         if str(repository) != intent.repository:
             raise ValueError("closure repository identity mismatch")
         if repository not in (repo_root, repo_root / ".git") and self._root.is_relative_to(repo_root):
@@ -522,13 +522,14 @@ class ClosureStore:
         """Validate an operation without changing its receipt, evidence or refs."""
         return await asyncio.to_thread(self._load_visible, operation_id)
 
-    def _scan(self) -> ClosureScan:
-        """Read bounded operation and binding snapshots, isolating corrupt entries."""
+    def _scan_operations(self) -> tuple[dict[str, tuple[ClosureIntent, ClosureReceipt]], dict[Path, Exception]]:
+        """Read visible operations and return any per-entry failures."""
         operations: dict[str, tuple[ClosureIntent, ClosureReceipt]] = {}
-        unreadable: dict[str, str] = {}
+        failures: dict[Path, Exception] = {}
 
         def report(path: Path, exc: Exception) -> None:
-            unreadable[path.relative_to(self._root).as_posix()] = str(exc)
+            """Keep the original exception for this path."""
+            failures[path] = exc
 
         for path in _entries(self._operations):
             stage = re.fullmatch(r"\.([a-f0-9]{64})\.staging", path.name)
@@ -555,6 +556,18 @@ class ClosureStore:
                     report(path, ValueError("closure record is incomplete"))
             except (OSError, ValueError) as exc:
                 report(path, exc)
+        return operations, failures
+
+    def _scan(self) -> ClosureScan:
+        """Read bounded operation and binding snapshots, isolating corrupt entries."""
+        operations, failures = self._scan_operations()
+        unreadable: dict[str, str] = {}
+
+        def report(path: Path, exc: Exception) -> None:
+            unreadable[path.relative_to(self._root).as_posix()] = str(exc)
+
+        for path, exc in failures.items():
+            report(path, exc)
 
         remaining = _ENUMERATION_LIMIT
         for directory in _entries(self._claims):
@@ -627,29 +640,14 @@ class ClosureStore:
 
     def _pending(self) -> list[str]:
         """Return nonterminal IDs and report malformed operation entries."""
-        operation_ids = set()
-        for path in _entries(self._operations):
-            if re.fullmatch(r"\.[a-f0-9]{64}\.staging", path.name):
-                try:
-                    mode = _check_path(path).lstat().st_mode
-                except FileNotFoundError:
-                    pass  # A writer may have just published this directory.
-                else:
-                    if not stat.S_ISDIR(mode):
-                        raise ValueError(f"invalid closure staging directory: {path}")
-                operation_id = path.name[1:65]
-                directory = self._operation_dir(operation_id)
-                if _check_path(path / "manifest.json").exists() or _check_path(directory).exists():
-                    operation_ids.add(operation_id)
-            else:
-                self._operation_dir(path.name)
-                operation_ids.add(path.name)
-        result = []
-        for operation_id in sorted(operation_ids):
-            _, receipt = self._load_visible(operation_id)
-            if receipt.phase not in {"complete", "superseded", "blocked"}:
-                result.append(operation_id)
-        return result
+        operations, failures = self._scan_operations()
+        if failures:
+            raise failures[min(failures)]
+        return sorted(
+            operation_id
+            for operation_id, (_, receipt) in operations.items()
+            if receipt.phase not in {"complete", "superseded", "blocked"}
+        )
 
     async def pending(self) -> list[str]:
         """Read a bounded stable snapshot without creating storage."""

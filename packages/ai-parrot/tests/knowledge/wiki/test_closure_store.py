@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import multiprocessing
+import re
 import subprocess
 from multiprocessing.synchronize import Barrier
 from pathlib import Path
@@ -454,3 +455,48 @@ async def test_scan_limit_is_reported_under_a_key_quarantine_refuses(
             await store.quarantine(entry, reason="repair")
     assert all(path.is_file() for path in paths)
     assert not (tmp_path / "ledger" / "closure" / "quarantine").exists()
+
+
+def test_git_helper_decodes_utf8_and_prepare_uses_repository_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git output is decoded as UTF-8 whatever the locale, and one helper names the repository."""
+    repo, worktree, base = _repo(tmp_path)
+    seen: list[dict[str, object]] = []
+    run = subprocess.run
+
+    def record(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
+        """Record the subprocess options while still running Git."""
+        seen.append(kwargs)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    storage._git(worktree, "rev-parse", "HEAD")
+    assert seen[-1]["encoding"] == "utf-8" and seen[-1]["errors"] == "surrogateescape"
+    monkeypatch.setattr(subprocess, "run", run)
+    calls: list[Path] = []
+    original = storage.repository_id
+
+    def counted(root: Path) -> Path:
+        """Record repository lookups while resolving the real Git directory."""
+        calls.append(root)
+        return original(root)
+
+    monkeypatch.setattr(storage, "repository_id", counted)
+    asyncio.run(ClosureStore(tmp_path / "ledger").prepare(_intent(repo, worktree, base), repo_root=worktree))
+    assert calls == [worktree.resolve()]
+
+
+@pytest.mark.asyncio
+async def test_pending_raises_what_scan_reports(tmp_path: Path) -> None:
+    """pending() and scan() read operations through one enumerator."""
+    repo, worktree, base = _repo(tmp_path)
+    store = ClosureStore(tmp_path / "ledger")
+    intent = _intent(repo, worktree, base)
+    await store.prepare(intent, repo_root=worktree)
+    assert await store.pending() == [intent.operation_id]
+    (tmp_path / "ledger" / "closure" / "operations" / "stray").write_bytes(b"stray")
+    scan = await store.scan()
+    assert set(scan.operations) == {intent.operation_id}
+    with pytest.raises(ValueError, match=re.escape(scan.unreadable["operations/stray"])):
+        await store.pending()
