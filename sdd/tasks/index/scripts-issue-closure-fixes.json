@@ -163,7 +163,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "M",
       "depends_on": [
@@ -178,8 +178,9 @@
       "parallelism_notes": "Serialized after TASK-7005 (same function _retry_action in close_resolved_issues.py and its test file) and TASK-7007 (tests/sdd/test_issue_closure.py; through it after TASK-7004, which edits _retry_pass in issue_closure.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7008-retry-rows-unreadable-marker.md"
+      "completed_at": "2027-01-02T12:17:41+00:00",
+      "file": "sdd/tasks/completed/TASK-7008-retry-rows-unreadable-marker.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7009",
