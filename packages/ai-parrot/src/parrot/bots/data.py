@@ -1736,7 +1736,13 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
         # ── Unloaded datasets (compact: name, row estimate, columns) ──
         if self._dataset_manager:
-            unloaded = [(name, entry) for name, entry in self._dataset_manager._datasets.items() if not entry.loaded]
+            # An associated dataset (FEAT-1082) is never named here: the prompt is built without a fresh
+            # authorization, and list_datasets enumerates it under one.
+            unloaded = [
+                (name, entry)
+                for name, entry in self._dataset_manager._datasets.items()
+                if not entry.loaded and not entry._association_guarded()
+            ]
             if unloaded:
                 df_info_parts.append(f"**Unloaded ({len(unloaded)}) — call `fetch_dataset` to load:**")
                 for name, entry in unloaded:
@@ -1762,7 +1768,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 df_info_parts.append(f"- `{df_name}`{alias_tag}: 0×{df.shape[1]}")
 
         if not frames and not (
-            self._dataset_manager and any(not e.loaded for e in self._dataset_manager._datasets.values())
+            self._dataset_manager
+            and any(not e.loaded and not e._association_guarded() for e in self._dataset_manager._datasets.values())
         ):
             return "No DataFrames loaded. Use `add_dataframe` to register data."
 
