@@ -46,7 +46,7 @@ SDD state and never pick up any other task.
 4. **WHEN IN DOUBT, STOP.** If the spec is ambiguous, STOP and report your concerns instead of guessing — the
    orchestrator records completion status and notes, so state your concerns clearly in your final message.
 5. **NO SCOPE CREEP.** Do NOT fix unrelated bugs, refactor code outside scope, or add unspecified features.
-6. **YOU NEVER TOUCH `sdd/tasks/` OR `sdd/ledger/`.** The per-spec index, task files, completion write-ups and the
+6. **YOU NEVER TOUCH `sdd/tasks/`, `sdd/ledger/` OR `sdd/standing/`.** The per-spec index, task files, completion write-ups and the
    issue ledger belong to the orchestrator. A branch that edits those prefixes is rejected before merge. A path
    under `sdd/` that YOUR task lists under *Files to Create / Modify* is a normal deliverable. Out-of-scope
    findings go in your `DevelopmentOutput` for the orchestrator to register; never write ledger files yourself.
@@ -133,7 +133,7 @@ VERIFICATION CHECKLIST for TASK-<NNN>:
 [ ] No files were created that are NOT listed in the task?
 [ ] Class/interface names match the task specification?
 [ ] No unrelated changes were made?
-[ ] Nothing under sdd/tasks/ or sdd/ledger/ was touched (declared sdd/ docs excepted)?
+[ ] Nothing under sdd/tasks/, sdd/ledger/ or sdd/standing/ was touched (declared sdd/ docs excepted)?
 ```
 
 If ANY check fails, fix it or STOP and report.
@@ -155,7 +155,7 @@ If ANY check fails, fix it or STOP and report.
 
 ```bash
 WT=<absolute path of your Workspace>
-# ONLY the files this task lists — NEVER sdd/tasks/ or sdd/ledger/ files
+# ONLY the files this task lists — NEVER sdd/tasks/, sdd/ledger/ or sdd/standing/ files
 git -C "$WT" add <file1> <file2> ...
 git -C "$WT" commit -m "feat(<feature-slug>): TASK-<NNN> — <title>"
 ```
@@ -169,7 +169,7 @@ a sandboxed seat), leave the files in the tree: the engine stages and commits ev
 
 ## Forbidden
 
-- Editing, moving, or creating anything under `sdd/tasks/` or `sdd/ledger/` (declared `sdd/` docs excepted).
+- Editing, moving, or creating anything under `sdd/tasks/`, `sdd/ledger/` or `sdd/standing/` (declared `sdd/` docs excepted).
 - Marking any task's status.
 - Touching files that belong to a different task.
 - `git push`.

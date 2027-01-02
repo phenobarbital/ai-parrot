@@ -205,6 +205,33 @@ class _Stdin:
         return self.value
 
 
+@pytest.mark.parametrize(
+    "declared",
+    ["sdd/standing", "sdd/standing/INDEX.md", "sdd/standing/notes/x.md", "alias_in.md", "sdd/standing/alias_out.py"],
+)
+def test_standing_task_packet_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: str) -> None:
+    """A standing path is refused by its written or resolved name, even when the spec approves it."""
+    feature = _Feature(tmp_path, monkeypatch)
+    if declared != "sdd/standing":
+        _write(feature.root, "sdd/standing/INDEX.md", "# standing\n")
+        (feature.root / "alias_in.md").symlink_to("sdd/standing/INDEX.md")
+        (feature.root / "sdd/standing/alias_out.py").symlink_to("../../src/preview.py")
+    with (feature.root / SPEC).open("a", encoding="utf-8") as handle:
+        handle.write(f"\nAlso: `{declared}`\n")
+    _commit(feature.root, "Standing fixtures")
+    payload = feature.verification()
+    request = feature.request(payload, task_markdown=feature.markdown("AC2", declared))
+    clean = feature.snapshot()
+
+    result = feature.apply(request)
+
+    assert result["exit_code"] == 2, result
+    assert "protected path" in result["message"]
+    assert feature.snapshot() == clean
+    assert feature.next_task_id() == 10
+    assert not (feature.base / JOURNAL).exists()
+
+
 def test_assignment_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Refusals have no effect. One publication allocates one ID and replay or pending work allocates none."""
     feature = _Feature(tmp_path, monkeypatch)

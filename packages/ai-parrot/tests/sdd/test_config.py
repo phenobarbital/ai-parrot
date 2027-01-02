@@ -62,6 +62,54 @@ def test_extra_keys_rejected() -> None:
         SddConfig(nope=1)
 
 
+@pytest.mark.parametrize("entry", ["/absolute/rules.md", "rules/../other.md"])
+def test_extra_targets_reject_absolute_and_parent(tmp_path: Path, entry: str) -> None:
+    """Extra targets preserve valid order and reject absolute and parent paths."""
+    targets = ["docs/rules.md", "packages/example/conventions.md"]
+    assert SddConfig().conventions_extra_targets == []
+    assert SddConfig(conventions_extra_targets=targets).conventions_extra_targets == targets
+    with pytest.raises(ValidationError) as error:
+        SddConfig(conventions_extra_targets=[entry])
+    assert repr(entry) in str(error.value)
+
+    root = _repo(tmp_path, {"conventions_extra_targets": targets})
+    assert load_sdd_config(root).conventions_extra_targets == targets
+    (root / "sdd" / "config.json").write_text(json.dumps({"conventions_extra_targets": [entry]}), encoding="utf-8")
+    with pytest.raises(SddConfigError) as error:
+        load_sdd_config(root)
+    assert repr(entry) in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "entry,targets",
+    [
+        ("docs/rules.md", ["docs/rules.md", "docs/rules.md"]),
+        ("C:/rules.md", ["C:/rules.md"]),
+        ("C:rules.md", ["C:rules.md"]),
+        ("", [""]),
+        ("docs//rules.md", ["docs//rules.md"]),
+        ("docs/rules.md/", ["docs/rules.md/"]),
+        ("docs\\rules.md", ["docs\\rules.md"]),
+        ("./rules.md", ["./rules.md"]),
+        ("docs/./rules.md", ["docs/./rules.md"]),
+        (".git/rules.md", [".git/rules.md"]),
+        ("docs/.GIT/rules.md", ["docs/.GIT/rules.md"]),
+        ("sdd/standing/notes/rules.md", ["sdd/standing/notes/rules.md"]),
+        ("SDD/STANDING/rules.md", ["SDD/STANDING/rules.md"]),
+        (".agent/rules/codebase-conventions.md", [".agent/rules/codebase-conventions.md"]),
+        (".claude/rules/codebase-conventions.md", [".claude/rules/codebase-conventions.md"]),
+        ("docs/rules.txt", ["docs/rules.txt"]),
+        ("docs/rules.MD", ["docs/rules.MD"]),
+    ],
+)
+def test_extra_targets_reject_reserved_paths(tmp_path: Path, entry: str, targets: list[str]) -> None:
+    """The loader reports each invalid or reserved raw target."""
+    root = _repo(tmp_path, {"conventions_extra_targets": targets})
+    with pytest.raises(SddConfigError) as error:
+        load_sdd_config(root)
+    assert repr(entry) in str(error.value)
+
+
 def test_base_equals_hotfix_rejected() -> None:
     with pytest.raises(ValidationError, match="must differ"):
         SddConfig(base_branch="main", hotfix_base="main")

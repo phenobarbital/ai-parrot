@@ -36,6 +36,7 @@ from parrot.sdd.audit import EXTERNAL_TOOL_RE, missing_tools, scan_paths  # TASK
 
 if TYPE_CHECKING:  # pragma: no cover
     from parrot.sdd.config import SddConfig
+    from parrot.sdd.conventions.generate import _ProjectionPlan
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +144,8 @@ _GUARD_MARKERS = ("worktree guard --hook", "worktree_environment")
 FileState = Literal["missing", "current", "outdated", "edited", "foreign"]
 #: Plan vocabulary (C5). install: write | upgrade | overwrite | skip-current | skip-edited | skip-foreign |
 #: seed | skip-seed | gitignore | gitattributes | ledger-hooks | ledger-seed | config-seed | base-branch | dangerous-guard |
-#: experience-hooks | experience-namespace | toolkits | procedure-index. uninstall: remove |
+#: experience-hooks | experience-namespace | toolkits | procedure-index | generate | skip-generated | skip-empty |
+#: skip-too-large | retire-generated | refresh-index. uninstall: remove |
 #: keep-edited | keep-foreign | skip-missing | keep-shared | gitignore-remove | gitattributes-remove |
 #: keep-gitattributes | ledger-hooks-remove | keep-ledger-hooks | toolkits-remove | receipt-remove.
 #: stale: stale-remove | keep-stale | skip-symlink.   [rev 0.5 C23 / D5]
@@ -186,6 +188,12 @@ PlanAction = Literal[
     "stale-remove",
     "keep-stale",
     "skip-symlink",
+    "generate",
+    "skip-generated",
+    "skip-empty",
+    "skip-too-large",
+    "retire-generated",
+    "refresh-index",
 ]
 
 
@@ -283,15 +291,24 @@ def _sha256(data: bytes) -> str:
 
 
 def _empty_receipt() -> dict[str, Any]:
-    return {"schema_version": RECEIPT_SCHEMA_VERSION, "version": None, "files": {}, "blocks": {}, "ledger_hooks": []}
+    return {
+        "schema_version": RECEIPT_SCHEMA_VERSION,
+        "version": None,
+        "files": {},
+        "blocks": {},
+        "ledger_hooks": [],
+        "generated": {},
+        "packs": {},
+    }
 
 
 def load_receipt(root: Path) -> dict[str, Any]:
     """Return ``<root>/sdd/.sdd-installed.json`` or an empty receipt when absent.
 
     Shape: ``{"schema_version": 1, "version": "<ai-parrot that wrote it>" | None, "files": {target: sha256},
-    "blocks": {".gitattributes": sha256}, "ledger_hooks": [event, ...]}`` — missing ``blocks`` / ``ledger_hooks``
-    keys default to ``{}`` / ``[]``. An unreadable or wrong-schema receipt is treated as empty and logged at
+    "blocks": {".gitattributes": sha256}, "ledger_hooks": [event, ...], "generated": {target: sha256},
+    "packs": {name: metadata}}`` — missing ``blocks`` / ``ledger_hooks`` / ``generated`` / ``packs`` keys default to
+    ``{}`` / ``[]`` / ``{}`` / ``{}``; a non-mapping ``generated`` or ``packs`` value also becomes ``{}``. An unreadable or wrong-schema receipt is treated as empty and logged at
     WARNING (never raises).
     """
     path = root / RECEIPT_PATH
@@ -323,6 +340,9 @@ def load_receipt(root: Path) -> dict[str, Any]:
     toolkits = data.get("toolkits")
     if isinstance(toolkits, list):
         receipt["toolkits"] = [t for t in toolkits if isinstance(t, str)]  # C34
+    for key in ("generated", "packs"):
+        value = data.get(key)
+        receipt[key] = dict(value) if isinstance(value, dict) else {}
     return receipt
 
 
@@ -1146,8 +1166,43 @@ def plan_install(
     dangerous_guard: bool = True,
     sdd_coder: bool = True,
     agy_permissions: bool = True,
+    regenerate_conventions: bool = False,
 ) -> list[PlannedAction]:
-    """Pure: the ordered plan for ``install`` (assets, seeds, gitignore, ledger, config). No I/O writes."""
+    """Pure: the ordered plan for ``install`` (assets, seeds, conventions, gitignore, ledger, config). No I/O writes.
+
+    Raises:
+        ValueError: unknown host or blocking standing-store lint findings; ``SddConfigError`` (a ``ValueError``)
+            for a malformed ``sdd/config.json`` or invalid conventions destinations.
+    """
+    plan, _ = _plan_install(
+        root,
+        hosts,
+        keep_edits=keep_edits,
+        hook=hook,
+        base_branch=base_branch,
+        dangerous_guard=dangerous_guard,
+        sdd_coder=sdd_coder,
+        agy_permissions=agy_permissions,
+        regenerate_conventions=regenerate_conventions,
+    )
+    return plan
+
+
+def _plan_install(
+    root: Path,
+    hosts: Sequence[str],
+    *,
+    keep_edits: bool = False,
+    hook: str = GUARD_HOOK_LINE,
+    base_branch: str | None = None,
+    dangerous_guard: bool = True,
+    sdd_coder: bool = True,
+    agy_permissions: bool = True,
+    regenerate_conventions: bool = False,
+) -> tuple[list[PlannedAction], _ProjectionPlan]:
+    """Return all preview steps plus the validated conventions snapshot used by application. No I/O writes."""
+    from parrot.sdd.conventions.generate import _plan_conventions
+
     receipt = load_receipt(root)
     plan: list[PlannedAction] = []
     for entry in _selected(load_manifest(), _validate_hosts(hosts)):
@@ -1171,6 +1226,8 @@ def plan_install(
             plan.append(PlannedAction(action="skip-foreign", target=target, note="not recorded in the receipt"))
         else:
             plan.append(PlannedAction(action="overwrite", target=target, note="not recorded in the receipt"))
+    projection = _plan_conventions(root, hosts, receipt, regenerate=regenerate_conventions)
+    plan.extend(PlannedAction(**outcome.model_dump()) for outcome in projection.outcomes)
     plan.append(PlannedAction(action="gitignore", target=".gitignore"))
     plan.append(PlannedAction(action="gitattributes", target=".gitattributes"))  # rev 0.5 C23, any host
     plan.append(PlannedAction(action="ledger-hooks", target=".git/hooks"))  # rev 0.5 C23, any host
@@ -1194,7 +1251,7 @@ def plan_install(
     if sdd_coder:
         plan.append(PlannedAction(action="toolkits", target=", ".join(SDD_TOOLKITS)))  # C34
     plan.append(PlannedAction(action="procedure-index", target=".parrot/procedure/procedures.json"))  # FEAT-891
-    return plan
+    return plan, projection
 
 
 # --------------------------------------------------------------------------
@@ -1732,7 +1789,8 @@ def project_conventions_gaps(root: Path) -> tuple[str, str] | None:
 
     Causes: ``.agent/rules/codebase-conventions.md`` is missing; ``sdd/CONVENTIONS.md`` is missing or its
     text equals the seed shipped at ``_assets_root() / "sdd" / "CONVENTIONS.md"`` (line endings normalized
-    to ``\\n``, trailing whitespace stripped). Read-only and never raises: an OSError returns None.
+    to ``\\n``, trailing whitespace stripped); or the selected pack metadata differs from the receipt.
+    The check is read-only and returns None if the conventions files cannot be read.
 
     Returns:
         A ``(cause, fix)`` pair with any causes joined by ``" and "``, or None if no gap is detected.
@@ -1752,7 +1810,16 @@ def project_conventions_gaps(root: Path) -> tuple[str, str] | None:
             current = conventions.read_text(encoding="utf-8")
             if current.replace("\r\n", "\n").rstrip() == seed.replace("\r\n", "\n").rstrip():
                 causes.append("sdd/CONVENTIONS.md is still the unfilled template")
-    except OSError as exc:
+
+        from parrot.sdd.conventions.detect import detect_stack, tracked_files
+        from parrot.sdd.conventions.packs import load_packs, select_packs
+
+        paths = tracked_files(root)
+        selected = select_packs(load_packs()[0], detect_stack(root, files=paths), paths or ())
+        selected_metadata = {pack.name: {"version": pack.version, "origin": pack.origin} for pack in selected}
+        if selected_metadata != load_receipt(root)["packs"]:
+            causes.append("the detected stack differs from the generated conventions")
+    except (OSError, UnicodeError) as exc:
         logger.debug("project conventions check skipped: %s", exc)
         return None
     if not causes:
@@ -1856,8 +1923,12 @@ def install_sdd_integration(
     dangerous_guard: bool = True,
     sdd_coder: bool = True,
     agy_permissions: bool = True,
+    regenerate_conventions: bool = False,
 ) -> list[str]:
     """Deploy packaged SDD assets for ``hosts`` into ``root``, replacing older or hand-edited copies.
+
+    Generated conventions targets are planned once (validated snapshot), previewed, and applied from that same
+    snapshot after the seeds exist; they are never written through the manifest asset writer.
 
     Args:
         root: Target repository root (need not be a Python project).
@@ -1882,18 +1953,22 @@ def install_sdd_integration(
         push_base: C31 — also ``git push -u origin <base_branch>`` when origin lacks it.
         hotfix_base: C31 — seed ``sdd/config.json`` with this hotfix branch (when absent). Needed when
             ``base_branch`` is ``main`` (the default hotfix branch): the two must differ.
+        regenerate_conventions: Replace edited or hand-written conventions rule files when the render is valid
+            and non-empty. It does not bypass validation or path protection.
 
     Returns:
         Human-readable action log; skipped conflicts and audit findings start with ``warning:``;
-        dry-run lines start with ``plan:``.
+        dry-run lines start with ``plan:``, followed by any conventions ``warning:`` lines.
 
     Raises:
-        ValueError: unknown host; ``SddConfigError`` (a ``ValueError``) for a malformed existing
-            ``sdd/config.json``, raised before anything is written.
+        ValueError: unknown host or blocking standing-store lint findings; ``SddConfigError`` (a ``ValueError``)
+            for a malformed existing ``sdd/config.json`` or invalid conventions destinations. All are raised
+            before anything is written.
         RuntimeError: packaged manifest missing/unsupported.
         LegacyWorktreesError: worktrees are still registered under .claude/worktrees/ (nothing is written).
     """
     from parrot.sdd.config import LegacyWorktreesError, legacy_migration_recipe, legacy_worktrees
+    from parrot.sdd.conventions.generate import _apply_conventions
 
     legacy = legacy_worktrees(root)
     if legacy:
@@ -1916,7 +1991,7 @@ def install_sdd_integration(
         if not (root / "sdd/config.json").exists():
             seed = config
     hook, form = guard_hook_command(portable=portable, root=root)
-    plan = plan_install(
+    plan, projection = _plan_install(
         root,
         hosts,
         keep_edits=keep_edits,
@@ -1925,13 +2000,24 @@ def install_sdd_integration(
         dangerous_guard=dangerous_guard,
         sdd_coder=sdd_coder,
         agy_permissions=agy_permissions,
+        regenerate_conventions=regenerate_conventions,
     )
     if dry_run:
-        return [str(step) for step in plan]
+        return [str(step) for step in plan] + projection.warnings
     receipt = load_receipt(root)
     by_target = {e["target"]: e for e in load_manifest()}
     actions: list[str] = []
     for step in plan:
+        # Projection verbs belong to _apply_conventions: _apply_asset writes manifest bytes before its verb lookup.
+        if step.action in {
+            "generate",
+            "skip-generated",
+            "skip-empty",
+            "skip-too-large",
+            "retire-generated",
+            "refresh-index",
+        }:
+            continue
         if step.target in by_target:
             actions.append(_apply_asset(root, by_target[step.target], step, receipt, hook))
         elif step.action == "gitignore":
@@ -1958,6 +2044,7 @@ def install_sdd_integration(
             actions.extend(_install_toolkits_step(root, hosts, receipt, portable=portable))
         elif step.action == "procedure-index":
             actions.extend(_install_procedure_index_step(root, receipt))
+    actions.extend(_apply_conventions(root, projection, receipt))
     _save_receipt(root, receipt)
     actions.append(f"{RECEIPT_PATH} — written; commit it with the installed files (it drives upgrades and uninstall)")
     actions.append(_test_command_warning(config) or "")

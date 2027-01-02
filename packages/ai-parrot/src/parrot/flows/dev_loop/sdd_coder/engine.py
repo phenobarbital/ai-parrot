@@ -71,7 +71,7 @@ from parrot.knowledge.wiki.ledger.coder_reviews import (
 from parrot.knowledge.wiki.store import estimate_tokens
 from parrot.knowledge.wiki.experience.service import ExperienceService
 from parrot.flows.dev_loop.procs import git_env, run_bounded
-from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
+from parrot.flows.dev_loop.protected_paths import STANDING_PREFIX, is_protected_agent_config
 from parrot.flows.dev_loop.agent_builder import (
     DEFAULT_LLM_TURNS_PER_FILE,
     ENV_LLM_TURNS_PER_FILE,
@@ -407,6 +407,22 @@ def _protected_note(paths: List[str]) -> str:
     if not touched:
         return ""
     return "protected_host_path: a coder may not change " + ", ".join(touched) + "; apply it from a host session.\n"
+
+
+def _is_standing_path(path: str) -> bool:
+    """Return whether the repository-relative ``path`` is the standing store or lies inside it."""
+    return path == STANDING_PREFIX.rstrip("/") or path.startswith(STANDING_PREFIX)
+
+
+def _probe_failed(task_id: str, probe: str, err: str, *, branch: str, path: str) -> TaskResult:
+    """Fail a delivery closed when the git ``probe`` that should describe it did not run."""
+    return TaskResult(
+        task_id=task_id,
+        outcome="failed",
+        branch=branch,
+        worktree_path=path,
+        diagnostics=f"{probe}_probe_failed: {err.strip()}",
+    )
 
 
 async def _consolidate_diff_base(feature_branch: str, branch: str, *, cwd: str) -> str:
@@ -4938,10 +4954,27 @@ class SddCoderEngine:
         Returns:
             `None` when the tree is clean or became clean (consolidation proceeds),
             otherwise a terminal `TaskResult`: undeclared leftovers are a fidelity
-            violation, never a silently-dropped file.
+            violation, never a silently-dropped file. A dirty path in the standing
+            store (either end of a rename, declared or not) is a fidelity violation
+            returned before anything is staged, and a failed status probe is `failed`.
         """
-        _rc, status, _err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
+        rc, status, err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
+        if rc != 0:
+            return _probe_failed(task.task_id, "status", err, branch=branch, path=path)
         dirty = self._dirty_paths(status)
+        standing = sorted({p for p in dirty if _is_standing_path(p)})
+        if standing:
+            return TaskResult(
+                task_id=task.task_id,
+                outcome="fidelity_violation",
+                branch=branch,
+                worktree_path=path,
+                unexpected_files=standing,
+                diagnostics=(
+                    "protected_standing_path: a coder may not change the standing store; nothing was staged:\n"
+                    + "\n".join(standing)
+                ),
+            )
         declared = {p for p in expected if not is_protected_sdd_path(p) and not is_protected_agent_config(p)}
         # Declared-but-ignored deliverables: a pathspec-limited `ls-files` names exactly
         # the declared paths git would otherwise hide. Missing or tracked declared paths
@@ -4993,7 +5026,9 @@ class SddCoderEngine:
                     diagnostics=f"extract_commit_failed: {err.strip()}",
                 )
 
-        _rc, status, _err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
+        rc, status, err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
+        if rc != 0:
+            return _probe_failed(task.task_id, "status", err, branch=branch, path=path)
         excess_ignored = [p for p in ignored_declared if p not in matched]
         leftover = sorted(set(self._dirty_paths(status)) | set(excess_ignored))
         if leftover:
@@ -5347,8 +5382,11 @@ class SddCoderEngine:
         # base, but ALSO covers the re-merge case (`branch` already an ancestor of
         # `ctx.feature_branch` — see its docstring) that a plain `git merge-base` gets wrong.
         diff_base = await _consolidate_diff_base(ctx.feature_branch, branch, cwd=ctx.worktree)
-        _rc, diff, _err = await _git("diff", "--name-only", f"{diff_base}..{branch}", cwd=ctx.worktree)
-        changed = [p for p in diff.splitlines() if p.strip()]
+        # NUL-separated: a quoted or multiline name must reach the protected-path checks verbatim.
+        rc, diff, err = await _git("diff", "--name-only", "-z", f"{diff_base}..{branch}", cwd=ctx.worktree)
+        if rc != 0:
+            return _probe_failed(task.task_id, "diff", err, branch=branch, path=path)
+        changed = [p for p in diff.split("\0") if p]
         if not changed and not await self._merged_by_hand(ctx, branch):
             # `[] ⊆ expected` would pass fidelity vacuously and the no-op merge would be
             # reported `merged` with zero commits (FEAT-597 AC1). The one legitimate empty
@@ -5365,9 +5403,17 @@ class SddCoderEngine:
                     f"(declared {len(expected)} file(s): {shown}); nothing was merged"
                 ),
             )
-        # `--no-renames`: rename detection would hide the removed side of a moved agent definition.
-        _rc, sides, _err = await _git("diff", "--name-only", "--no-renames", f"{diff_base}..{branch}", cwd=ctx.worktree)
-        moved_away = [p for p in sides.splitlines() if is_protected_agent_config(p) and p not in changed]
+        # `--no-renames`: rename detection would hide the removed side of a moved protected file.
+        rc, sides, err = await _git(
+            "diff", "--name-only", "-z", "--no-renames", f"{diff_base}..{branch}", cwd=ctx.worktree
+        )
+        if rc != 0:
+            return _probe_failed(task.task_id, "diff", err, branch=branch, path=path)
+        moved_away = [
+            p
+            for p in sides.split("\0")
+            if p and p not in changed and (is_protected_agent_config(p) or is_protected_sdd_path(p))
+        ]
         report = check_fidelity(expected, changed + moved_away)
         if not report.ok:
             return TaskResult(
