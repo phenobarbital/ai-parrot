@@ -678,9 +678,7 @@ class CodexCodeDispatcher:
         reads_prompt = bool(command) and command[-1] == _PROMPT_FROM_STDIN
         return await asyncio.create_subprocess_exec(
             *command,
-            stdin=(
-                asyncio.subprocess.PIPE if reads_prompt else asyncio.subprocess.DEVNULL
-            ),
+            stdin=asyncio.subprocess.PIPE if reads_prompt else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=8 * 1024 * 1024,
@@ -698,17 +696,13 @@ class CodexCodeDispatcher:
             prompt: The complete prompt text.
         """
         stdin = getattr(process, "stdin", None)
-        if (
-            stdin is None
-        ):  # process doubles and subclasses that do not expose a stdin pipe
+        if stdin is None:  # process doubles and subclasses that do not expose a stdin pipe
             return
         try:
             stdin.write(prompt.encode("utf-8"))
             await stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
-            self.logger.debug(
-                "codex closed stdin before reading the whole prompt", exc_info=True
-            )
+            self.logger.debug("codex closed stdin before reading the whole prompt", exc_info=True)
         finally:
             stdin.close()
 

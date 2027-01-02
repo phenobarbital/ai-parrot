@@ -311,32 +311,15 @@ def _render_failures(failures: Sequence[Failure], budget: int) -> list[str]:
     When not everything fits, failures already red at the baseline go last, and a closing line
     counts what was left out.
     """
-    titles = [
-        f"- `{failure.verdict}` `{failure.runner}` `{failure.nodeid}`"
-        for failure in failures
-    ]
-    blocks = [
-        f"\n```text\n{failure.excerpt}\n```" if failure.excerpt else ""
-        for failure in failures
-    ]
+    titles = [f"- `{failure.verdict}` `{failure.runner}` `{failure.nodeid}`" for failure in failures]
+    blocks = [f"\n```text\n{failure.excerpt}\n```" if failure.excerpt else "" for failure in failures]
     if (
-        sum(
-            _size(title) + (_size(block) if block else 0)
-            for title, block in zip(titles, blocks, strict=True)
-        )
+        sum(_size(title) + (_size(block) if block else 0) for title, block in zip(titles, blocks, strict=True))
         <= budget
     ):
-        return [
-            part
-            for title, block in zip(titles, blocks, strict=True)
-            for part in (title, block)
-            if part
-        ]
+        return [part for title, block in zip(titles, blocks, strict=True) for part in (title, block) if part]
 
-    order = sorted(
-        range(len(failures)),
-        key=lambda index: failures[index].verdict == "baseline_red",
-    )
+    order = sorted(range(len(failures)), key=lambda index: failures[index].verdict == "baseline_red")
     remaining = budget - 200  # room for the closing line
     listed: list[int] = []
     for index in order:
@@ -351,9 +334,7 @@ def _render_failures(failures: Sequence[Failure], budget: int) -> list[str]:
         lines.append(titles[index])
         if not blocks[index]:
             continue
-        excerpt = _clip(
-            failures[index].excerpt, _PROMPT_EXCERPT_MAX_BYTES, keep_tail=True
-        )
+        excerpt = _clip(failures[index].excerpt, _PROMPT_EXCERPT_MAX_BYTES, keep_tail=True)
         block = f"\n```text\n{excerpt}\n```"
         if _size(block) > remaining:
             without_excerpt += 1
@@ -396,9 +377,7 @@ def render_for_prompt(verdict: ValidationVerdict) -> str:
 
     tail: list[str] = []
     if verdict.notes:
-        notes = _clip(
-            "\n".join(f"- {note}" for note in verdict.notes), _PROMPT_NOTES_MAX_BYTES
-        )
+        notes = _clip("\n".join(f"- {note}" for note in verdict.notes), _PROMPT_NOTES_MAX_BYTES)
         tail.extend(("", "### Notes", notes))
     if verdict.evidence:
         tail.extend(("", "### Evidence", *(f"- `{path}`" for path in verdict.evidence)))

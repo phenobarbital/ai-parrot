@@ -1234,10 +1234,7 @@ class TestCodexStrictOutputSchema:
 def _stub_codex(tmp_path: Path, body: str) -> str:
     """Write an executable standing in for the codex CLI and return its path."""
     stub = tmp_path / "codex-stub"
-    stub.write_text(
-        f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n{body}",
-        encoding="utf-8",
-    )
+    stub.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n{body}", encoding="utf-8")
     stub.chmod(0o755)
     return str(stub)
 
@@ -1246,9 +1243,7 @@ class TestPromptOverStdin:
     """issue:012e76421277: a large brief must reach codex without touching argv."""
 
     @pytest.mark.asyncio
-    async def test_prompt_larger_than_one_argv_element_is_delivered(
-        self, dispatcher, brief, tmp_path
-    ):
+    async def test_prompt_larger_than_one_argv_element_is_delivered(self, dispatcher, brief, tmp_path):
         received = tmp_path / "received.txt"
         dispatcher.codex_bin = _stub_codex(
             tmp_path,
@@ -1273,12 +1268,8 @@ class TestPromptOverStdin:
         assert "END-OF-EXCERPT" in prompt
 
     @pytest.mark.asyncio
-    async def test_child_that_exits_without_reading_reports_its_own_error(
-        self, dispatcher, brief, tmp_path
-    ):
-        dispatcher.codex_bin = _stub_codex(
-            tmp_path, "sys.stderr.write('not logged in')\nsys.exit(7)\n"
-        )
+    async def test_child_that_exits_without_reading_reports_its_own_error(self, dispatcher, brief, tmp_path):
+        dispatcher.codex_bin = _stub_codex(tmp_path, "sys.stderr.write('not logged in')\nsys.exit(7)\n")
 
         with pytest.raises(DispatchExecutionError, match="exit code 7: not logged in"):
             await dispatcher.dispatch(
