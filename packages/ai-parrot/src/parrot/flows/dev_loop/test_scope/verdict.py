@@ -313,8 +313,11 @@ def _render_failures(failures: Sequence[Failure], budget: int) -> list[str]:
     """
     titles = [f"- `{failure.verdict}` `{failure.runner}` `{failure.nodeid}`" for failure in failures]
     blocks = [f"\n```text\n{failure.excerpt}\n```" if failure.excerpt else "" for failure in failures]
-    if sum(_size(title) + (_size(block) if block else 0) for title, block in zip(titles, blocks)) <= budget:
-        return [part for title, block in zip(titles, blocks) for part in (title, block) if part]
+    if (
+        sum(_size(title) + (_size(block) if block else 0) for title, block in zip(titles, blocks, strict=True))
+        <= budget
+    ):
+        return [part for title, block in zip(titles, blocks, strict=True) for part in (title, block) if part]
 
     order = sorted(range(len(failures)), key=lambda index: failures[index].verdict == "baseline_red")
     remaining = budget - 200  # room for the closing line
