@@ -189,7 +189,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -204,8 +204,9 @@
       "parallelism_notes": "Documents CLAIMS_LIMIT_ENTRY from TASK-7003 (closure_store.py), the aggregate exit from TASK-7005 (_retry_action) and UNREADABLE_RECORD from TASK-7008 (issue_closure.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7009-closure-retry-documentation.md"
+      "completed_at": "2027-01-02T12:20:27+00:00",
+      "file": "sdd/tasks/completed/TASK-7009-closure-retry-documentation.md",
+      "verification": "verified"
     }
   ]
 }
