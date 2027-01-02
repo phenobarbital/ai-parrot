@@ -1,4 +1,5 @@
 ---
+jira: NAV-11124
 type: feature
 base_branch: dev
 projects: [ai-parrot, sdd-tooling]
