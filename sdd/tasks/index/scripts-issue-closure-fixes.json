@@ -67,7 +67,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -78,8 +78,9 @@
       "parallelism_notes": "No dependency: first task to edit issue_closure.py and test_issue_closure.py; shares no file with TASK-7003.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7004-retry-pass-sqlite-isolation.md"
+      "completed_at": "2027-01-02T12:03:14+00:00",
+      "file": "sdd/tasks/completed/TASK-7004-retry-pass-sqlite-isolation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7005",
