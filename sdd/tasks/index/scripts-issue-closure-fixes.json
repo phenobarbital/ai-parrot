@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2027-01-01T02:09:13Z",
-  "completed_at": null,
+  "completed_at": "2027-01-02T12:28:25+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -43,7 +43,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -56,8 +56,9 @@
       "parallelism_notes": "No dependency: first task to edit closure_store.py, close_resolved_issues.py and their two test files.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7003-closure-scan-limit-key.md"
+      "completed_at": "2027-01-02T12:03:06+00:00",
+      "file": "sdd/tasks/completed/TASK-7003-closure-scan-limit-key.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7004",
@@ -66,7 +67,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -77,8 +78,9 @@
       "parallelism_notes": "No dependency: first task to edit issue_closure.py and test_issue_closure.py; shares no file with TASK-7003.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7004-retry-pass-sqlite-isolation.md"
+      "completed_at": "2027-01-02T12:03:14+00:00",
+      "file": "sdd/tasks/completed/TASK-7004-retry-pass-sqlite-isolation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7005",
@@ -87,7 +89,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -100,8 +102,9 @@
       "parallelism_notes": "Serialized after TASK-7003: both modify close_resolved_issues.py and tests/sdd/test_close_resolved_issues.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7005-retry-exit-any-error-row.md"
+      "completed_at": "2027-01-02T12:10:38+00:00",
+      "file": "sdd/tasks/completed/TASK-7005-retry-exit-any-error-row.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7006",
@@ -110,7 +113,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "M",
       "depends_on": [
@@ -124,8 +127,9 @@
       "parallelism_notes": "Serialized after TASK-7003: both modify closure_store.py (ClosureStore._scan) and tests/knowledge/wiki/test_closure_store.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7006-closure-store-single-enumerator.md"
+      "completed_at": "2027-01-02T12:10:41+00:00",
+      "file": "sdd/tasks/completed/TASK-7006-closure-store-single-enumerator.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7007",
@@ -134,7 +138,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -148,8 +152,9 @@
       "parallelism_notes": "Serialized after TASK-7004: both append to tests/sdd/test_issue_closure.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7007-closure-ownership-regression.md"
+      "completed_at": "2027-01-02T12:10:44+00:00",
+      "file": "sdd/tasks/completed/TASK-7007-closure-ownership-regression.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7008",
@@ -158,7 +163,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "M",
       "depends_on": [
@@ -173,8 +178,9 @@
       "parallelism_notes": "Serialized after TASK-7005 (same function _retry_action in close_resolved_issues.py and its test file) and TASK-7007 (tests/sdd/test_issue_closure.py; through it after TASK-7004, which edits _retry_pass in issue_closure.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7008-retry-rows-unreadable-marker.md"
+      "completed_at": "2027-01-02T12:17:41+00:00",
+      "file": "sdd/tasks/completed/TASK-7008-retry-rows-unreadable-marker.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7009",
@@ -183,7 +189,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -198,8 +204,106 @@
       "parallelism_notes": "Documents CLAIMS_LIMIT_ENTRY from TASK-7003 (closure_store.py), the aggregate exit from TASK-7005 (_retry_action) and UNREADABLE_RECORD from TASK-7008 (issue_closure.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7009-closure-retry-documentation.md"
+      "completed_at": "2027-01-02T12:20:27+00:00",
+      "file": "sdd/tasks/completed/TASK-7009-closure-retry-documentation.md",
+      "verification": "verified"
     }
-  ]
+  ],
+  "issue_resolutions": {
+    "issue:db7511edc024": {
+      "issue_id": "issue:db7511edc024",
+      "outcome": "resolved",
+      "reason": "A spent claim budget is reported as limit:claims, which quarantine refuses.",
+      "task_ids": [
+        "TASK-7003"
+      ],
+      "commit_shas": [
+        "db4130a98eee675a8d5ab0801b9fb123a62adc9c"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/tests/knowledge/wiki/test_closure_store.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py"
+      ]
+    },
+    "issue:f7691ad40028": {
+      "issue_id": "issue:f7691ad40028",
+      "outcome": "resolved",
+      "reason": "The retry pass catches sqlite3.Error and keeps the other rows.",
+      "task_ids": [
+        "TASK-7004"
+      ],
+      "commit_shas": [
+        "4fc617903853c9a21221d4d548959cccc24ee9aa"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py",
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:82e589f82612": {
+      "issue_id": "issue:82e589f82612",
+      "outcome": "resolved",
+      "reason": "Retry exits 2 when any row is invalid input and none is a conflict or pending.",
+      "task_ids": [
+        "TASK-7005"
+      ],
+      "commit_shas": [
+        "df9347b46f8d7ff9ce93b90cfbe9ce266bfce446"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py"
+      ]
+    },
+    "issue:d84b6078a126": {
+      "issue_id": "issue:d84b6078a126",
+      "outcome": "resolved",
+      "reason": "One operation enumerator, repository_id reuse, UTF-8 Git decoding and no second scan in retry.",
+      "task_ids": [
+        "TASK-7008"
+      ],
+      "commit_shas": [
+        "ab7787ded8570cf175643d3f8acbbe7c1615b286",
+        "69ccfbcdc7c8d368d82f7e1308060f2b88c98ea8"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py",
+        "packages/ai-parrot/tests/knowledge/wiki/test_closure_store.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py",
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:6e61209ffe6d": {
+      "issue_id": "issue:6e61209ffe6d",
+      "outcome": "resolved",
+      "reason": "Fixed earlier by 7760c4a04e; a CLI regression test now proves prepare exits 3 with unowned_claims.",
+      "task_ids": [
+        "TASK-7007"
+      ],
+      "commit_shas": [
+        "43ff724cffd57f48c36b7bb9557e5cc0e9f7be10"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:d992b81fbdd3": {
+      "issue_id": "issue:d992b81fbdd3",
+      "outcome": "resolved",
+      "reason": "Fixed earlier by d3d6220e4e and b7d89def14; a regression test now proves another execution's claim is never closed.",
+      "task_ids": [
+        "TASK-7007"
+      ],
+      "commit_shas": [
+        "43ff724cffd57f48c36b7bb9557e5cc0e9f7be10"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    }
+  }
 }

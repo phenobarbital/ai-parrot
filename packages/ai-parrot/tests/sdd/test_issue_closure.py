@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -407,6 +408,8 @@ class TestClosureCoordinator:
         assert by_id[first.operation_id]["phase"] == "error"
         assert by_id[second.operation_id]["phase"] == "pending_merge"
         assert by_id[corrupt_id]["phase"] == "error"
+        assert by_id[corrupt_id]["error_code"] == issue_closure.UNREADABLE_RECORD
+        assert "error_code" not in by_id[first.operation_id]
 
     @pytest.mark.asyncio
     async def test_proof_fetch_uses_its_own_timeout(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -969,3 +972,64 @@ def test_binding_that_could_not_be_read_back_is_refused(
     with pytest.raises(ValueError, match="claimed issue" if problem == "open" else "size limit"):
         asyncio.run(issue_claims.bind_claim(repo_root=case.repo, binding=binding))
     assert (path.read_bytes() if path.exists() else None) == original
+
+
+@pytest.mark.asyncio
+async def test_retry_pass_survives_a_sqlite_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """issue:f7691ad40028: a database error on one operation leaves the other rows in the report."""
+    case = await _case(tmp_path, monkeypatch)
+    first = await case.prepare()
+    index = json.loads(case.index_path.read_text(encoding="utf-8"))
+    index["issue_resolutions"][case.issue]["reason"] = "A distinct retry operation"
+    case.index_path.write_text(json.dumps(index), encoding="utf-8")
+    second = await case.prepare()
+    original_confirm = issue_closure.confirm_closure
+
+    async def fail_one(*, operation_id: str, **kwargs: object) -> ClosureReceipt:
+        """Raise a database error for the first operation only."""
+        if operation_id == first.operation_id:
+            raise sqlite3.OperationalError("disk I/O error")
+        return await original_confirm(operation_id=operation_id, **kwargs)
+
+    monkeypatch.setattr(issue_closure, "confirm_closure", fail_one)
+    rows = {row["operation_id"]: row for row in await retry_report(repo_root=case.repo)}
+    assert rows[first.operation_id] == {"operation_id": first.operation_id, "phase": "error", "error": "disk I/O error"}
+    assert rows[second.operation_id]["phase"] == "pending_merge"
+    with pytest.raises(sqlite3.OperationalError):
+        await retry_closures(repo_root=case.repo)
+
+
+@pytest.mark.parametrize(
+    ("bound_to", "reason"), [(None, "claim_owner_unverified"), ("FEAT-901", "claim_bound_elsewhere")]
+)
+def test_claim_of_another_execution_is_never_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bound_to: str | None,
+    reason: str,
+) -> None:
+    """issue:d992b81fbdd3, issue:6e61209ffe6d: no claim_actor, no own binding: exit 3 and nothing closes after merge."""
+    case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=bound_to))
+    _set_claim_actor(case, None)
+    validation = _write(tmp_path, "validation.json", case.validation.model_dump_json())
+    capsys.readouterr()
+    code = close_resolved_issues.main(
+        ["--action", "prepare", "--worktree", str(case.worktree), "--index", str(case.index_path)]
+        + ["--base", "origin/dev", "--validation-file", str(validation)]
+    )
+    prepared = json.loads(capsys.readouterr().out)
+    assert code == 3 and prepared["phase"] == "prepared" and not prepared.get("error_code")
+    assert prepared["unowned_claims"] == {case.issue: reason}
+    case.merge("ancestry")
+    case.publish()
+    for action in ("confirm", "retry"):
+        code = close_resolved_issues.main(
+            ["--action", action, "--root", str(case.repo), "--operation", prepared["operation_id"]]
+        )
+        report = json.loads(capsys.readouterr().out)
+        assert code == 3
+        row = report if action == "confirm" else report["receipts"][0]
+        assert row["phase"] == "blocked" and row["error_code"] == "no_eligible_issues"
+    assert case.close_events() == []
+    assert asyncio.run(case.service.issue_expectation(case.issue)).status == "claimed"

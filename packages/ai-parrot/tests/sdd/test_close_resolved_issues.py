@@ -22,6 +22,7 @@ from parrot.sdd.scripts.close_resolved_issues import (
     main,
 )
 from parrot.knowledge.wiki.ledger.resolution_models import ClosureReceipt, ClosureValidation
+from parrot.knowledge.wiki.ledger import closure_store
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.sdd.scripts import close_resolved_issues as closeout_cli
 from parrot.sdd.scripts import issue_claims, issue_closure
@@ -420,7 +421,7 @@ def test_confirm_and_retry_propagate_phase_exit_precedence(
     ("errors", "complete", "expected"),
     [
         (["invalid input"], False, 2),
-        (["invalid input"], True, 0),
+        (["invalid input"], True, 2),
         (["invalid input", "command timed out"], True, 4),
         (["transient failure", "revision conflict"], False, 3),
     ],
@@ -443,7 +444,9 @@ def test_retry_exit_uses_every_row(
 
     monkeypatch.setattr(issue_closure, "retry_report", fake_retry)
     assert main(["--action", "retry", "--root", str(tmp_path)]) == expected
-    assert json.loads(capsys.readouterr().out)["receipts"] == rows
+    report = json.loads(capsys.readouterr().out)
+    assert report["receipts"] == rows
+    assert report["status"] == {2: "invalid", 3: "conflict", 4: "pending"}[expected]
 
 
 def test_cli_claim_adopt_and_quarantine(
@@ -762,3 +765,45 @@ def test_default_runner_limits_only_the_jira_call(
     monkeypatch.setattr(subprocess, "run", _run)
     _default_runner(args)
     assert seen["timeout"] == timeout
+
+
+def test_quarantine_refuses_the_claim_limit_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """issue:db7511edc024: the entry-limit key is reported but can never be quarantined."""
+    monkeypatch.delenv("PARROT_SDD_SANDBOX_BACKEND", raising=False)
+    _, ledger_dir, _ = issue_closure._storage(tmp_path)
+    limited = closure_store.ClosureScan(operations={}, unreadable={closure_store.CLAIMS_LIMIT_ENTRY: "limit spent"})
+    monkeypatch.setattr(closure_store.ClosureStore, "_scan", lambda self: limited)
+    command = ["--action", "quarantine", "--root", str(tmp_path), "--reason", "broken record"]
+    command += ["--entry", closure_store.CLAIMS_LIMIT_ENTRY]
+    for extra in (["--dry-run"], []):
+        assert main([*command, *extra]) == 2
+        assert json.loads(capsys.readouterr().out)["status"] == "invalid"
+    assert main(["--action", "status", "--root", str(tmp_path)]) == 4
+    assert closure_store.CLAIMS_LIMIT_ENTRY in json.loads(capsys.readouterr().out)["unreadable"]
+    assert not (ledger_dir / "closure" / "quarantine").exists()
+
+
+def test_retry_exit_reads_the_unreadable_marker_not_the_error_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """issue:d84b6078a126: the retry action trusts the row marker and never scans the store again."""
+    rows = [
+        {"operation_id": "a" * 64, "phase": "error", "error": "bad manifest", "error_code": "unreadable_record"},
+        {"operation_id": "f" * 64, "phase": "complete"},
+    ]
+
+    async def fake_retry(**_: object) -> list[dict[str, str]]:
+        """Provide both a marked error and a successful receipt."""
+        return rows
+
+    async def no_scan(_store: object) -> None:
+        """Fail if the CLI scans again after receiving the rows."""
+        raise AssertionError("the retry action must not scan the store again")
+
+    monkeypatch.setattr(issue_closure, "retry_report", fake_retry)
+    monkeypatch.setattr(closeout_cli, "_scan_for_cli", no_scan)
+    assert main(["--action", "retry", "--root", str(tmp_path)]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "conflict" and report["receipts"] == rows

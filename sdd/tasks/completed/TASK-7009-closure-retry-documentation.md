@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1109 — Ledger Issue Closure Fixes
 **Spec**: `sdd/specs/scripts-issue-closure-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-7003, TASK-7005, TASK-7008
@@ -197,10 +197,14 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-7009
+- Feature: scripts-issue-closure-fixes
+- Implementation SHA: ab25fe8e87378946869b3554fe21ddb0f55a9f03
+- Closed at (UTC): 2027-01-02T12:20:27+00:00
+- Fix commits: none
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 46s · Tokens: n/a |
