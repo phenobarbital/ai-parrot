@@ -43,7 +43,7 @@
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -56,8 +56,9 @@
       "parallelism_notes": "No dependency: first task to edit closure_store.py, close_resolved_issues.py and their two test files.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7003-closure-scan-limit-key.md"
+      "completed_at": "2027-01-02T12:03:06+00:00",
+      "file": "sdd/tasks/completed/TASK-7003-closure-scan-limit-key.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7004",
