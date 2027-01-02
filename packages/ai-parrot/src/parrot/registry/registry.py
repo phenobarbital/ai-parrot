@@ -822,12 +822,16 @@ class AgentRegistry:
     def unregister(self, name: str) -> bool:
         """Remove a single agent from the registry.
 
-        Drops both the :class:`BotMetadata` entry and its cached
-        ``_instance`` for ``name``. Works for agents registered via either
-        :meth:`register` or :meth:`register_instance`. This is the
-        per-agent counterpart to :meth:`clear_registry` (which wipes
-        everything and is test-only) and to :meth:`delete_factory_agent`
-        (which additionally deletes the on-disk YAML and is origin-gated).
+        Drops the :class:`BotMetadata` entry and its cached ``_instance`` for
+        ``name``, together with the agent's mirrored roost capability entries,
+        its policy-source failures and its pending DB permissions, so a later
+        registration under the same name starts clean. Policies already loaded
+        into the PDP and the :meth:`has_agent_policy` record are kept. Works
+        for agents registered via either :meth:`register` or
+        :meth:`register_instance`. This is the per-agent counterpart to
+        :meth:`clear_registry` (which wipes everything and is test-only) and
+        to :meth:`delete_factory_agent` (which additionally deletes the
+        on-disk YAML and is origin-gated).
 
         Args:
             name: Registered agent name.
@@ -840,6 +844,11 @@ class AgentRegistry:
         if metadata is None:
             return False
         metadata._instance = None
+        capabilities = getattr(self, "_capability_registry", None)
+        if capabilities is not None:
+            capabilities.unregister_agent(name)
+        self._policy_source_failures.pop(name, None)
+        self._pending_db_permissions.pop(name, None)
         self.logger.info("Unregistered bot: %s", name)
         return True
 

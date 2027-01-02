@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2027-01-01T01:44:46Z",
-  "completed_at": null,
+  "completed_at": "2027-01-02T01:08:15+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1105",
       "feature": "registry-registry-fixes",
       "spec": "sdd/specs/registry-registry-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -54,9 +54,10 @@
       "parallel": true,
       "parallelism_notes": "No dependency: edits registry.py and two registry test files that no other task touches.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6986-unregister-clears-roost-and-policy-state.md"
+      "started_at": "2027-01-01T01:46:42+00:00",
+      "completed_at": "2027-01-01T01:52:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6986-unregister-clears-roost-and-policy-state.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6987",
@@ -65,7 +66,7 @@
       "feature_id": "FEAT-1105",
       "feature": "registry-registry-fixes",
       "spec": "sdd/specs/registry-registry-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -75,9 +76,31 @@
       "parallel": true,
       "parallelism_notes": "No dependency: edits only the wiki page; it documents no symbol that TASK-6986 creates.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6987-documentation-stateful-testing-registry-gap.md"
+      "started_at": "2027-01-01T01:46:42+00:00",
+      "completed_at": "2027-01-01T01:52:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6987-documentation-stateful-testing-registry-gap.md",
+      "verification": "verified"
     }
-  ]
+  ],
+  "issue_resolutions": {
+    "issue:6f13e42a0e90": {
+      "issue_id": "issue:6f13e42a0e90",
+      "outcome": "resolved",
+      "reason": "AgentRegistry.unregister now drops the agent's roost capability entries, policy-source failures and pending DB permissions; the two former strict-xfail tests pass as regression tests (merge-tier validation, 13 passed). Other delete paths that bypass unregister are tracked in issue:2e8edb19e1c2.",
+      "task_ids": [
+        "TASK-6986",
+        "TASK-6987"
+      ],
+      "commit_shas": [
+        "74b5cc2d078904fe58667180e43b321671834099",
+        "79f6b4d8456d73db44f4362e2dc79e7750dfea51"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/registry/registry.py",
+        "packages/ai-parrot/tests/registry/test_agent_registry_stateful.py",
+        "packages/ai-parrot/tests/registry/test_unregister.py",
+        "wiki/bots/testing/stateful-testing.md"
+      ]
+    }
+  }
 }
