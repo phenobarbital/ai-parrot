@@ -421,7 +421,7 @@ def test_confirm_and_retry_propagate_phase_exit_precedence(
     ("errors", "complete", "expected"),
     [
         (["invalid input"], False, 2),
-        (["invalid input"], True, 0),
+        (["invalid input"], True, 2),
         (["invalid input", "command timed out"], True, 4),
         (["transient failure", "revision conflict"], False, 3),
     ],
@@ -444,7 +444,9 @@ def test_retry_exit_uses_every_row(
 
     monkeypatch.setattr(issue_closure, "retry_report", fake_retry)
     assert main(["--action", "retry", "--root", str(tmp_path)]) == expected
-    assert json.loads(capsys.readouterr().out)["receipts"] == rows
+    report = json.loads(capsys.readouterr().out)
+    assert report["receipts"] == rows
+    assert report["status"] == {2: "invalid", 3: "conflict", 4: "pending"}[expected]
 
 
 def test_cli_claim_adopt_and_quarantine(
