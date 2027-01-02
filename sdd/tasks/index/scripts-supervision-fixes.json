@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2027-01-01T02:06:02Z",
-  "completed_at": null,
+  "completed_at": "2027-01-01T04:23:27+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -50,9 +50,10 @@
       "parallel": true,
       "parallelism_notes": "No dependency: first task of the chain; every later code task modifies the same two files (supervision.py, test_supervision.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6995-proc-stat-decoding-and-transcript-regression.md"
+      "started_at": "2027-01-01T02:18:24+00:00",
+      "completed_at": "2027-01-01T02:22:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6995-proc-stat-decoding-and-transcript-regression.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6996",
@@ -61,7 +62,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -73,9 +74,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6995 modifies the same files (supervision.py, test_supervision.py); serialized, lower id first.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6996-minimum-sampling-interval.md"
+      "started_at": "2027-01-01T02:18:24+00:00",
+      "completed_at": "2027-01-01T02:27:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6996-minimum-sampling-interval.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6997",
@@ -84,7 +86,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -97,9 +99,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6996 modifies supervision.py (_watch_claimed) and test_supervision.py, the same files this task edits (_report_grace).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6997-report-outside-control-lock.md"
+      "started_at": "2027-01-01T02:18:24+00:00",
+      "completed_at": "2027-01-01T02:32:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6997-report-outside-control-lock.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6998",
@@ -108,7 +111,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -121,9 +124,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6997 modifies supervision.py and test_supervision.py; this task edits _TOOLS and _arm in the same file.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6998-watcher-launch-without-markers.md"
+      "started_at": "2027-01-01T02:18:24+00:00",
+      "completed_at": "2027-01-01T02:36:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6998-watcher-launch-without-markers.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6999",
@@ -132,7 +136,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -147,9 +151,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6998 modifies supervision.py and test_supervision.py; this task also edits watch/main there and renames worker_notification._write.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6999-supervision-cleanup.md"
+      "started_at": "2027-01-01T02:18:24+00:00",
+      "completed_at": "2027-01-01T02:41:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6999-supervision-cleanup.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7000",
@@ -158,7 +163,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -173,9 +178,10 @@
       "parallel": true,
       "parallelism_notes": "Imports write_json, which TASK-6999 creates in worker_notification.py; TASK-6999 also rewrites the head of watch() that this task replaces.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7000-watcher-failure-record.md"
+      "started_at": "2027-01-01T02:18:24+00:00",
+      "completed_at": "2027-01-01T02:45:05+00:00",
+      "file": "sdd/tasks/completed/TASK-7000-watcher-failure-record.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7001",
@@ -184,7 +190,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -197,9 +203,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-7000 modifies _status in supervision.py and test_supervision.py; this task edits _describe_workers, which _status calls, in the same files.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7001-status-closed-sessions.md"
+      "started_at": "2027-01-01T02:18:24+00:00",
+      "completed_at": "2027-01-01T02:48:38+00:00",
+      "file": "sdd/tasks/completed/TASK-7001-status-closed-sessions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-7002",
@@ -208,7 +215,7 @@
       "feature_id": "FEAT-1108",
       "feature": "scripts-supervision-fixes",
       "spec": "sdd/specs/scripts-supervision-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -224,9 +231,133 @@
       "parallel": true,
       "parallelism_notes": "Documents behaviour created by TASK-6996 (_MIN_SAMPLE_SECONDS), TASK-6998 (env -u launch, _TOOLS), TASK-6999 (gate removed), TASK-7000 (last-failure.json) and TASK-7001 (closed-sessions block); edits only the wiki page.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-7002-documentation-worker-supervision.md"
+      "started_at": "2027-01-01T02:18:24+00:00",
+      "completed_at": "2027-01-01T02:51:26+00:00",
+      "file": "sdd/tasks/completed/TASK-7002-documentation-worker-supervision.md",
+      "verification": "verified"
     }
-  ]
+  ],
+  "issue_resolutions": {
+    "issue:c12173930dcc": {
+      "issue_id": "issue:c12173930dcc",
+      "outcome": "resolved",
+      "reason": "Both stat reads decode with replacement (AC1 test).",
+      "task_ids": [
+        "TASK-6995"
+      ],
+      "commit_shas": [
+        "0a1c6bf8d8f351a0f905b803af281e57e474c9ac"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/supervision.py",
+        "packages/ai-parrot/tests/sdd/test_supervision.py"
+      ]
+    },
+    "issue:d69b31c31068": {
+      "issue_id": "issue:d69b31c31068",
+      "outcome": "resolved",
+      "reason": "Fixed earlier by dfba6fb73e; boundary test added here (AC2).",
+      "task_ids": [
+        "TASK-6995"
+      ],
+      "commit_shas": [
+        "0a1c6bf8d8f351a0f905b803af281e57e474c9ac"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/tests/sdd/test_supervision.py"
+      ]
+    },
+    "issue:b93f0985a823": {
+      "issue_id": "issue:b93f0985a823",
+      "outcome": "resolved",
+      "reason": "Grace polls are at least 5 s apart (AC3 test).",
+      "task_ids": [
+        "TASK-6996"
+      ],
+      "commit_shas": [
+        "5d265986a99fd502f4bbacf90378a1a43a35f8e1"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/supervision.py",
+        "packages/ai-parrot/tests/sdd/test_supervision.py"
+      ]
+    },
+    "issue:1658d923370e": {
+      "issue_id": "issue:1658d923370e",
+      "outcome": "resolved",
+      "reason": "Report generated without control.lock (AC4, AC5 tests).",
+      "task_ids": [
+        "TASK-6997"
+      ],
+      "commit_shas": [
+        "3ad7cb558c35d02b9694b9571ed168bd9efad0f5",
+        "7f8103ba0e82826f2aecdcab2dc94b293aa0c166"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/supervision.py",
+        "packages/ai-parrot/tests/sdd/test_supervision.py"
+      ]
+    },
+    "issue:48331d46c0c9": {
+      "issue_id": "issue:48331d46c0c9",
+      "outcome": "resolved",
+      "reason": "Watcher starts through env -u for each worker marker (AC6 test).",
+      "task_ids": [
+        "TASK-6998"
+      ],
+      "commit_shas": [
+        "f1db283c9af60988db8bb9bcfd5eb79aaa92708f"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/supervision.py",
+        "packages/ai-parrot/tests/sdd/test_supervision.py"
+      ]
+    },
+    "issue:55dd4a3ca03e": {
+      "issue_id": "issue:55dd4a3ca03e",
+      "outcome": "resolved",
+      "reason": "Gate removed, write_json public, regex choice documented.",
+      "task_ids": [
+        "TASK-6999"
+      ],
+      "commit_shas": [
+        "6e93621ae98caa6b23dbdc9487d90d65fe7bf6c7"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/supervision.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/worker_notification.py",
+        "packages/ai-parrot/tests/sdd/test_supervision.py"
+      ]
+    },
+    "issue:426c3c865a1c": {
+      "issue_id": "issue:426c3c865a1c",
+      "outcome": "resolved",
+      "reason": "Failure reason persisted and shown by arm and status.",
+      "task_ids": [
+        "TASK-7000"
+      ],
+      "commit_shas": [
+        "f9091e0ddfa83c79a83008d37ecf394ca18e73b1"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/supervision.py",
+        "packages/ai-parrot/tests/sdd/test_supervision.py"
+      ]
+    },
+    "issue:f8231a4a9f4d": {
+      "issue_id": "issue:f8231a4a9f4d",
+      "outcome": "resolved",
+      "reason": "Closed sessions listed separately (AC14 test).",
+      "task_ids": [
+        "TASK-7001"
+      ],
+      "commit_shas": [
+        "2184fa3a8483694e4db69cc2483a14dabee549d6"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/supervision.py",
+        "packages/ai-parrot/tests/sdd/test_supervision.py"
+      ]
+    }
+  }
 }

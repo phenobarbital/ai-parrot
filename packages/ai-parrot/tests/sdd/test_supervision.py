@@ -170,6 +170,20 @@ def test_stale_transcript_is_ignored(fake_run: FakeRun, tmp_path: Path) -> None:
     assert last_active == {"$1": 60.0}
 
 
+def test_transcript_since_boundary(tmp_path: Path) -> None:
+    """Only a transcript modified at or after the session's creation second counts (issue:d69b31c31068)."""
+    env = {"HOME": str(tmp_path / "worker-home")}
+    transcript = Path(env["HOME"]) / ".claude" / "projects" / "-repo-a" / "main.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.touch()
+
+    supervision.os.utime(transcript, ns=(1_999_999_999, 1_999_999_999))
+    assert supervision.transcript_mtime(Path("/repo/a"), since=2, env=env) is None
+
+    supervision.os.utime(transcript, ns=(2_000_000_000, 2_000_000_000))
+    assert supervision.transcript_mtime(Path("/repo/a"), since=2, env=env) == 2_000_000_000
+
+
 def test_sample_workers_keeps_only_worker_sessions(fake_run: FakeRun, tmp_path: Path) -> None:
     """Group multiple panes across repositories, exclude supervisor, distinguish dead panes from vanished sessions."""
     write_proc(tmp_path, 100, start=5000, utime=10, stime=2)
@@ -348,6 +362,18 @@ def test_tree_cpu_ticks_skips_a_process_exiting_mid_read(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(Path, "read_text", read_text)
     assert supervision.tree_cpu_ticks(100, proc_root=tmp_path) == 10
+
+
+def test_tree_cpu_ticks_tolerates_non_utf8_process_name(tmp_path: Path) -> None:
+    """A command name that is not valid UTF-8 never fails the scan (issue:c12173930dcc)."""
+    write_proc(tmp_path, 100, start=1000, utime=10)
+    write_proc(tmp_path, 900, ppid=1, start=1050, utime=500)  # unrelated
+    for pid in (100, 900):
+        record = tmp_path / str(pid) / "stat"
+        record.write_bytes(record.read_bytes().replace(b"(bash)", b"(\xff\xfe) x)"))
+
+    assert supervision.tree_cpu_ticks(100, proc_root=tmp_path) == 10
+    assert supervision._start_ticks(tmp_path, 100) == 1000
 
 
 def test_tree_cpu_ticks_rejects_missing_root(tmp_path: Path) -> None:
@@ -1051,7 +1077,7 @@ def test_preflight_refuses_worker_markers(host: Host, marker: str) -> None:
     assert not Path(host.env["XDG_STATE_HOME"]).exists()
 
 
-@pytest.mark.parametrize("failure", ["platform", "tmux", "systemctl", "busctl", "logind", "probe"])
+@pytest.mark.parametrize("failure", ["platform", "tmux", "systemctl", "busctl", "env", "logind", "probe"])
 def test_preflight_refusals(host: Host, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     """Non-Linux, a missing binary and unavailable logind refuse without launching."""
     monkeypatch.setattr(
@@ -1364,6 +1390,34 @@ def test_status_and_cancel_handle_stale_state(host: Host, capsys: pytest.Capture
     assert host.state() is None and host.sessions == {}
 
 
+def test_status_lists_closed_sessions_separately(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """A closed session is listed by name only, below the watched workers (issue:f8231a4a9f4d)."""
+    run_id = host.watching()
+    closed = {
+        "session_id": "$2",
+        "name": "sdd-feat-b",
+        "path": "/repo/b",
+        "presence": "vanished",
+        "quiet_seconds": 0.0,
+        "last_signal": "output",
+    }
+    assert supervision._publish(host.directory, run_id, workers=[closed, *host.state()["workers"]])
+    capsys.readouterr()
+
+    assert host.status() == 0
+    out = capsys.readouterr().out
+
+    assert "- sdd-feat-a ($1): live, quiet time unknown, last signal none\n" in out
+    assert "Closed sessions (no longer watched):\n- sdd-feat-b ($2)\n" in out
+    assert out.index("sdd-feat-a") < out.index("Closed sessions")
+    assert "vanished" not in out and "quiet 0 s" not in out and "last signal output" not in out
+    assert host.state()["workers"][0] == closed
+
+    assert supervision._describe_workers({"workers": host.state()["workers"][1:]}) == [
+        "- sdd-feat-a ($1): live, quiet time unknown, last signal none"
+    ]
+
+
 def test_failed_suspend_survives_status(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
     """Reads keep the evidence; cancel clears it and a rearm replaces it."""
     run_id = host.watching()
@@ -1389,6 +1443,20 @@ def test_failed_suspend_survives_status(host: Host, capsys: pytest.CaptureFixtur
     host.end("$9")
     assert host.cancel() == 0
     assert host.state() is None
+
+
+def test_arm_starts_watcher_without_worker_markers(host: Host) -> None:
+    """The watcher command drops every worker marker the tmux server may hand down (issue:48331d46c0c9)."""
+    host.watching()
+    argv = host.created[-1]
+    start = argv.index("env")
+    expected = ["env"]
+    for marker in supervision.WORKER_MARKERS:
+        expected.extend(("-u", marker))
+    expected.extend((supervision.sys.executable, "-m", "parrot.sdd.scripts.supervision", "watch"))
+
+    assert list(argv[start : start + len(expected)]) == expected
+    assert "-e" not in argv[start:]
 
 
 def test_state_dir_fallback_and_symlink(tmp_path: Path) -> None:
@@ -1529,7 +1597,7 @@ def test_final_poll_is_required(watch_host: Host, monkeypatch: pytest.MonkeyPatc
 
     def at_deadline() -> None:
         assert host.state()["phase"] == "grace"
-        assert host.clock.now == 30 + (grace or supervision._WAIT_STEP_SECONDS)
+        assert host.clock.now == 30 + max(grace, supervision._MIN_SAMPLE_SECONDS)
         if change == "new-worker":
             write_proc(host.proc, 200, start=6000)
             host.workers.append(pane_row("$2", "sdd-feat-b", "%2", pid="200", path="/repo/b"))
@@ -1547,6 +1615,24 @@ def test_final_poll_is_required(watch_host: Host, monkeypatch: pytest.MonkeyPatc
     assert run_watch(host, monkeypatch, grace=grace) == 0
     assert host.state() is None
     assert supervision.SUSPEND_COMMAND not in host.calls
+
+
+def test_final_interval_is_long_enough_for_cpu(
+    watch_host: Host, monkeypatch: pytest.MonkeyPatch, clock_100: None
+) -> None:
+    """With zero grace one CPU tick in the final interval stays below the busy threshold (issue:b93f0985a823)."""
+    host = watch_host
+
+    def one_tick() -> None:
+        assert host.state()["phase"] == "grace"
+        assert host.clock.now == 30 + supervision._MIN_SAMPLE_SECONDS
+        write_proc(host.proc, 100, start=5000, utime=1)
+
+    host.clock.events.extend((lambda: None, one_tick))
+    assert run_watch(host, monkeypatch, grace=0.0) == 0
+    assert host.clock.now == 30 + supervision._MIN_SAMPLE_SECONDS
+    assert host.calls.count(supervision.SUSPEND_COMMAND) == 1
+    assert host.state() is None
 
 
 def test_watch_suspends_once_and_disarms(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1667,7 +1753,6 @@ def test_watch_dispatch_releases_lock_before_waiting(
             assert results == [1]
             return None, ""
 
-    monkeypatch.setattr(supervision, "_HOST_SUSPEND_ENABLED", True)
     monkeypatch.setattr(supervision.subprocess, "Popen", Process)
     assert run_watch(host, monkeypatch, cli=True) == int(launch_failure)
     assert launches == [supervision.SUSPEND_COMMAND]
@@ -1690,13 +1775,147 @@ def test_watch_reports_workers_that_vanish(watch_host: Host, monkeypatch: pytest
     assert len(reports) == (2 if vanish_on == 45 else 1)
     assert host.clock.now > vanish_on
     if vanish_on == 45:
-        assert host.clock.now == 45 + supervision._WAIT_STEP_SECONDS
+        assert host.clock.now == 45 + supervision._MIN_SAMPLE_SECONDS
     report = reports[-1].read_text()
     quiet = 30 if vanish_on == 45 else 0
     for line in ("sdd-feat-a (session $1)", "Presence: vanished", "Verdict: finished", f"Quiet time: {quiet} s"):
         assert line in report
     assert "Last output: unavailable" in report
     assert host.calls.count(capture_argv("%1")) == (1 if vanish_on == 45 else 0)
+
+
+def test_report_is_written_without_the_control_lock(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Status completes while a report is being generated (issue:1658d923370e)."""
+    host = watch_host
+    original = supervision.write_report
+    results: list[int] = []
+
+    def slow_report(*args: object, **kwargs: object) -> Path:
+        """Require status to complete before report generation resumes."""
+        reader = threading.Thread(target=lambda: results.append(host.status()), daemon=True)
+        reader.start()
+        reader.join(timeout=2)
+        assert not reader.is_alive()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(supervision, "write_report", slow_report)
+    assert run_watch(host, monkeypatch) == 0
+    assert results == [0]
+    assert host.calls.count(supervision.SUSPEND_COMMAND) == 1
+
+
+def test_cancel_during_report_discards_it(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run cancelled while its report is generated publishes nothing and deletes that report."""
+    host = watch_host
+    original = supervision.write_report
+    results: list[int] = []
+
+    def interrupted_report(*args: object, **kwargs: object) -> Path:
+        """Revoke the watcher after the file exists and before it can publish grace."""
+        path = original(*args, **kwargs)
+        # A cancel may kill the watcher here, so nothing must be visible yet.
+        assert list(host.directory.glob("report-*.md")) == []
+        canceller = threading.Thread(target=lambda: results.append(host.cancel()), daemon=True)
+        canceller.start()
+        canceller.join(timeout=2)
+        assert not canceller.is_alive()
+        return path
+
+    monkeypatch.setattr(supervision, "write_report", interrupted_report)
+    assert run_watch(host, monkeypatch) == 0
+    assert results == [0]
+    assert host.state() is None
+    assert list(host.directory.glob("report-*.md")) == []
+    assert list(host.directory.glob(".report-*")) == []
+    assert supervision.SUSPEND_COMMAND not in host.calls
+
+
+def test_watch_failure_is_recorded_and_shown(
+    watch_host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A watcher that fails leaves its reason in the state directory and status shows it (issue:426c3c865a1c)."""
+    host = watch_host
+
+    def failed_report(*args: object, **kwargs: object) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(supervision, "write_report", failed_report)
+    assert run_watch(host, monkeypatch) == 1
+    host.end("$9")  # the pane closes with the process
+    assert host.state() is None
+
+    record_path = host.directory / "last-failure.json"
+    assert record_path.stat().st_mode & 0o777 == 0o600
+    record = json.loads(record_path.read_text())
+    assert record["schema_version"] == 1
+    assert len(record["run_id"]) == 32
+    assert "disk full" in record["message"]
+    assert record["recorded_at"].endswith("+00:00")
+
+    capsys.readouterr()
+    assert host.status() == 0
+    out = capsys.readouterr().out
+    assert "Supervisor: not armed" in out
+    assert f"Last watcher failure ({record['recorded_at']}): " in out
+    assert "disk full" in out
+    assert host.status(as_json=True) == 0
+    assert capsys.readouterr().out == "null\n"
+
+
+def test_arm_reports_the_watcher_reason_and_rearm_clears_it(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """arm prints the reason of its own watcher only, and a new launch deletes an older record."""
+
+    def die_with(run_id_of: Callable[[], str]) -> Callable[[], None]:
+        def child() -> None:
+            supervision._record_failure(host.env, run_id_of(), ["no live sdd- worker session to watch"], lambda: 0.0)
+            host.end("$9")
+
+        return child
+
+    host.clock.events.append(die_with(lambda: host.state()["run_id"]))
+    assert host.arm() == 1
+    assert "the watcher exited before watching: no live sdd- worker session to watch" in capsys.readouterr().err
+
+    host.clock.events.append(die_with(lambda: "another-run"))
+    assert host.arm() == 1
+    err = capsys.readouterr().err
+    assert "the watcher exited before watching\n" in err
+    assert "no live sdd-" not in err
+
+    host.watching()
+    assert not (host.directory / "last-failure.json").exists()
+
+
+def test_direct_watch_records_nothing(host: Host) -> None:
+    """A watch that no arm launched is refused and leaves no record and no state directory."""
+    code = supervision.watch(
+        quiet_minutes=30.0, grace_seconds=120.0, dry_run=True, run=host, proc_root=host.proc, env=dict(host.env)
+    )
+    assert code == 2
+    assert not Path(host.env["XDG_STATE_HOME"]).exists()
+
+
+def test_unreadable_failure_record_is_ignored(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """A malformed record never changes the status result."""
+    record_path = host.directory / "last-failure.json"
+    for content in ("{not json", json.dumps({"run_id": 1, "recorded_at": "x", "message": "y"}), "[]"):
+        record_path.write_text(content)
+        capsys.readouterr()
+        assert host.status() == 0
+        assert "Last watcher failure" not in capsys.readouterr().out
+
+
+def test_status_shows_failure_while_armed(host: Host, capsys: pytest.CaptureFixture[str]) -> None:
+    """The failure line is printed below the armed status as well."""
+    host.watching()
+    supervision._record_failure(host.env, "earlier-run", ["earlier trouble"], lambda: 0.0)
+    capsys.readouterr()
+    assert host.status() == 0
+    out = capsys.readouterr().out
+    assert "Supervisor: armed (phase watching)" in out
+    assert "Last watcher failure (1970-01-01T00:00:00+00:00): earlier trouble" in out
+    assert host.status(as_json=True) == 0
+    assert "Last watcher failure" not in capsys.readouterr().out
 
 
 def test_watch_failed_identity_probe_aborts_grace(watch_host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1714,15 +1933,24 @@ def test_watch_failed_identity_probe_aborts_grace(watch_host: Host, monkeypatch:
     assert supervision.SUSPEND_COMMAND not in host.calls
 
 
-def test_supervision_main_requires_host_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the gate closed, no CLI launch without --dry-run reaches the host runner."""
+def test_supervision_main_rejects_bad_durations_before_any_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An invalid duration exits 2 on both launch verbs without reaching the host runner."""
     run = FakeRun()
-    monkeypatch.setattr(supervision, "_HOST_SUSPEND_ENABLED", False)
     monkeypatch.setattr(supervision, "_run", run)
-    assert supervision.main(["arm"]) == 2
-    assert supervision.main(["watch", "--quiet-minutes", "30", "--grace-seconds", "120"]) == 2
+    assert supervision.main(["arm", "--quiet-minutes", "nan"]) == 2
     assert supervision.main(["arm", "--dry-run", "--quiet-minutes", "nan"]) == 2
+    assert supervision.main(["watch", "--quiet-minutes", "nan", "--grace-seconds", "120"]) == 2
     assert run.calls == []
+
+
+def test_supervision_has_no_suspend_gate() -> None:
+    """The always-open gate is gone and the JSON writer is public (issue:55dd4a3ca03e)."""
+    from parrot.sdd.scripts import worker_notification
+
+    assert not hasattr(supervision, "_HOST_SUSPEND_ENABLED")
+    assert not hasattr(supervision, "_DRY_RUN_REQUIRED")
+    assert callable(worker_notification.write_json)
+    assert not hasattr(worker_notification, "_write")
 
 
 @pytest.mark.parametrize("route", ["dispatch", "run", "arm"])
@@ -1732,7 +1960,6 @@ def test_host_guard_refuses_real_processes(
     """The enabled dispatch, the run helper and an unpatched arm are all stopped before a process starts."""
     # Check the guard first: without it, the calls below would reach the real host.
     assert subprocess.Popen.__name__ == "RefusedProcess"
-    monkeypatch.setattr(supervision, "_HOST_SUSPEND_ENABLED", True)
     with pytest.raises(pytest.fail.Exception, match="real host process"):
         if route == "dispatch":
             run_watch(watch_host, monkeypatch, cli=True)

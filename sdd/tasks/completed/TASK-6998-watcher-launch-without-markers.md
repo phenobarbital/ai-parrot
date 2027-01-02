@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1108 — SDD worker supervision — ledger fixes (FEAT-1097 follow-up)
 **Spec**: `sdd/specs/scripts-supervision-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6997
@@ -247,10 +247,14 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6998
+- Feature: scripts-supervision-fixes
+- Implementation SHA: a5ca66d4f064a604976b3b8e2f2639fc95013dc5
+- Closed at (UTC): 2027-01-01T02:36:44+00:00
+- Fix commits: none
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-6.2-sol · Backend: codex · Model: gpt-6.2-sol · Attempts: 1 · Duration: 152s · Tokens: n/a |

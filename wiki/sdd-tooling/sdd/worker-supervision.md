@@ -39,18 +39,20 @@ Out of scope: power off, hibernate, resuming or relaunching a stalled worker, ma
 | `--json` | off | flag | `status` |
 
 A dry run performs the full quiet window, grace and report, then disarms at the deadline without
-calling `systemctl suspend`. Zero grace still takes a final complete poll before any dispatch.
+calling `systemctl suspend`. Zero grace still takes a final complete poll before any dispatch. That
+poll comes at least 5 seconds after the previous one, so a grace below 5 seconds behaves like 5 seconds.
 
 There is no configuration key and no environment variable for these values. The following are fixed
-in this release: a poll every 30 seconds, a busy threshold of 5% of one core, 20 lines of pane output
+in this release: a poll every 30 seconds, at least 5 seconds between two polls during grace (CPU use is
+never judged over a shorter interval), a busy threshold of 5% of one core, 20 lines of pane output
 per surviving pane in a report, a 10-second wait for `arm` to reach `watching`, and a 5-second wait for
 a revoked watcher to exit.
 
 The state directory is `$XDG_STATE_HOME/parrot-sdd/supervision/` when `XDG_STATE_HOME` is an absolute
 path, otherwise `~/.local/state/parrot-sdd/supervision/`. A relative `XDG_STATE_HOME` is ignored. The
-directory is created with mode 0700 and must be owned by you. `state.json`, `control.lock`, the
-temporary files and every `report-*.md` are mode 0600. `arm` forwards the resolved absolute state home
-to the watcher, so both processes use the same directory.
+directory is created with mode 0700 and must be owned by you. `state.json`, `control.lock`,
+`last-failure.json`, the temporary files and every `report-*.md` are mode 0600. `arm` forwards the
+resolved absolute state home to the watcher, so both processes use the same directory.
 
 ### Refusals and exit codes
 
@@ -59,11 +61,15 @@ to the watcher, so both processes use the same directory.
 - the platform is not Linux;
 - any `PARROT_SDD_SANDBOX_MODE`, `PARROT_SDD_SANDBOX_BACKEND`, `PARROT_SDD_SANDBOX_ROOTS` or
   `PARROT_SDD_AGY_UNATTENDED` variable is set, even when empty (you are inside a worker session);
-- `tmux`, `systemctl` or `busctl` is missing;
+- `tmux`, `systemctl`, `busctl` or `env` is missing;
 - the logind `CanSuspend` probe does not return `yes`;
 - the first worker poll is incomplete, or no live `sdd-` worker session exists;
 - a `parrot-supervision` session already exists, or an earlier watcher is not confirmed gone;
 - the tmux probe is inconclusive.
+
+The marker check looks at the environment of the process itself. `arm` starts the watcher through
+`env -u` for each of the four variables, so markers that a worker launch left in the tmux server's
+global environment do not reach it. A `watch` started from a worker session is still refused.
 
 Operational failures exit 1: the launch cannot create or record its session, the watcher does not
 acknowledge within 10 seconds, the report cannot be written, the suspend fails, or a cancellation cannot
@@ -93,7 +99,10 @@ parrot sdd supervision arm --quiet-minutes 45 --grace-seconds 300
 
 Inspect it with `parrot sdd supervision status`, and revoke it with `parrot sdd supervision cancel`.
 `status` prints `Supervisor: armed (phase <phase>)` or `Supervisor: not armed`, plus the quiet and grace
-values, each worker's presence, quiet time and last signal, any error, and the report path.
+values, each watched worker's presence, quiet time and last signal, any error, and the report path.
+Sessions that have closed follow under `Closed sessions (no longer watched):`, with name and session ID
+only. When the last watcher run failed, a `Last watcher failure (<time>): <reason>` line ends the output.
+`status --json` prints the state document only.
 
 ### Reports
 
@@ -138,13 +147,17 @@ That is the only access control the supervisor adds; review the text before you 
   the record, or accept a new `arm`, which replaces it.
 - **Report write failure.** If a report cannot be written, the watcher does not suspend, removes its own
   state and exits 1. Check the state directory, then arm again.
+- **Watcher failed.** A watcher started by `arm` that exits with an error stores its diagnostics in
+  `last-failure.json` in the state directory, because its tmux pane closes with it. `arm` prints that reason
+  when the watcher dies before `watching`, and `status` shows it until the next launch, which deletes
+  the record.
 
 ## Gotchas
 
-- **Real suspension has not been exercised.** This release has the real-suspend gate enabled, so `arm`
-  without `--dry-run` will call `systemctl suspend`. Only dry runs have been measured on a host: the second
-  one passed on 2026-12-31 (`sdd/specs/sdd-supervision.spec.md`, §8). Run a full dry run on the machine you
-  intend to use before you arm for real.
+- **Real suspension has not been exercised.** `arm` without `--dry-run` calls `systemctl suspend`; nothing
+  in the code holds it back. Only dry runs have been measured on a host: the second one passed on
+  2026-12-31 (`sdd/specs/sdd-supervision.spec.md`, §8). Run a full dry run on the machine you intend to
+  use before you arm for real.
 - **Two signals, one per session.** For a Claude session with a transcript modified since its tmux session was created, activity is a change in
   the newest transcript modification time. Pane redraws are ignored, because an idle Claude Code screen
   keeps changing. For any other session, or a Claude worker that has not written a transcript yet, activity
