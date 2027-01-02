@@ -107,6 +107,87 @@ def test_adapt_explicit_max_completion_tokens_wins() -> None:
 
 # ---------------------------------------------------------------- wire tests
 
+_FUNCTION_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "to_json",
+        "description": "Serialize a value to JSON.",
+        "parameters": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("model", "extra", "expected"),
+    [
+        ("gpt-5.6", {"tools": [{"type": "web_search_preview"}, _FUNCTION_TOOL]}, {"reasoning_effort": "none"}),
+        ("gpt-5.6", {"tools": [_FUNCTION_TOOL], "reasoning_effort": "high"}, {"reasoning_effort": "high"}),
+        ("gpt-5.6", {"tools": [_FUNCTION_TOOL], "reasoning_effort": None}, {"reasoning_effort": None}),
+        ("gpt-5.6", {}, {}),
+        ("gpt-5.6", {"tools": None}, {}),
+        ("gpt-5.6", {"tools": []}, {}),
+        ("gpt-5.6", {"tools": [{"type": "web_search_preview"}]}, {}),
+        ("gpt-5.4", {"tools": [_FUNCTION_TOOL]}, {}),
+        ("gpt-5.6-sol", {"tools": [_FUNCTION_TOOL]}, {}),
+        ("gpt-5.6-terra", {"tools": [_FUNCTION_TOOL]}, {}),
+        ("gpt-5.6-luna", {"tools": [_FUNCTION_TOOL]}, {}),
+    ],
+)
+def test_gpt56_function_defaults(model: str, extra: dict[str, Any], expected: dict[str, Any]) -> None:
+    """Check exact model and tool matching and preserve the original request."""
+    client = OpenAIClient(api_key="fake-key")
+    kwargs: dict[str, Any] = {"max_tokens": 128, "temperature": 0.4, **extra}
+    original = dict(kwargs)
+    out = client._adapt_completion_params(model, kwargs)
+    assert {key: value for key, value in out.items() if key == "reasoning_effort"} == expected
+    assert out["max_completion_tokens"] == 128
+    assert "max_tokens" not in out and "temperature" not in out
+    assert kwargs == original
+    # A fallback retry reuses the same dict for another model: nothing may leak into it.
+    fallback = client._adapt_completion_params("gpt-5.4-nano", kwargs)
+    assert fallback.get("reasoning_effort") == original.get("reasoning_effort")
+    assert ("reasoning_effort" in fallback) == ("reasoning_effort" in original)
+    assert kwargs == original
+
+
+def test_gpt56_function_default_is_inert_on_base_client() -> None:
+    client = OpenAIBaseClient(api_key="x", base_url="http://localhost:1/v1")
+    kwargs = {"tools": [_FUNCTION_TOOL]}
+    assert client._adapt_completion_params("gpt-5.6", kwargs) == {"tools": [_FUNCTION_TOOL]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_gpt56_function_wire(monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    """Validate the first GPT-5.6 chat request before any tool execution."""
+    captured: list[dict[str, Any]] = []
+    sdk = _fake_sdk(captured, raise_after=True)
+    client = await _client(sdk)
+    monkeypatch.setattr(client, "_current_request_tools", MagicMock(return_value={"to_json": object()}))
+    monkeypatch.setattr(client, "_prepare_tools", MagicMock(return_value=[_FUNCTION_TOOL]))
+    request: dict[str, Any] = {
+        "prompt": "Say OK.",
+        "model": "gpt-5.6",
+        "use_tools": True,
+        "max_tokens": 128,
+        "temperature": 0.4,
+    }
+    with pytest.raises(_WireCaptured):
+        if stream:
+            await anext(client.ask_stream(**request))
+        else:
+            await client.ask(**request)
+    assert sdk.chat.completions.create.await_count == 1
+    assert sdk.chat.completions.parse.await_count == 0
+    wire = captured[0]
+    assert wire["model"] == "gpt-5.6"
+    assert wire["tools"] == [_FUNCTION_TOOL]
+    assert wire["reasoning_effort"] == "none"
+    assert wire["max_completion_tokens"] == 128
+    assert "max_tokens" not in wire
+    assert "temperature" not in wire
+    assert wire.get("stream", False) is stream
+
 
 @pytest.mark.asyncio
 async def test_ask_default_model_payload() -> None:
