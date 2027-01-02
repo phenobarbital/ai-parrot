@@ -134,7 +134,7 @@
     {
       "id": "TASK-7007",
       "slug": "closure-ownership-regression",
-      "title": "Regression test — a claim of another execution is reported by prepare and never closed",
+      "title": "Regression test \u2014 a claim of another execution is reported by prepare and never closed",
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
@@ -185,7 +185,7 @@
     {
       "id": "TASK-7009",
       "slug": "closure-retry-documentation",
-      "title": "Documentation — ledger-outbox retry exits, row marker and the claim limit key",
+      "title": "Documentation \u2014 ledger-outbox retry exits, row marker and the claim limit key",
       "feature_id": "FEAT-1109",
       "feature": "scripts-issue-closure-fixes",
       "spec": "sdd/specs/scripts-issue-closure-fixes.spec.md",
@@ -208,5 +208,102 @@
       "file": "sdd/tasks/completed/TASK-7009-closure-retry-documentation.md",
       "verification": "verified"
     }
-  ]
+  ],
+  "issue_resolutions": {
+    "issue:db7511edc024": {
+      "issue_id": "issue:db7511edc024",
+      "outcome": "resolved",
+      "reason": "A spent claim budget is reported as limit:claims, which quarantine refuses.",
+      "task_ids": [
+        "TASK-7003"
+      ],
+      "commit_shas": [
+        "db4130a98eee675a8d5ab0801b9fb123a62adc9c"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/tests/knowledge/wiki/test_closure_store.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py"
+      ]
+    },
+    "issue:f7691ad40028": {
+      "issue_id": "issue:f7691ad40028",
+      "outcome": "resolved",
+      "reason": "The retry pass catches sqlite3.Error and keeps the other rows.",
+      "task_ids": [
+        "TASK-7004"
+      ],
+      "commit_shas": [
+        "4fc617903853c9a21221d4d548959cccc24ee9aa"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py",
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:82e589f82612": {
+      "issue_id": "issue:82e589f82612",
+      "outcome": "resolved",
+      "reason": "Retry exits 2 when any row is invalid input and none is a conflict or pending.",
+      "task_ids": [
+        "TASK-7005"
+      ],
+      "commit_shas": [
+        "df9347b46f8d7ff9ce93b90cfbe9ce266bfce446"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py"
+      ]
+    },
+    "issue:d84b6078a126": {
+      "issue_id": "issue:d84b6078a126",
+      "outcome": "resolved",
+      "reason": "One operation enumerator, repository_id reuse, UTF-8 Git decoding and no second scan in retry.",
+      "task_ids": [
+        "TASK-7008"
+      ],
+      "commit_shas": [
+        "ab7787ded8570cf175643d3f8acbbe7c1615b286",
+        "69ccfbcdc7c8d368d82f7e1308060f2b88c98ea8"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+        "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py",
+        "packages/ai-parrot/tests/knowledge/wiki/test_closure_store.py",
+        "packages/ai-parrot/tests/sdd/test_close_resolved_issues.py",
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:6e61209ffe6d": {
+      "issue_id": "issue:6e61209ffe6d",
+      "outcome": "resolved",
+      "reason": "Fixed earlier by 7760c4a04e; a CLI regression test now proves prepare exits 3 with unowned_claims.",
+      "task_ids": [
+        "TASK-7007"
+      ],
+      "commit_shas": [
+        "43ff724cffd57f48c36b7bb9557e5cc0e9f7be10"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    },
+    "issue:d992b81fbdd3": {
+      "issue_id": "issue:d992b81fbdd3",
+      "outcome": "resolved",
+      "reason": "Fixed earlier by d3d6220e4e and b7d89def14; a regression test now proves another execution's claim is never closed.",
+      "task_ids": [
+        "TASK-7007"
+      ],
+      "commit_shas": [
+        "43ff724cffd57f48c36b7bb9557e5cc0e9f7be10"
+      ],
+      "resolution_files": [
+        "packages/ai-parrot/tests/sdd/test_issue_closure.py"
+      ]
+    }
+  }
 }
