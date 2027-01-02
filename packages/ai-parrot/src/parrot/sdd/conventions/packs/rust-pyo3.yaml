@@ -1,0 +1,20 @@
+name: rust-pyo3
+version: 1
+title: Rust (PyO3 + Maturin)
+detect:
+  signals: ["rust", "pyo3"]
+  any_files: []
+applies_to: ["**/*.rs", "**/Cargo.toml"]
+params: {}
+notes:
+  - id: rust-pyo3-style
+    rule: Keep the PyO3 boundary thin, modern, and testable with Maturin.
+    body: >-
+      Use crate-type = ["cdylib"] and Maturin as the build backend; use maturin develop for local
+      development and maturin build --release for wheels. Define the #[pymodule] entry point and use
+      #[pyfunction], #[pyclass], and #[pymethods] with #[new], #[getter]/#[setter], #[pyo3(get, set)],
+      and #[pyo3(signature = (...))] for defaults. Use the modern Bound<'py, T> API, return PyResult<T>,
+      and map errors with .map_err(|e| PyRuntimeError::new_err(e.to_string())) or create_exception!. Keep the boundary thin:
+      do heavy work in pure Rust, use py.allow_threads around long CPU work, use Python::with_gil only
+      when touching Python objects, and avoid needless clones across the boundary. Run cargo test for
+      internal logic and pytest for the exposed API.

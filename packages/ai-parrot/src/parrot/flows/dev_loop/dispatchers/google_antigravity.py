@@ -117,10 +117,13 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
         Returns:
             One system message and one user message.
         """
+        from parrot.flows.dev_loop.sdd_coder.fidelity import task_files_for_brief
+
         if profile.bridge_mode != "remote_sync":
             return super()._initial_messages(profile, brief, output_model, cwd=cwd)
         body = load_subagent_definition(profile.subagent)
         fields_block, required_block = self._output_field_blocks(output_model)
+        conventions = load_project_conventions(cwd or None, files=task_files_for_brief(brief, cwd))
         system = (
             f"You are the `{profile.subagent}` dev-loop coding subagent, running as a Google Antigravity managed "
             "agent in a remote sandbox.\n"
@@ -134,7 +137,7 @@ class GoogleAntigravityDispatcher(LLMCodeDispatcher):
             "- There is no `final_output` tool and no git repository, so do not commit: the host commits the files "
             "you change. Finish with a final message that is only the JSON object the user message describes.\n\n"
             f"Subagent instructions:\n{body}\n\n"
-            f"{CONVENTIONS_PREAMBLE}\n{load_project_conventions(cwd or None)}"
+            f"{CONVENTIONS_PREAMBLE}\n{conventions}"
         )
         user = (
             f"Input brief:\n{brief.model_dump_json()}\n\n"

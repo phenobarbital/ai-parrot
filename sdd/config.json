@@ -15,6 +15,7 @@
   "reviewer": "codex",
   "test_command": null,
   "fix_max_workers": 5,
+  "conventions_extra_targets": ["packages/ai-parrot/src/parrot/flows/_rules_data/codebase-conventions.md"],
   "techwiki": {
     "source_dir": "wiki",
     "index_file": "wiki/_index.yaml",

@@ -6,12 +6,13 @@ import json
 import os
 import posixpath
 import re
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.procs import SPAWN_FAILED_RC, run_bounded
-from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
+from parrot.flows.dev_loop.protected_paths import STANDING_PREFIX, is_protected_agent_config
 
 #: Wall-clock cap for the banned-import ruff pass.
 RUFF_TIMEOUT_S: float = 120.0
@@ -21,13 +22,21 @@ _NEXT_HEADING = re.compile(r"^## ", re.M)
 _BACKTICK_PATH = re.compile(r"`([^`\s]+)`")
 _SEPARATOR_ROW = re.compile(r"^\|?[\s|:-]+\|?$")
 
-PROTECTED_SDD_PREFIXES: tuple[str, ...] = ("sdd/tasks/", "sdd/ledger/")
-"""Orchestrator-owned SDD state a coder branch may never change, declared or not (FEAT-597 AC5)."""
+PROTECTED_SDD_PREFIXES: tuple[str, ...] = ("sdd/tasks/", "sdd/ledger/", STANDING_PREFIX)
+"""Orchestrator-owned SDD state and the owner-controlled standing store a coder branch may never change, declared or not (FEAT-597 AC5)."""
 
 
 def is_protected_sdd_path(path: str) -> bool:
-    """True when `path` lives under a `PROTECTED_SDD_PREFIXES` prefix (task files, per-spec index, id ledger, issue snapshots)."""
-    return path.startswith(PROTECTED_SDD_PREFIXES)
+    """Identify orchestrator state and the standing directory, including its root.
+
+    Args:
+        path: Repository-relative path, as git prints it.
+
+    Returns:
+        True when `path` lives under a `PROTECTED_SDD_PREFIXES` prefix (task files, per-spec index, id ledger,
+        issue snapshots, standing notes) or is the standing directory itself.
+    """
+    return path == STANDING_PREFIX.rstrip("/") or path.startswith(PROTECTED_SDD_PREFIXES)
 
 
 #: Placeholder token for numbered migrations (e.g., ``migrations/<NNN>_name.sql``).
@@ -229,6 +238,31 @@ def parse_task_files(task_md: str) -> List[str]:
             seen.add(path)
             paths.append(path)
     return paths
+
+
+def task_files_for_brief(brief: BaseModel, cwd: str) -> list[str]:
+    """Return the paths declared by the task file of `brief`, read from inside `cwd`.
+
+    Args:
+        brief: A coder brief; only its optional `task_file` attribute is read.
+        cwd: The checkout that `task_file` is relative to.
+
+    Returns:
+        `parse_task_files` over `<cwd>/<brief.task_file>`, or ``[]`` when `brief` has no `task_file`, `cwd`
+        is empty, the resolved path (symlinks followed) leaves `cwd`, or the file cannot be read.
+    """
+    task_file = getattr(brief, "task_file", "")
+    if not task_file or not cwd:
+        return []
+    try:
+        root = Path(cwd).resolve()
+        path = (root / task_file).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            return []
+        text = path.read_text(encoding="utf-8")
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: symlink loop before Python 3.13
+        return []
+    return parse_task_files(text)
 
 
 def check_fidelity(expected: List[str], changed: List[str]) -> FidelityReport:

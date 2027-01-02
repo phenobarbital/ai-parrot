@@ -484,6 +484,100 @@ async def test_run_command_rejects_non_allowlisted_command(monkeypatch, tmp_path
     assert "not allow-listed" in result["stderr"]
 
 
+def _edit_diff(old: str, new: str) -> str:
+    """A one-line content change of ``old`` to ``new`` for the multi-file patch cases."""
+    return f"diff --git {old} {new}\n--- {old}\n+++ {new}\n@@ -1 +1 @@\n-old\n+changed\n"
+
+
+def _move_diff(verb: str, old: str, new: str) -> str:
+    """A pure rename or copy section; a quoted ``new`` is quoted the way Git writes it."""
+    target = f'"b/{new[1:]}' if new.startswith('"') else f"b/{new}"
+    return f"diff --git a/{old} {target}\nsimilarity index 100%\n{verb} from {old}\n{verb} to {new}\n"
+
+
+@pytest.mark.asyncio
+async def test_standing_file_tools_refuse_mutation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Standing file tools refuse mutation."""
+    dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
+    profile = LLMCodeDispatchProfile()
+    await asyncio.to_thread(subprocess.run, ["git", "init", "-q"], cwd=tmp_path, check=True)
+    standing = tmp_path / "sdd" / "standing"
+    (standing / "notes").mkdir(parents=True)
+    originals = {
+        tmp_path / "app.py": "old\n",
+        tmp_path / "outside.md": "old\n",
+        standing / "INDEX.md": "old\n",
+        standing / "notes" / "n.md": "old\n",
+    }
+    for file, text in originals.items():
+        file.write_text(text, encoding="utf-8")
+    (tmp_path / "alias").symlink_to(standing)
+    (standing / "outward.md").symlink_to(tmp_path / "outside.md")
+    links = {tmp_path / "alias", standing / "outward.md"}
+
+    refused = [
+        "sdd/standing",
+        "sdd/standing/INDEX.md",
+        "sdd/standing/notes/new.md",
+        str(standing / "INDEX.md"),
+        "alias",
+        "alias/INDEX.md",
+        "sdd/standing/outward.md",
+        "alias/outward.md",
+    ]
+    for path in refused:
+        with pytest.raises(ValueError, match="standing store"):
+            dispatcher._tool_write_file(str(tmp_path), {"path": path, "content": "x"}, profile)
+        with pytest.raises(ValueError, match="standing store"):
+            dispatcher._tool_edit_file(str(tmp_path), {"path": path, "old_string": "old", "new_string": "x"}, profile)
+
+    ordinary = _edit_diff("a/app.py", "b/app.py")
+    refused_sections = [
+        _edit_diff("a/sdd/standing/INDEX.md", "b/sdd/standing/INDEX.md"),
+        _edit_diff("a/alias/INDEX.md", "b/alias/INDEX.md"),
+        _edit_diff("a/sdd/standing/outward.md", "b/sdd/standing/outward.md"),
+        # `git apply -p1` strips whatever the first component is.
+        _edit_diff("x/sdd/standing/INDEX.md", "y/sdd/standing/INDEX.md"),
+        _edit_diff('"a/sdd/stan\\144ing/INDEX.md"', '"b/sdd/stan\\144ing/INDEX.md"'),
+        "--- a/sdd/standing/INDEX.md 2026-01-01 00:00:00\n+++ b/sdd/standing/INDEX.md\n@@ -1 +1 @@\n-old\n+x\n",
+        "diff --git a/sdd/standing/INDEX.md b/sdd/standing/INDEX.md\nold mode 100644\nnew mode 100755\n",
+    ]
+    for verb in ("rename", "copy"):
+        refused_sections.append(_move_diff(verb, "sdd/standing/INDEX.md", "moved.md"))
+        refused_sections.append(_move_diff(verb, "outside.md", "sdd/standing/moved.md"))
+        refused_sections.append(_move_diff(verb, "outside.md", '"alias/moved.md"'))
+    for section in refused_sections:
+        with pytest.raises(ValueError, match="standing store"):
+            await dispatcher._tool_apply_patch(str(tmp_path), {"patch": ordinary + section}, profile)
+
+    undecidable = [
+        _edit_diff('"a/app\\q.py"', '"b/app.py"'),
+        _edit_diff('"a/unterminated', "b/app.py"),
+        "diff --git a/one two b/three four\n",
+        "@@ -1 +1 @@\n-old\n+x\n",
+    ]
+    for section in undecidable:
+        with pytest.raises(ValueError):
+            await dispatcher._tool_apply_patch(str(tmp_path), {"patch": section}, profile)
+
+    for file, text in originals.items():
+        assert file.read_text(encoding="utf-8") == text
+    assert all(link.is_symlink() for link in links)
+    assert not (tmp_path / "moved.md").exists()
+    assert not (standing / "notes" / "new.md").exists()
+    assert not (standing / "moved.md").exists()
+
+    # Ordinary paths, including a similarly named sibling directory, stay writable.
+    spaced = "diff --git a/my file b/my file\nnew file mode 100644\n--- /dev/null\n+++ b/my file\t\n@@ -0,0 +1 @@\n+x\n"
+    dispatcher._validate_patch_paths(str(tmp_path), ordinary + spaced + _move_diff("rename", "outside.md", "kept.md"))
+    # Git leaves spaces unquoted, so the rename lines are what name a renamed file.
+    dispatcher._validate_patch_paths(str(tmp_path), _move_diff("rename", "old name", "new name"))
+    with pytest.raises(ValueError, match="standing store"):
+        dispatcher._validate_patch_paths(str(tmp_path), _move_diff("rename", "old name", "sdd/standing/new name"))
+    for path in ("app.py", "sdd/standing-notes/a.md", "sdd/standingx.md"):
+        assert dispatcher._tool_write_file(str(tmp_path), {"path": path, "content": "x"}, profile)["ok"] is True
+
+
 def test_patch_path_traversal_rejected(monkeypatch, tmp_path):
     dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
 

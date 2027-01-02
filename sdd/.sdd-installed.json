@@ -96,7 +96,30 @@
     "sdd/templates/task.md": "a8d971f68ec44692f89df1f99d12edc9bad080dc69a78487dd7dcd4b09287882",
     "sdd/templates/techwiki-page.md": "9e69a720f971df3362a9d5974dbc614aea4107a46d80dc6d16784b5ac44c0b5f"
   },
+  "generated": {
+    ".agent/rules/codebase-conventions.md": "af36f10c0465e4c383c60e635d1f12a318fe023961b19ae8c2c0e4d5fa2941ad",
+    ".claude/rules/codebase-conventions.md": "af36f10c0465e4c383c60e635d1f12a318fe023961b19ae8c2c0e4d5fa2941ad",
+    "packages/ai-parrot/src/parrot/flows/_rules_data/codebase-conventions.md": "af36f10c0465e4c383c60e635d1f12a318fe023961b19ae8c2c0e4d5fa2941ad"
+  },
   "ledger_hooks": [],
+  "packs": {
+    "cython": {
+      "origin": "package",
+      "version": 1
+    },
+    "python": {
+      "origin": "package",
+      "version": 1
+    },
+    "rust-pyo3": {
+      "origin": "package",
+      "version": 1
+    },
+    "svelte5-typescript": {
+      "origin": "package",
+      "version": 1
+    }
+  },
   "schema_version": 1,
   "settings_hooks": [
     "dangerous-actions",

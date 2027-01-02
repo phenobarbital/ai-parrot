@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
 from parrot.flows.dev_loop.sdd_coder.fidelity import (
     PATH_PLACEHOLDER_TOKEN,
@@ -14,6 +15,7 @@ from parrot.flows.dev_loop.sdd_coder.fidelity import (
     matches_declared_path,
     parse_task_files,
     partition_declared_paths,
+    task_files_for_brief,
     validate_path_placeholder,
 )
 from parrot.flows.dev_loop.sdd_coder import lint
@@ -52,6 +54,11 @@ def test_fidelity_allows_declared_sdd_docs_never_protected_state():
     assert not r.ok and r.sdd_touched == ["sdd/tasks/index/x.json"] and r.unexpected == []
     r = check_fidelity(["sdd/ledger/issues.jsonl"], ["sdd/ledger/issues.jsonl"])
     assert not r.ok and r.sdd_touched == ["sdd/ledger/issues.jsonl"]
+    for target in ("sdd/standing", "sdd/standing/notes/x.md", "sdd/standing/INDEX.md"):
+        r = check_fidelity([target], [target])
+        assert not r.ok and r.sdd_touched == [target] and r.unexpected == []
+    # A declared sibling that merely shares the name prefix stays an ordinary deliverable.
+    assert check_fidelity(["sdd/standing-orders.md"], ["sdd/standing-orders.md"]).ok
     # An undeclared sdd/ path is still reported in BOTH lists.
     r = check_fidelity(["sdd/WORKFLOW.md"], ["sdd/WORKFLOW.md", "sdd/x.json"])
     assert not r.ok and r.unexpected == ["sdd/x.json"] and r.sdd_touched == ["sdd/x.json"]
@@ -348,3 +355,37 @@ def test_check_fidelity_unicode_digits_rejected():
 def test_path_placeholder_token_constant():
     """PATH_PLACEHOLDER_TOKEN is <NNN>."""
     assert PATH_PLACEHOLDER_TOKEN == "<NNN>"
+
+
+class _TaskBrief(BaseModel):
+    task_file: str
+
+
+class _PlainBrief(BaseModel):
+    title: str = "no task file"
+
+
+def test_task_files_for_brief_reads_declared_paths(tmp_path: Path) -> None:
+    """A readable confined brief yields the declared paths, ordered and de-duplicated."""
+    (tmp_path / "TASK.md").write_text(SECTION, encoding="utf-8")
+
+    assert task_files_for_brief(_TaskBrief(task_file="TASK.md"), str(tmp_path)) == ["pkg/a.py", "tests/test_a.py"]
+
+
+def test_task_files_for_brief_failures_return_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task files for brief failures return empty."""
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "TASK.md").write_text(SECTION, encoding="utf-8")
+    (checkout / "binary.md").write_bytes(b"\xff\xfe\x00")
+    outside = tmp_path / "outside.md"
+    outside.write_text(SECTION, encoding="utf-8")  # readable and parsable: only confinement can reject it
+    (checkout / "alias.md").symlink_to(outside)
+    (checkout / "loop.md").symlink_to(checkout / "loop.md")
+    monkeypatch.chdir(checkout)  # an empty cwd would otherwise resolve TASK.md here
+
+    assert task_files_for_brief(_PlainBrief(), str(checkout)) == []
+    assert task_files_for_brief(_TaskBrief(task_file=""), str(checkout)) == []
+    assert task_files_for_brief(_TaskBrief(task_file="TASK.md"), "") == []
+    for task_file in ("../outside.md", str(outside), "alias.md", "loop.md", "missing.md", ".", "binary.md", "a\x00b"):
+        assert task_files_for_brief(_TaskBrief(task_file=task_file), str(checkout)) == [], task_file

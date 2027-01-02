@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from parrot.flows.conventions import CODER_RULE_NAMES, load_project_conventions
+from parrot.flows.conventions import CODER_RULE_NAMES, _glob_match, load_project_conventions
 
 # packages/ai-parrot/tests/flows/test_conventions.py -> packages/ai-parrot/src
 _AI_PARROT_SRC = Path(__file__).resolve().parents[2] / "src"
@@ -42,7 +42,10 @@ def test_conventions_without_repo_rule_use_neutral_block(tmp_path):
 
 def test_conventions_without_cwd_use_package_copy():
     """No working directory: still the package copy."""
-    assert "AI-Parrot codebase conventions" in load_project_conventions(None)
+    text = load_project_conventions(None)
+    assert "# Codebase conventions" in text
+    assert "navigator-api" in text
+    assert "<!-- standing:section" not in text
 
 
 def test_conventions_missing_rule_logs_warning(tmp_path, rules_worktree, caplog):
@@ -96,3 +99,64 @@ def test_conventions_module_is_import_light():
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(_AI_PARROT_SRC), env.get("PYTHONPATH", "")]))
     result = subprocess.run([sys.executable, "-c", code], check=False, env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.fixture
+def scoped_rules(rules_worktree: Path) -> Path:
+    """Provide marked and unmarked sections in an isolated checkout."""
+    rule = rules_worktree / ".agent" / "rules" / "codebase-conventions.md"
+    rule.write_text(
+        "Introduction\n"
+        '<!-- standing:section applies_to="**/*.pyx,**/*.pxd" -->\n'
+        "## Cython\nCython rules\n"
+        "## General\nGeneral rules\n"
+        '<!-- standing:section applies_to="**/*.py" -->\n'
+        '<!-- standing:section applies_to="**/*.svelte" -->\n'
+        "## Svelte\nSvelte rules\n"
+        "## Closing\nClosing rules\n",
+        encoding="utf-8",
+    )
+    return rules_worktree
+
+
+def test_conventions_markers_always_stripped(scoped_rules: Path) -> None:
+    """Markers disappear regardless of whether files are supplied."""
+    for selected in (None, [], ["src/App.svelte"]):
+        assert "<!-- standing:section" not in load_project_conventions(scoped_rules, files=selected)
+
+
+def test_conventions_files_drop_unmatched_sections(scoped_rules: Path) -> None:
+    """Keep matching and unmarked sections after excluding a Cython section."""
+    result = load_project_conventions(scoped_rules, files=["src/App.svelte"])
+    assert "Cython" not in result
+    for text in ("Introduction", "General rules", "Svelte rules", "Closing rules"):
+        assert text in result
+    assert "Cython rules" in load_project_conventions(scoped_rules, files=["root.pyx"])
+
+
+def test_conventions_empty_files_filter_nothing(scoped_rules: Path) -> None:
+    """Both empty forms retain every section."""
+    result = load_project_conventions(scoped_rules, files=[])
+    assert result == load_project_conventions(scoped_rules, files=None)
+    assert "Cython rules" in result and "Svelte rules" in result
+
+
+def test_glob_match_double_star_and_single_star(tmp_path: Path) -> None:
+    """Recursive globs include root files while a single star stays in a segment."""
+    assert _glob_match("a.py", "**/*.py")
+    assert _glob_match("x/y/a.py", "**/*.py")
+    assert not _glob_match("x/a.py", "*.py")
+    assert _glob_match("a.py", "*.py")
+    assert not _glob_match("x/a.pyx", "**/*.py")
+
+
+def test_conventions_marker_without_heading_keeps_following_section(rules_worktree: Path) -> None:
+    """A headingless marked block ends at the next heading, which is unmarked and kept."""
+    rule = rules_worktree / ".agent" / "rules" / "codebase-conventions.md"
+    rule.write_text(
+        '<!-- standing:section applies_to="**/*.pyx" -->\nCython only text\n## General\nGeneral rules\n',
+        encoding="utf-8",
+    )
+    result = load_project_conventions(rules_worktree, files=["a.py"])
+    assert "Cython only text" not in result
+    assert "General rules" in result

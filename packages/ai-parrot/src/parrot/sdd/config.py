@@ -17,6 +17,7 @@ from parrot.sdd.techwiki.config import TechwikiConfig
 
 CONFIG_PATH = Path("sdd/config.json")
 _BRANCH_FIELDS = ("base_branch", "staging_branch", "hotfix_base", "ledger_branch")
+_RESERVED_EXTRA_TARGETS = (".agent/rules/codebase-conventions.md", ".claude/rules/codebase-conventions.md")
 
 
 class SddConfigError(ValueError):
@@ -104,6 +105,9 @@ class SddConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    #: FEAT-1104 — more copies of the generated conventions file, repository-relative.
+    conventions_extra_targets: list[str] = Field(default_factory=list)
+
     base_branch: str = "dev"
     staging_branch: str | None = None
     hotfix_base: str = "main"
@@ -124,6 +128,33 @@ class SddConfig(BaseModel):
     fix_max_workers: int = Field(default=3, ge=1)
     #: FEAT-986 — ledger -> Jira sync settings; ``None`` means the sync is not configured.
     jira: JiraSyncSettings | None = None
+
+    @field_validator("conventions_extra_targets")
+    @classmethod
+    def _validate_conventions_extra_targets(cls, values: list[str]) -> list[str]:
+        """Require distinct normalized repository-relative Markdown paths."""
+        seen: set[str] = set()
+        for value in values:
+            # Inspect the raw string: path normalization would erase empty and "." segments.
+            parts = value.split("/")
+            folded = [part.casefold() for part in parts]
+            if "\\" in value or re.match(r"[A-Za-z]:", value) or any(part in ("", ".", "..") for part in parts):
+                reason = "must be a normalized repository-relative POSIX path"
+            elif Path(value).suffix != ".md":
+                reason = "must be a .md file"
+            elif ".git" in folded:
+                reason = "must not be inside Git metadata"
+            elif folded[:2] == ["sdd", "standing"]:
+                reason = "must not be inside sdd/standing"
+            elif value.casefold() in _RESERVED_EXTRA_TARGETS:
+                reason = "is a built-in conventions target"
+            elif value in seen:
+                reason = "is listed more than once"
+            else:
+                seen.add(value)
+                continue
+            raise ValueError(f"conventions_extra_targets entry {value!r} {reason}")
+        return values
 
     @field_validator("test_command")
     @classmethod
