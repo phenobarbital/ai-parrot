@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import json
 import os
 import posixpath
 import re
-from typing import Dict, List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -259,6 +262,8 @@ def check_fidelity(expected: List[str], changed: List[str]) -> FidelityReport:
 
 
 _SYNTAX_MARK = "invalid syntax: "
+_HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.M)
+_BARE_CR = re.compile(rb"\r(?!\n)")
 
 
 def import_gate_diagnostic(violations: List[str]) -> str:
@@ -270,7 +275,45 @@ def import_gate_diagnostic(violations: List[str]) -> str:
     return ("DeliverySyntaxError: " if syntax_only else "BannedImport: ") + "; ".join(violations)
 
 
-async def check_banned_imports(cwd: str, changed: List[str], *, ruff_bin: str = "ruff") -> List[str]:
+async def _added_rows(cwd: str, merge_base: str, path: str) -> Optional[Set[int]]:
+    """Rows of the working copy of ``path`` that are added since ``merge_base``; ``None`` when unknown.
+
+    ``None`` covers a file absent from ``merge_base`` (new or moved: every row is the delivery's), a failed git
+    call and a bare carriage return, which ruff counts as a line break and git does not.
+    """
+    rc, _out, _err = await run_bounded(["git", "cat-file", "-e", f"{merge_base}:{path}"], cwd=cwd)
+    if rc != 0:
+        return None
+    try:
+        content = await asyncio.to_thread((Path(cwd) / path).read_bytes)
+    except OSError:
+        return None
+    if _BARE_CR.search(content):
+        return None
+    # `--text --no-textconv`: a `.gitattributes` entry must not be able to hide the added lines.
+    argv = ["git", "diff", "--unified=0", "--text", "--no-textconv", "--no-ext-diff", "--no-renames", "--no-color"]
+    rc, out, _err = await run_bounded([*argv, merge_base, "--", f":(literal){path}"], cwd=cwd)
+    if rc != 0:
+        return None
+    rows: Set[int] = set()
+    for hunk in _HUNK.finditer(out):
+        start, count = int(hunk.group(1)), int(hunk.group(2) or 1)
+        rows.update(range(start, start + count))
+    return rows
+
+
+def _import_spans(path: Path) -> List[Tuple[int, int]]:
+    """First and last row of every import statement in ``path``; ``[]`` when it cannot be parsed."""
+    try:
+        tree = ast.parse(path.read_bytes())
+    except (OSError, SyntaxError, ValueError):
+        return []
+    return [(n.lineno, n.end_lineno or n.lineno) for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+
+
+async def check_banned_imports(
+    cwd: str, changed: List[str], *, base: Optional[str] = None, ruff_bin: str = "ruff"
+) -> List[str]:
     """Banned-import findings (ruff TID251, `ruff.toml` banned-api) for the changed `.py` files in `cwd`.
 
     Returns one ``"<path>:<row>: <message>"`` line per finding; ``[]`` when clean or when
@@ -278,6 +321,12 @@ async def check_banned_imports(cwd: str, changed: List[str], *, ruff_bin: str = 
     ``lint.resolve_bin`` (PATH, then the interpreter's bin directory), the lookup the lint gate uses. Fails closed: an
     unresolvable ruff yields one ``"ruff: not installed ..."`` line naming the install, a spawn failure or an exit
     code >= 2 one ``"ruff: <reason>"`` line (issue:e6118efc7c50). Never raises.
+
+    With ``base``, a ban is reported only when its statement holds a line added since ``git merge-base base HEAD``,
+    so an import already on the base does not reject a delivery that edits elsewhere in the file. A whole
+    import statement counts, so changing the module of a multi-line ``from ... import (...)`` is caught. Syntax
+    errors, new or moved files and anything git cannot answer are still reported in full. Without ``base``
+    every finding in the changed files is reported.
 
     ``--ignore-noqa`` is deliberate (spec G5: "a deterministic backstop that does not depend
     on any model reading anything"): without it, a bare ``# noqa: TID251`` comment silently
@@ -319,6 +368,12 @@ async def check_banned_imports(cwd: str, changed: List[str], *, ruff_bin: str = 
         findings = json.loads(out or "[]")
     except json.JSONDecodeError:
         return ["ruff: unparseable output"]
+    merge_base = ""
+    if base is not None:
+        rc, out, _err = await run_bounded(["git", "merge-base", base, "HEAD"], cwd=cwd)
+        merge_base = out.strip() if rc == 0 else ""
+    added: Dict[str, Optional[Set[int]]] = {}
+    spans: Dict[str, List[Tuple[int, int]]] = {}
     results: List[str] = []
     for item in findings:
         filename = os.path.relpath(item["filename"], cwd)  # noqa: ASYNC240 -- pure path arithmetic, no I/O
@@ -326,5 +381,15 @@ async def check_banned_imports(cwd: str, changed: List[str], *, ruff_bin: str = 
         message = item["message"]
         if item.get("code") in (None, "E999", "invalid-syntax"):
             message = _SYNTAX_MARK + message
+        elif merge_base:
+            if filename not in added:
+                added[filename] = await _added_rows(cwd, merge_base, filename)
+                spans[filename] = await asyncio.to_thread(_import_spans, Path(cwd) / filename)
+            rows = added[filename]
+            if rows is not None:
+                last = (item.get("end_location") or {}).get("row", row)
+                first, last = next(((a, b) for a, b in spans[filename] if a <= row <= b), (row, last))
+                if rows.isdisjoint(range(first, last + 1)):
+                    continue
         results.append(f"{filename}:{row}: {message}")
     return results

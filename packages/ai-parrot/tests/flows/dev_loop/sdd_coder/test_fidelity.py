@@ -1,3 +1,4 @@
+import subprocess
 import sys
 from pathlib import Path
 
@@ -114,6 +115,53 @@ async def test_check_banned_imports_ignores_noqa_suppression(tmp_path):
     (root / "pkg" / "a.py").write_text("import requests  # noqa: TID251\n")
     lines = await check_banned_imports(str(root), ["pkg/a.py"])
     assert len(lines) == 1 and lines[0].startswith("pkg/a.py:1:")
+
+
+def _committed(tmp_path: Path, content: str) -> Path:
+    """A git sandbox whose ``pkg/a.py`` is committed with ``content`` on ``HEAD``."""
+    root = _sandbox(tmp_path)
+    (root / "pkg" / "a.py").write_text(content)
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "base"]):
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=root, check=True)
+    return root
+
+
+_PREEXISTING = "import requests  # noqa: TID251\nfrom os import (\n    path,\n)\n"
+
+
+async def test_check_banned_imports_with_base_ignores_preexisting_ban(tmp_path):
+    """A ban already on the base does not reject a delivery that adds other lines, even when they move it."""
+    root = _committed(tmp_path, _PREEXISTING)
+    (root / "pkg" / "a.py").write_text("x = 1\n" + _PREEXISTING + "y = 2\n")
+    assert await check_banned_imports(str(root), ["pkg/a.py"], base="HEAD") == []
+    # Without a base every finding is still reported.
+    assert await check_banned_imports(str(root), ["pkg/a.py"])
+
+
+async def test_check_banned_imports_with_base_reports_added_ban(tmp_path):
+    """An added ban is reported, noqa or not, and the pre-existing one stays out."""
+    root = _committed(tmp_path, _PREEXISTING)
+    (root / "pkg" / "a.py").write_text(_PREEXISTING + "import httpx  # noqa: TID251\n")
+    lines = await check_banned_imports(str(root), ["pkg/a.py"], base="HEAD")
+    assert len(lines) == 1 and lines[0].startswith("pkg/a.py:5:")
+
+
+async def test_check_banned_imports_with_base_reports_changed_module_of_multiline_import(tmp_path):
+    """Changing only the module line of a multi-line import reports the member flagged on an unchanged line."""
+    root = _committed(tmp_path, "from os import (\n    path,\n)\n")
+    (root / "pkg" / "a.py").write_text("from requests import (\n    path,\n)\n")
+    assert await check_banned_imports(str(root), ["pkg/a.py"], base="HEAD")
+
+
+async def test_check_banned_imports_with_base_cannot_be_hidden(tmp_path):
+    """A new file, a `-diff` attribute and an unknown base all still report the ban."""
+    root = _committed(tmp_path, "x = 1\n")
+    (root / "pkg" / "b.py").write_text("import requests\n")
+    assert await check_banned_imports(str(root), ["pkg/b.py"], base="HEAD")
+    (root / ".gitattributes").write_text("*.py -diff\n")
+    (root / "pkg" / "a.py").write_text("x = 1\nimport requests\n")
+    assert await check_banned_imports(str(root), ["pkg/a.py"], base="HEAD")
+    assert await check_banned_imports(str(root), ["pkg/a.py"], base="no-such-ref")
 
 
 async def test_check_banned_imports_missing_ruff_names_the_install(tmp_path, monkeypatch):

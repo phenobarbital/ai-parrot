@@ -5392,7 +5392,7 @@ class SddCoderEngine:
         # for native tasks and re-merges, so the banned-import gate lives HERE, not only in
         # `_run_attempt`. Nothing with a banned import can merge no matter which entry point
         # produced the branch.
-        violations = await check_banned_imports(path, changed)
+        violations = await check_banned_imports(path, changed, base=diff_base)
         if violations:
             return TaskResult(
                 task_id=task.task_id,
@@ -6909,7 +6909,9 @@ class SddCoderEngine:
                 # FEAT-553: a banned import is an attempt error (not a fidelity outcome) so the
                 # retry ladder below gives a different seat a shot at the same task.
                 _rc, diff, _err = await _git("diff", "--name-only", f"{ctx.feature_branch}...HEAD", cwd=path)
-                violations = await check_banned_imports(path, [p for p in diff.splitlines() if p.strip()])
+                violations = await check_banned_imports(
+                    path, [p for p in diff.splitlines() if p.strip()], base=ctx.feature_branch
+                )
                 if violations:
                     error = import_gate_diagnostic(violations)
                     collector.error = error
