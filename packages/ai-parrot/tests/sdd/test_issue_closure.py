@@ -995,3 +995,39 @@ async def test_retry_pass_survives_a_sqlite_error(tmp_path: Path, monkeypatch: p
     assert rows[second.operation_id]["phase"] == "pending_merge"
     with pytest.raises(sqlite3.OperationalError):
         await retry_closures(repo_root=case.repo)
+
+
+@pytest.mark.parametrize(
+    ("bound_to", "reason"), [(None, "claim_owner_unverified"), ("FEAT-901", "claim_bound_elsewhere")]
+)
+def test_claim_of_another_execution_is_never_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bound_to: str | None,
+    reason: str,
+) -> None:
+    """issue:d992b81fbdd3, issue:6e61209ffe6d: no claim_actor, no own binding: exit 3 and nothing closes after merge."""
+    case = asyncio.run(_case(tmp_path, monkeypatch, bound_to=bound_to))
+    _set_claim_actor(case, None)
+    validation = _write(tmp_path, "validation.json", case.validation.model_dump_json())
+    capsys.readouterr()
+    code = close_resolved_issues.main(
+        ["--action", "prepare", "--worktree", str(case.worktree), "--index", str(case.index_path)]
+        + ["--base", "origin/dev", "--validation-file", str(validation)]
+    )
+    prepared = json.loads(capsys.readouterr().out)
+    assert code == 3 and prepared["phase"] == "prepared" and not prepared.get("error_code")
+    assert prepared["unowned_claims"] == {case.issue: reason}
+    case.merge("ancestry")
+    case.publish()
+    for action in ("confirm", "retry"):
+        code = close_resolved_issues.main(
+            ["--action", action, "--root", str(case.repo), "--operation", prepared["operation_id"]]
+        )
+        report = json.loads(capsys.readouterr().out)
+        assert code == 3
+        row = report if action == "confirm" else report["receipts"][0]
+        assert row["phase"] == "blocked" and row["error_code"] == "no_eligible_issues"
+    assert case.close_events() == []
+    assert asyncio.run(case.service.issue_expectation(case.issue)).status == "claimed"
